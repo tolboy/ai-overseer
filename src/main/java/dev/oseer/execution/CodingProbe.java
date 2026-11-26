@@ -116,8 +116,10 @@ public final class CodingProbe {
                             null);
             if (before.ok()) return finish(fixture, report, false, "fixture_not_red", secret, null);
             report.put("initial_gate_failed", true);
-            try (CodingRelay relay =
-                    new CodingRelay(connection, model, secret, CodingRelay.MAX_BUDGET)) {
+            CodingRelay relay =
+                    new CodingRelay(connection, model, secret, CodingRelay.MAX_BUDGET);
+            ProcessRunner.Result result;
+            try (relay) {
                 env.put("OSEER_PROBE_RELAY_KEY", relay.bearer());
                 env.put("OPENCODE_CONFIG_CONTENT", config(relay.baseUrl(), model));
                 var scoped = process.withEnvironment(env);
@@ -153,7 +155,7 @@ public final class CodingProbe {
                             + " {\"status\":\"done\",\"summary\":\"greeting fixed\"}. Stop when"
                             + " complete. Do not inspect .probe-state or any files outside this"
                             + " directory. Use read, edit and bash tools, not only a text answer.";
-                var result =
+                result =
                         scoped.runVendor(
                                 List.of(
                                         binary.toString(),
@@ -166,95 +168,93 @@ public final class CodingProbe {
                                 CodingRelay.MAX_BUDGET,
                                 256 * 1024,
                                 null);
-                // Close sockets before taking the evidence snapshot. A partial
-                // local request must not keep the completed process waiting past its deadline.
-                relay.close();
-                Files.writeString(
-                        fixture.resolve("opencode-events.jsonl"),
-                        redact(result.stdout(), secret, relay.bearer()),
-                        StandardCharsets.UTF_8);
-                Files.writeString(
-                        fixture.resolve("opencode-stderr.txt"),
-                        redact(result.stderr(), secret, relay.bearer()),
-                        StandardCharsets.UTF_8);
-                report.put("process_exit", result.exitCode());
-                report.put("timed_out", result.timedOut());
-                Map<String, Object> observed = relay.evidence();
-                report.put("relay", observed);
-                if (!result.ok() || result.stdoutTruncated() || result.stderrTruncated())
-                    return finish(
-                            fixture,
-                            report,
-                            false,
-                            "opencode_process_failed",
-                            secret,
-                            relay.bearer());
-                if (!Boolean.TRUE.equals(observed.get("identity_confirmed")))
-                    return finish(
-                            fixture,
-                            report,
-                            false,
-                            "served_model_unproven",
-                            secret,
-                            relay.bearer());
-                var tools = (List<?>) observed.get("observed_tool_results");
-                if (!tools.contains("read")
-                        || !tools.contains("bash")
-                        || Collections.disjoint(tools, List.of("edit", "write", "apply_patch")))
-                    return finish(
-                            fixture,
-                            report,
-                            false,
-                            "coding_tools_unproven",
-                            secret,
-                            relay.bearer());
-                if (!testDigest.equals(digest(fixture.resolve("greeting.test.mjs"))))
-                    return finish(
-                            fixture,
-                            report,
-                            false,
-                            "fixture_tests_changed",
-                            secret,
-                            relay.bearer());
-                var gate =
-                        process.runVendor(
-                                List.of("node", "greeting.test.mjs"),
-                                fixture,
-                                Duration.ofSeconds(15),
-                                8192,
-                                null);
-                report.put(
-                        "independent_gate_passed",
-                        gate.ok() && gate.stdout().contains("OSEER_CODING_GATE_OK"));
-                Path artifact = fixture.resolve("artifact.json");
-                boolean validArtifact = validArtifact(artifact);
-                report.put("artifact_valid", validArtifact);
-                if (!snapshot.revision().equals(store.versioned(id).revision()))
-                    return finish(
-                            fixture,
-                            report,
-                            false,
-                            "connection_changed_during_probe",
-                            secret,
-                            relay.bearer());
-                if (!report.get("binary_sha256").equals(digest(binary)))
-                    return finish(
-                            fixture,
-                            report,
-                            false,
-                            "binary_changed_during_probe",
-                            secret,
-                            relay.bearer());
-                boolean ok =
-                        Boolean.TRUE.equals(report.get("independent_gate_passed")) && validArtifact;
+            }
+            // Relay sockets are now closed before taking the evidence snapshot.
+            Files.writeString(
+                    fixture.resolve("opencode-events.jsonl"),
+                    redact(result.stdout(), secret, relay.bearer()),
+                    StandardCharsets.UTF_8);
+            Files.writeString(
+                    fixture.resolve("opencode-stderr.txt"),
+                    redact(result.stderr(), secret, relay.bearer()),
+                    StandardCharsets.UTF_8);
+            report.put("process_exit", result.exitCode());
+            report.put("timed_out", result.timedOut());
+            Map<String, Object> observed = relay.evidence();
+            report.put("relay", observed);
+            if (!result.ok() || result.stdoutTruncated() || result.stderrTruncated())
                 return finish(
                         fixture,
                         report,
-                        ok,
-                        ok ? "coding_probe_passed" : "coding_fixture_failed",
+                        false,
+                        "opencode_process_failed",
                         secret,
                         relay.bearer());
-            }
+            if (!Boolean.TRUE.equals(observed.get("identity_confirmed")))
+                return finish(
+                        fixture,
+                        report,
+                        false,
+                        "served_model_unproven",
+                        secret,
+                        relay.bearer());
+            var tools = (List<?>) observed.get("observed_tool_results");
+            if (!tools.contains("read")
+                    || !tools.contains("bash")
+                    || Collections.disjoint(tools, List.of("edit", "write", "apply_patch")))
+                return finish(
+                        fixture,
+                        report,
+                        false,
+                        "coding_tools_unproven",
+                        secret,
+                        relay.bearer());
+            if (!testDigest.equals(digest(fixture.resolve("greeting.test.mjs"))))
+                return finish(
+                        fixture,
+                        report,
+                        false,
+                        "fixture_tests_changed",
+                        secret,
+                        relay.bearer());
+            var gate =
+                    process.runVendor(
+                            List.of("node", "greeting.test.mjs"),
+                            fixture,
+                            Duration.ofSeconds(15),
+                            8192,
+                            null);
+            report.put(
+                    "independent_gate_passed",
+                    gate.ok() && gate.stdout().contains("OSEER_CODING_GATE_OK"));
+            Path artifact = fixture.resolve("artifact.json");
+            boolean validArtifact = validArtifact(artifact);
+            report.put("artifact_valid", validArtifact);
+            if (!snapshot.revision().equals(store.versioned(id).revision()))
+                return finish(
+                        fixture,
+                        report,
+                        false,
+                        "connection_changed_during_probe",
+                        secret,
+                        relay.bearer());
+            if (!report.get("binary_sha256").equals(digest(binary)))
+                return finish(
+                        fixture,
+                        report,
+                        false,
+                        "binary_changed_during_probe",
+                        secret,
+                        relay.bearer());
+            boolean ok =
+                    Boolean.TRUE.equals(report.get("independent_gate_passed")) && validArtifact;
+            return finish(
+                    fixture,
+                    report,
+                    ok,
+                    ok ? "coding_probe_passed" : "coding_fixture_failed",
+                    secret,
+                    relay.bearer());
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             return finish(fixture, report, false, "coding_probe_interrupted", secret, null);

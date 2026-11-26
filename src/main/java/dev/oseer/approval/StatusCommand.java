@@ -1,6 +1,7 @@
 package dev.oseer.approval;
 
 import dev.oseer.config.ConfigLoader;
+import dev.oseer.core.Platform;
 import dev.oseer.git.GitRepository;
 import dev.oseer.json.Json;
 import dev.oseer.process.ProcessRunner;
@@ -295,7 +296,7 @@ public final class StatusCommand {
     }
 
     private static boolean windows() {
-        return System.getProperty("os.name", "").toLowerCase().contains("win");
+        return Platform.isWindows();
     }
 
     private static Map<String, Object> unreadable(Path file, String problem) {

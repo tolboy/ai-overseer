@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -97,7 +98,8 @@ public final class JsonFile {
             local.lock.lockInterruptibly();
             try (FileChannel channel = FileChannel.open(lockPath,
                     StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-                 var ignored = channel.lock()) {
+                 var lock = channel.lock()) {
+                Objects.requireNonNull(lock, "lock");
                 return operation.run();
             } finally {
                 local.lock.unlock();

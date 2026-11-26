@@ -1,5 +1,8 @@
 package dev.oseer.run;
 
+import dev.oseer.core.OseerLog;
+import dev.oseer.core.Preconditions;
+
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -81,6 +84,7 @@ public final class Heartbeat implements AutoCloseable {
             } catch (InterruptedException stageIsOver) {
                 // close() is the only way out of that loop, and the line that follows this one
                 // in the narration is the stage's own result. Nothing to add.
+                Thread.currentThread().interrupt();
             }
         });
         return new Heartbeat(thread, beating, name);
@@ -132,12 +136,15 @@ public final class Heartbeat implements AutoCloseable {
      * rest of the narration: this goes to a Windows console as well as to a UTF-8 file, and a
      * character that arrives there as `?` is a character that was not worth the ellipsis.
      */
+    private static final OseerLog LOG = OseerLog.of(Heartbeat.class);
+
     private static void beat(Who who, long millis, Progress progress, Workspace workspace) {
         try {
             progress.line("      ... " + Progress.elapsed(millis) + "   " + who.spoken() + " still working");
             workspace.working(who.tab(), millis);
         } catch (RuntimeException | Error notOurProblem) {
-            // A stage must not die because nobody could be told it is still going.
+            if (notOurProblem instanceof Error error) Preconditions.rethrowIfFatal(error);
+            LOG.debug("Stage heartbeat delivery failed", notOurProblem);
         }
     }
 

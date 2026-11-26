@@ -1,5 +1,6 @@
 package dev.oseer.config;
 
+import dev.oseer.core.Platform;
 import dev.oseer.process.ProcessRunner;
 
 import java.io.IOException;
@@ -348,9 +349,7 @@ public final class ProfileVerifier {
     }
 
     private static List<String> shell(String command) {
-        boolean windows = System.getProperty("os.name", "").toLowerCase().contains("win");
-        return windows ? List.of("cmd.exe", "/d", "/s", "/c", command)
-                : List.of("/bin/sh", "-lc", command);
+        return Platform.shellCommand(command);
     }
 
     private static String tail(String text) {

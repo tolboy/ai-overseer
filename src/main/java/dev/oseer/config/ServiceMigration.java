@@ -45,6 +45,7 @@ public final class ServiceMigration {
 
     public Map<String, Object> apply(List<Mapping> mappings) throws Exception {
         try (var lock = lock()) {
+            Objects.requireNonNull(lock, "lock");
             Plan plan = plan(mappings);
             if (plan.writes.isEmpty() && plan.stale.isEmpty()) {
                 var report = plan.report(true); report.put("code", "already_migrated"); report.put("backup", null); return report;
@@ -83,6 +84,7 @@ public final class ServiceMigration {
     public Map<String, Object> rollback(String id) throws Exception {
         if (id == null || !id.matches(PREFIX + "[0-9TZ-]{1,40}")) throw new IllegalArgumentException("unknown migration backup");
         try (var lock = lock()) {
+            Objects.requireNonNull(lock, "lock");
             Path backup = home.resolve("backups").resolve(id);
             Path manifestFile = backup.resolve("manifest.json");
             if (!Files.isRegularFile(manifestFile)) throw new IllegalArgumentException("unknown migration backup");

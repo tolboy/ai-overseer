@@ -1,6 +1,6 @@
 package dev.oseer.execution;
 
-import java.util.Locale;
+import dev.oseer.core.Platform;
 
 /** Env mode does not require a vault. Other platforms stay unavailable rather than storing plaintext. */
 public final class OsCredentialStores {
@@ -10,17 +10,13 @@ public final class OsCredentialStores {
         @Override public void write(String target, String secret) { throw closed(); }
         @Override public void delete(String target) { throw closed(); }
     };
-    private static final OsCredentialStore PLATFORM = windows() ? new WindowsOsCredentialStore() : UNAVAILABLE;
+    private static final OsCredentialStore PLATFORM = Platform.isWindows() ? new WindowsOsCredentialStore() : UNAVAILABLE;
 
     private OsCredentialStores() {}
 
     public static OsCredentialStore platform() { return PLATFORM; }
 
     public static OsCredentialStore unavailable() { return UNAVAILABLE; }
-
-    private static boolean windows() {
-        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
-    }
 
     private static IllegalStateException closed() {
         return new IllegalStateException("connection credential source is unavailable");

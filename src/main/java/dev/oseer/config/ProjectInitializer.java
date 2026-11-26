@@ -1,5 +1,7 @@
 package dev.oseer.config;
 
+import dev.oseer.core.Maps;
+import dev.oseer.core.Platform;
 import dev.oseer.json.Json;
 
 import java.io.IOException;
@@ -162,13 +164,11 @@ public final class ProjectInitializer {
                 StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
     }
 
-    @SuppressWarnings("unchecked")
     private Detection detect(Path root) throws IOException {
         Path packageJson = root.resolve("package.json");
         if (Files.isRegularFile(packageJson)) {
             Map<String, Object> object = Json.parseObject(Files.readString(packageJson));
-            Map<String, Object> scripts = object.get("scripts") instanceof Map<?, ?> map
-                    ? (Map<String, Object>) map : Map.of();
+            Map<String, Object> scripts = Maps.copyMap(object.get("scripts"));
             List<String> commands = new ArrayList<>();
             for (String name : List.of("test", "check", "build")) {
                 if (scripts.get(name) instanceof String) commands.add("npm run " + name);
@@ -176,7 +176,7 @@ public final class ProjectInitializer {
             if (commands.isEmpty()) throw new IOException("package.json has no test/check/build script to gate");
             return new Detection("npm", commands, "package.json");
         }
-        boolean windows = System.getProperty("os.name").toLowerCase().contains("win");
+        boolean windows = Platform.isWindows();
         if (Files.isRegularFile(root.resolve(windows ? "gradlew.bat" : "gradlew"))) {
             String wrapper = windows ? ".\\gradlew.bat" : "./gradlew";
             return new Detection("gradle-wrapper", List.of(wrapper + " test", wrapper + " build"),

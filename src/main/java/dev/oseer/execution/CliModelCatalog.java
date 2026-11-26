@@ -1,5 +1,6 @@
 package dev.oseer.execution;
 
+import dev.oseer.core.Maps;
 import dev.oseer.json.Json;
 import dev.oseer.process.ProcessRunner;
 import java.io.*;
@@ -39,7 +40,8 @@ final class CliModelCatalog {
         var observer=Thread.ofVirtual().start(()->{
             while(observing.get()){
                 observe(child,descendants);
-                try{Thread.sleep(25);}catch(InterruptedException stopped){break;}
+                try { Thread.sleep(25); }
+                catch (InterruptedException stopped) { Thread.currentThread().interrupt(); break; }
             }
         });
         var reader=Thread.ofVirtual().start(()->{
@@ -60,8 +62,7 @@ final class CliModelCatalog {
                 var result=await(responses,readFailure,id,deadline);
                 if(!(result.get("data") instanceof List<?> rows))throw new IOException("catalog protocol");
                 for(Object value:rows)if(value instanceof Map<?,?> row){
-                    @SuppressWarnings("unchecked") var typed=(Map<String,Object>)row;
-                    models.add(typed);if(models.size()>2000)throw new IOException("catalog limit");
+                    models.add(Maps.copyMap(row));if(models.size()>2000)throw new IOException("catalog limit");
                 }
                 Object next=result.get("nextCursor");
                 if(next==null)return new VendorSettingsService.CliCatalogResult(models,"Codex CLI model/list",Instant.now().toString(),"unknown");
@@ -132,7 +133,7 @@ final class CliModelCatalog {
             if(answer==null)continue;
             if(!(answer.get("id") instanceof Number number)||number.intValue()!=id)continue;
             if(answer.containsKey("error")||!(answer.get("result") instanceof Map<?,?> result))throw new IOException("catalog request refused");
-            @SuppressWarnings("unchecked") var typed=(Map<String,Object>)result;return typed;
+            return Maps.copyMap(result);
         }
         throw new IOException("catalog deadline");
     }

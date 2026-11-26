@@ -4,6 +4,8 @@ import dev.oseer.config.DecisionProfile;
 import dev.oseer.config.Profile;
 import dev.oseer.config.ServiceBinding;
 import dev.oseer.config.UserConfig;
+import dev.oseer.core.Maps;
+import dev.oseer.core.OseerLog;
 import dev.oseer.json.Json;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -19,6 +21,8 @@ import java.util.*;
  * whole connection red.
  */
 public final class CheckEvidence {
+    private static final OseerLog LOG = OseerLog.of(CheckEvidence.class);
+
     private CheckEvidence() {}
 
     /** Current receipts by profile or classifier name. Unreadable history is treated as absent. */
@@ -29,9 +33,17 @@ public final class CheckEvidence {
         try {
             if (!Files.isRegularFile(states) || Files.size(states) > 1024 * 1024) return result;
             raw = Json.parseObject(Files.readString(states));
-        } catch (Exception unreadable) { return result; }
+        } catch (Exception unreadable) {
+            LOG.debug("Unable to read check states from " + states, unreadable);
+            return result;
+        }
         Map<String, DecisionProfile> classifiers;
-        try { classifiers = DecisionProfile.load(home); } catch (Exception invalid) { classifiers = Map.of(); }
+        try {
+            classifiers = DecisionProfile.load(home);
+        } catch (Exception invalid) {
+            LOG.debug("Unable to load decision profiles for check evidence from " + home, invalid);
+            classifiers = Map.of();
+        }
         for (var entry : raw.entrySet()) {
             if (!(entry.getValue() instanceof Map<?, ?> value)) continue;
             String expected = null;
@@ -41,10 +53,12 @@ public final class CheckEvidence {
                 else if (classifiers.get(entry.getKey()) instanceof DecisionProfile classifier
                         && user.connections().get(classifier.connection()) != null)
                     expected = classifier.fingerprint(user.connections().get(classifier.connection()));
-            } catch (Exception unavailable) { expected = null; }
+            } catch (Exception unavailable) {
+                LOG.debug("Unable to compute check configuration stamp for " + entry.getKey(), unavailable);
+                expected = null;
+            }
             if (expected == null || !expected.equals(value.get("configuration"))) continue;
-            @SuppressWarnings("unchecked") Map<String, Object> row = (Map<String, Object>) value;
-            result.put(entry.getKey(), row);
+            result.put(entry.getKey(), Maps.copyMap(value));
         }
         return result;
     }
@@ -82,13 +96,16 @@ public final class CheckEvidence {
     }
 
     /** The newest receipt for one model on a card, or null. */
-    @SuppressWarnings("unchecked")
     public static Map<String, Object> forModel(Map<String, Object> status, String model) {
         Map<String, Object> best = null;
-        for (String list : List.of("answered", "failed"))
-            for (var row : (List<Map<String, Object>>) status.get(list))
+        for (String list : List.of("answered", "failed")) {
+            for (var row : Maps.mapListOf(status.get(list))) {
                 if (Objects.equals(model, row.get("model")) && (best == null
-                        || String.valueOf(row.get("checked_at")).compareTo(String.valueOf(best.get("checked_at"))) > 0)) best = row;
+                        || String.valueOf(row.get("checked_at")).compareTo(String.valueOf(best.get("checked_at"))) > 0)) {
+                    best = row;
+                }
+            }
+        }
         return best;
     }
 

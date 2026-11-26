@@ -4,11 +4,11 @@ import dev.oseer.config.ConfigFileStore;
 import dev.oseer.config.ConfigLoader;
 import dev.oseer.config.Profile;
 import dev.oseer.config.ProjectConfig;
-import dev.oseer.config.Profile;
 import dev.oseer.config.RunOverride;
 import dev.oseer.config.TaskSpec;
 import dev.oseer.config.UserConfig;
 import dev.oseer.config.Workflow;
+import dev.oseer.core.Platform;
 import dev.oseer.json.Json;
 import dev.oseer.role.RoleResolver;
 import dev.oseer.run.TaskLoop;
@@ -211,7 +211,7 @@ public final class NextRun {
     }
 
     private String command(List<String> argv) {
-        boolean windows = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
+        boolean windows = Platform.isWindows();
         String words = argv.stream().map(s -> quote(s, windows)).collect(java.util.stream.Collectors.joining(" "));
         if (windows) return "& { Push-Location -LiteralPath " + quote(project.toString(), true)
                 + " -ErrorAction Stop; $oseerConfigBefore = $env:OSEER_CONFIG_HOME; try { "

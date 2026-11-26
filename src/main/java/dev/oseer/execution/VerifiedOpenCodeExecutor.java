@@ -162,7 +162,7 @@ public final class VerifiedOpenCodeExecutor implements RoleExecutor {
         Path artifact = exchange.resolve("harness-artifact.json").toAbsolutePath().normalize();
         Path kept = request.runDirectory().resolve("harness-artifact.json");
         Files.deleteIfExists(kept);
-        try (CodingRelay relay =
+        CodingRelay relay =
                 new CodingRelay(
                         connection,
                         profile.model(),
@@ -170,7 +170,9 @@ public final class VerifiedOpenCodeExecutor implements RoleExecutor {
                         limit,
                         requestLimit,
                         outputLimit,
-                        profile.effort())) {
+                        profile.effort());
+        ProcessRunner.Result run;
+        try (relay) {
             env.put("OSEER_PROBE_RELAY_KEY", relay.bearer());
             env.put(
                     "OPENCODE_CONFIG_CONTENT",
@@ -218,7 +220,6 @@ public final class VerifiedOpenCodeExecutor implements RoleExecutor {
             long remaining = limit.toNanos() - (System.nanoTime() - started);
             if (remaining <= 0) return fail("role_timeout", started, evidence, "");
             evidence.put("vendor_turn_started", true);
-            ProcessRunner.Result run;
             try {
                 run =
                         scoped.runVendor(
@@ -247,68 +248,67 @@ public final class VerifiedOpenCodeExecutor implements RoleExecutor {
                         evidence,
                         "");
             }
-            // Stop any incomplete local body before taking the relay's evidence snapshot.
-            relay.close();
-            String safe = persist(request, "run", run, secret, relay.bearer());
-            Map<String, Object> observed = relay.evidence();
-            ApiEffort.copy(observed, evidence);
-            evidence.put("relay", observed);
-            evidence.put("process_exit", run.exitCode());
-            evidence.put("timed_out", run.timedOut());
-            evidence.put("stalled", run.stalled());
-            evidence.put("tokens", usage(observed));
-            if ("probe_served_effort_mismatch".equals(observed.get("failure")))
-                return fail("role_api_effort_mismatch", started, evidence, safe);
-            if (run.stalled()) return fail("role_stalled", started, evidence, safe);
-            if (run.timedOut()) return fail("role_timeout", started, evidence, safe);
-            if (!run.ok() || run.stdoutTruncated() || run.stderrTruncated())
-                return fail(processFailure(observed), started, evidence, safe);
-            if (!Boolean.TRUE.equals(observed.get("identity_confirmed")))
-                return fail("role_harness_identity_unproven", started, evidence, safe);
-            evidence.put("model_served", profile.model());
-            if (!binaryHash.equals(CodingAttestation.binarySha256(binary))
-                    || !fingerprint.equals(profile.apiFingerprint()))
-                return fail("role_harness_profile_changed", started, evidence, safe);
-            if (!verification && !profile.verified())
-                return fail("role_harness_profile_changed", started, evidence, safe);
-            if (!Files.isRegularFile(artifact, LinkOption.NOFOLLOW_LINKS)
-                    || Files.size(artifact) > 256 * 1024)
-                return fail("role_harness_artifact_missing", started, evidence, safe);
-            String text = Files.readString(artifact, StandardCharsets.UTF_8);
-            if (secret != null && text.contains(secret)) {
-                Files.writeString(artifact, redact(text, secret, relay.bearer()));
-                Files.writeString(kept, redact(text, secret, relay.bearer()));
-                return fail("role_harness_credential_reflected", started, evidence, safe);
-            }
-            // The run keeps its copy beside the other evidence.
-            Files.writeString(kept, text, StandardCharsets.UTF_8);
-            Map<String, Object> result;
-            try {
-                result = Json.parseObject(text);
-            } catch (RuntimeException invalid) {
-                return fail("role_artifact_unparseable", started, evidence, safe);
-            }
-            if (!"implementer".equals(result.get("role"))
-                    || (request.task() != null
-                            && !request.task().id().equals(result.get("task_id"))))
-                return fail("role_artifact_schema_violation", started, evidence, safe);
-            for (String field : profile.requiredArtifactFields())
-                if (!result.containsKey(field))
-                    return fail("role_artifact_incomplete", started, evidence, safe);
-            List<String> problems = DirectCliExecutor.schemaErrors(profile, request, result);
-            if (!problems.isEmpty()) {
-                evidence.put("schema_errors", problems);
-                return fail("role_artifact_schema_violation", started, evidence, safe);
-            }
-            evidence.put("artifact_schema_verified", true);
-            evidence.put("artifact_valid", true);
-            evidence.put("coding_tools_verified", true);
-            String semantic = DirectCliExecutor.semanticFailure(request.role(), result);
-            if (semantic != null)
-                return new Result(false, semantic, elapsed(started), safe, result, evidence);
-            evidence.put("ok", true);
-            return new Result(true, "ok", elapsed(started), safe, result, evidence);
         }
+        // Relay sockets are closed before taking the evidence snapshot.
+        String safe = persist(request, "run", run, secret, relay.bearer());
+        Map<String, Object> observed = relay.evidence();
+        ApiEffort.copy(observed, evidence);
+        evidence.put("relay", observed);
+        evidence.put("process_exit", run.exitCode());
+        evidence.put("timed_out", run.timedOut());
+        evidence.put("stalled", run.stalled());
+        evidence.put("tokens", usage(observed));
+        if ("probe_served_effort_mismatch".equals(observed.get("failure")))
+            return fail("role_api_effort_mismatch", started, evidence, safe);
+        if (run.stalled()) return fail("role_stalled", started, evidence, safe);
+        if (run.timedOut()) return fail("role_timeout", started, evidence, safe);
+        if (!run.ok() || run.stdoutTruncated() || run.stderrTruncated())
+            return fail(processFailure(observed), started, evidence, safe);
+        if (!Boolean.TRUE.equals(observed.get("identity_confirmed")))
+            return fail("role_harness_identity_unproven", started, evidence, safe);
+        evidence.put("model_served", profile.model());
+        if (!binaryHash.equals(CodingAttestation.binarySha256(binary))
+                || !fingerprint.equals(profile.apiFingerprint()))
+            return fail("role_harness_profile_changed", started, evidence, safe);
+        if (!verification && !profile.verified())
+            return fail("role_harness_profile_changed", started, evidence, safe);
+        if (!Files.isRegularFile(artifact, LinkOption.NOFOLLOW_LINKS)
+                || Files.size(artifact) > 256 * 1024)
+            return fail("role_harness_artifact_missing", started, evidence, safe);
+        String text = Files.readString(artifact, StandardCharsets.UTF_8);
+        if (secret != null && text.contains(secret)) {
+            Files.writeString(artifact, redact(text, secret, relay.bearer()));
+            Files.writeString(kept, redact(text, secret, relay.bearer()));
+            return fail("role_harness_credential_reflected", started, evidence, safe);
+        }
+        // The run keeps its copy beside the other evidence.
+        Files.writeString(kept, text, StandardCharsets.UTF_8);
+        Map<String, Object> result;
+        try {
+            result = Json.parseObject(text);
+        } catch (RuntimeException invalid) {
+            return fail("role_artifact_unparseable", started, evidence, safe);
+        }
+        if (!"implementer".equals(result.get("role"))
+                || (request.task() != null
+                        && !request.task().id().equals(result.get("task_id"))))
+            return fail("role_artifact_schema_violation", started, evidence, safe);
+        for (String field : profile.requiredArtifactFields())
+            if (!result.containsKey(field))
+                return fail("role_artifact_incomplete", started, evidence, safe);
+        List<String> problems = DirectCliExecutor.schemaErrors(profile, request, result);
+        if (!problems.isEmpty()) {
+            evidence.put("schema_errors", problems);
+            return fail("role_artifact_schema_violation", started, evidence, safe);
+        }
+        evidence.put("artifact_schema_verified", true);
+        evidence.put("artifact_valid", true);
+        evidence.put("coding_tools_verified", true);
+        String semantic = DirectCliExecutor.semanticFailure(request.role(), result);
+        if (semantic != null)
+            return new Result(false, semantic, elapsed(started), safe, result, evidence);
+        evidence.put("ok", true);
+        return new Result(true, "ok", elapsed(started), safe, result, evidence);
     }
 
     static Map<String, String> isolatedEnvironment(Path state) throws IOException {

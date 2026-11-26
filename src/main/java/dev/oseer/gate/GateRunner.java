@@ -2,6 +2,7 @@ package dev.oseer.gate;
 
 import dev.oseer.config.ConfigLoader;
 import dev.oseer.config.OverseerTree;
+import dev.oseer.core.Platform;
 import dev.oseer.git.GitRepository;
 import dev.oseer.ledger.EvidenceLedger;
 import dev.oseer.process.ProcessRunner;
@@ -15,6 +16,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /** Deterministic preflight and acceptance gates. No model participates in routing decisions. */
@@ -82,6 +84,7 @@ public final class GateRunner {
                                 List<String> commandsToRun, Kind kind)
             throws IOException, InterruptedException {
         try (var execution = dev.oseer.execution.WorktreeLease.acquire(loaded.root(), runId)) {
+            Objects.requireNonNull(execution, "execution");
             dev.oseer.execution.WorktreeLease.requireLocalDispatch(loaded.root());
             return runCommandsOwned(loaded, runId, pinnedConfig, pinnedMergeBase, commandsToRun, kind);
         }
@@ -463,8 +466,7 @@ public final class GateRunner {
      * {@code ./} so {@code ./tools/check} matches {@code tools/check}.
      */
     public static boolean pathMatchesMissing(String path, String name) {
-        return pathMatchesMissing(path, name,
-                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win"));
+        return pathMatchesMissing(path, name, Platform.isWindows());
     }
 
     /** Explicit platform variant for case-insensitive and PATHEXT executable matching. */
@@ -497,9 +499,7 @@ public final class GateRunner {
     }
 
     private static List<String> shell(String command) {
-        boolean windows = System.getProperty("os.name").toLowerCase().contains("win");
-        return windows ? List.of("cmd.exe", "/d", "/s", "/c", command)
-                : List.of("/bin/sh", "-lc", command);
+        return Platform.shellCommand(command);
     }
 
 }

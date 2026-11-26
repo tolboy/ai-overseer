@@ -2,6 +2,8 @@ package dev.oseer.gate;
 
 import dev.oseer.config.ConfigLoader;
 import dev.oseer.config.TaskSpec;
+import dev.oseer.core.OseerLog;
+import dev.oseer.core.Platform;
 import dev.oseer.git.GitRepository;
 import dev.oseer.json.Json;
 import dev.oseer.ledger.EvidenceLedger;
@@ -27,6 +29,7 @@ import java.util.Map;
  * screenshot is refused. This is not a model looking at a diff.
  */
 public final class VisualQaRunner {
+    private static final OseerLog LOG = OseerLog.of(VisualQaRunner.class);
     public record Outcome(boolean ok, String code, Path report, Map<String, Object> data) {}
 
     private final ProcessRunner processes;
@@ -333,9 +336,7 @@ public final class VisualQaRunner {
     }
 
     public static Process startServer(Path root, String command, Path log) throws IOException {
-        boolean windows = System.getProperty("os.name", "").toLowerCase().contains("win");
-        List<String> shell = windows ? List.of("cmd.exe", "/d", "/s", "/c", command)
-                : List.of("/bin/sh", "-lc", command);
+        List<String> shell = Platform.shellCommand(command);
         Files.createDirectories(log.getParent());
         return new ProcessBuilder(shell).directory(root.toFile()).redirectErrorStream(true)
                 .redirectOutput(log.toFile()).start();
@@ -395,13 +396,13 @@ public final class VisualQaRunner {
             try {
                 client.shutdownNow();
             } catch (Exception alreadyGone) {
-                // Nothing here can change what the probe already saw.
+                LOG.debug("Ignoring HttpClient shutdown error after liveness probe", alreadyGone);
             }
         }
     }
 
     private static String nodeExecutable() {
-        return System.getProperty("os.name", "").toLowerCase().contains("win") ? "node.exe" : "node";
+        return Platform.isWindows() ? "node.exe" : "node";
     }
 
     static Path locateScript() {

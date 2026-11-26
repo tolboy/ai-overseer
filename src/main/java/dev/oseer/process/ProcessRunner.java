@@ -1,5 +1,6 @@
 package dev.oseer.process;
 
+import dev.oseer.core.Platform;
 import dev.oseer.execution.WorktreeLease;
 
 import java.io.ByteArrayOutputStream;
@@ -86,7 +87,7 @@ public final class ProcessRunner {
     }
 
     private static boolean windows() {
-        return System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
+        return Platform.isWindows();
     }
 
     public static final class CaptureException extends IOException {
@@ -152,15 +153,15 @@ public final class ProcessRunner {
      * @param executable         the program being run, or null when unknown (assumed not a script)
      */
     public static boolean needsManualEscaping(String osName, String allowAmbiguous, String executable) {
-        if (osName == null || !osName.toLowerCase(java.util.Locale.ROOT).contains("win")) return false;
+        if (!Platform.isWindowsOs(osName)) return false;
         // OpenJDK: the property is ambiguous (lenient) unless it is exactly "false", ignoring case.
         boolean lenient = allowAmbiguous == null || !"false".equalsIgnoreCase(allowAmbiguous);
         if (lenient) return true;
         // Strict mode: Java escapes quotes itself, except for batch files (VERIFICATION_CMD_BAT).
         if (executable == null) return false;
-        String lower = executable.trim().toLowerCase(java.util.Locale.ROOT);
-        if (lower.endsWith("\"")) lower = lower.substring(0, lower.length() - 1);
-        return lower.endsWith(".cmd") || lower.endsWith(".bat");
+        String trimmed = executable.trim();
+        if (trimmed.endsWith("\"")) trimmed = trimmed.substring(0, trimmed.length() - 1);
+        return Platform.isBatchShim(trimmed);
     }
 
     /** The Windows form of {@link #argument}, on any platform, so it can be tested anywhere. */

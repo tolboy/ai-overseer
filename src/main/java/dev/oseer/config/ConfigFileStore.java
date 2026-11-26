@@ -1,5 +1,6 @@
 package dev.oseer.config;
 
+import dev.oseer.core.Platform;
 import dev.oseer.io.SidecarLock;
 
 import java.io.IOException;
@@ -112,7 +113,7 @@ public final class ConfigFileStore {
     }
 
     private void replace(Snapshot source, Path staged, Path file) throws IOException {
-        boolean windows = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
+        boolean windows = Platform.isWindows();
         long deadline = System.nanoTime() + java.time.Duration.ofSeconds(1).toNanos();
         while (true) {
             expect(read(file), source.sha256());

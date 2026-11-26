@@ -6,6 +6,7 @@ import dev.oseer.config.Policy;
 import dev.oseer.config.Profile;
 import dev.oseer.config.UserConfig;
 import dev.oseer.config.DecisionProfile;
+import dev.oseer.core.OseerLog;
 import dev.oseer.execution.orca.OrcaProbe;
 import dev.oseer.json.Json;
 import dev.oseer.process.ProcessRunner;
@@ -23,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -439,14 +441,19 @@ public final class ModelCheck {
         } finally { Files.deleteIfExists(temporary); }
     }
 
+    private static final OseerLog LOG = OseerLog.of(ModelCheck.class);
+
     private static synchronized void saveStates(Path directory, List<Map<String, Object>> rows) throws IOException {
         try (var channel = java.nio.channels.FileChannel.open(directory.resolve(".states.lock"),
                 java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE); var lock = channel.lock()) {
+            Objects.requireNonNull(lock, "lock");
             Path path = directory.resolve("states.json");
             Map<String, Object> states = new LinkedHashMap<>();
             if (Files.isRegularFile(path) && Files.size(path) <= 1024 * 1024) {
                 try { states.putAll(Json.parseObject(Files.readString(path))); }
-                catch (RuntimeException invalid) { /* Replace an unreadable historical projection. */ }
+                catch (RuntimeException invalid) {
+                    LOG.debug("Replacing unreadable check states file " + path, invalid);
+                }
             }
             for (Map<String, Object> row : rows) {
                 String name = String.valueOf(row.getOrDefault("source_profile", row.get("profile")));

@@ -15,6 +15,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * {@code oseer probe orca}: the verification probe for a {@code runner: orca} profile.
@@ -110,6 +111,7 @@ public final class OrcaProbe {
     public Outcome run(Options options) {
         try (WorktreeLease.Scope lease = WorktreeLease.acquire(options.worktree(),
                 "probe-orca-" + java.util.UUID.randomUUID())) {
+            Objects.requireNonNull(lease, "lease");
             WorktreeLease.requireLocalDispatch(options.worktree());
             Outcome outcome = runOwned(options);
             // finally may discover a failed release after an otherwise correct answer.

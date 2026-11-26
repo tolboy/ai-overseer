@@ -1,5 +1,7 @@
 package dev.oseer.execution;
 
+import dev.oseer.core.OseerLog;
+import dev.oseer.core.Preconditions;
 import dev.oseer.json.Json;
 
 import java.io.ByteArrayOutputStream;
@@ -19,6 +21,7 @@ import java.util.function.Consumer;
  * stderr text, auth output or reasoning is copied to the UI.
  */
 public final class LiveCliOutput implements AutoCloseable {
+    private static final OseerLog LOG = OseerLog.of(LiveCliOutput.class);
     public static final int MAX_RECORD_BYTES = 64 * 1024;
     private static final int MAX_READ_BYTES = 256 * 1024;
     private final Consumer<ExecutionActivity.Update> sink;
@@ -38,7 +41,9 @@ public final class LiveCliOutput implements AutoCloseable {
         Thread started = null;
         if (sink != null) {
             try { started = Thread.ofVirtual().name("oseer-cli-projection").start(this::follow); }
-            catch (RuntimeException unavailable) { /* No observer is better than refusing the writer. */ }
+            catch (RuntimeException unavailable) {
+                LOG.debug("Unable to start live CLI output observer", unavailable);
+            }
         }
         thread = started;
     }
@@ -58,7 +63,9 @@ public final class LiveCliOutput implements AutoCloseable {
             }
         } catch (InterruptedException finished) {
             // Closing the projection never interrupts the writer.
+            Thread.currentThread().interrupt();
         } catch (Exception | LinkageError failure) {
+            LOG.debug("Live CLI output projection observer stopped", failure);
             emit(ExecutionActivity.Update.of(ExecutionActivity.Kind.OBSERVER_UNAVAILABLE));
         }
     }
@@ -70,7 +77,11 @@ public final class LiveCliOutput implements AutoCloseable {
     private void emit(ExecutionActivity.Update update) {
         if (closed) return;
         try { sink.accept(update); }
-        catch (RuntimeException | Error failure) { closed = true; }
+        catch (RuntimeException | Error failure) {
+            if (failure instanceof Error error) Preconditions.rethrowIfFatal(error);
+            LOG.debug("Live CLI output sink failed; disabling further updates", failure);
+            closed = true;
+        }
     }
 
     @Override public void close() {
