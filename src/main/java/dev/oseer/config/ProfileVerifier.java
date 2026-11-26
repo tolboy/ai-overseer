@@ -116,9 +116,7 @@ public final class ProfileVerifier {
         } else {
             java.util.Set<String> connectionVariables;
             try {
-                connectionVariables = new ConnectionStore(home).load().connections().values().stream()
-                        .map(Connection::apiKeyEnv).filter(java.util.Objects::nonNull)
-                        .collect(java.util.stream.Collectors.toSet());
+                connectionVariables = new ConnectionStore(home).registeredApiKeyEnvVariables();
             } catch (IOException unavailable) {
                 throw new IOException("cannot inspect connection credential references before a CLI probe");
             }

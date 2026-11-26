@@ -82,10 +82,7 @@ final class ExecutableProbe {
                 .collect(Collectors.toSet());
         if (user.home() != null) {
             // A failed read cannot establish which credential names the child must lose.
-            new ConnectionStore(user.home()).load().connections().values().stream()
-                    .map(Connection::apiKeyEnv)
-                    .filter(Objects::nonNull)
-                    .forEach(variables::add);
+            variables.addAll(new ConnectionStore(user.home()).registeredApiKeyEnvVariables());
         }
         return variables;
     }

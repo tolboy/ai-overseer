@@ -144,9 +144,7 @@ public final class VerifiedOpenCodeExecutor implements RoleExecutor {
                     || upper.endsWith("_SECRET")
                     || upper.endsWith("_PASSWORD")) removals.add(name);
         }
-        for (Connection registered :
-                new ConnectionStore(profile.apiSettings().home()).load().connections().values())
-            if (registered.apiKeyEnv() != null) removals.add(registered.apiKeyEnv());
+        removals.addAll(new ConnectionStore(profile.apiSettings().home()).registeredApiKeyEnvVariables());
         ProcessRunner clean = processes.withoutEnvironmentAndOverrides(removals);
         var version =
                 clean.withEnvironment(env)

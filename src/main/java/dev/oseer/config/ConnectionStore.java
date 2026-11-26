@@ -22,6 +22,9 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /** Nonsecret connection files under the user's Overseer home. */
@@ -84,6 +87,22 @@ public final class ConnectionStore {
             }
         }
         return new Snapshot(connections, problems);
+    }
+
+    /**
+     * Collects every registered API-key environment variable name, failing closed when the
+     * connections directory or any connection file inside it cannot be read cleanly.
+     */
+    public Set<String> registeredApiKeyEnvVariables() throws IOException {
+        Snapshot snapshot = load();
+        if (!snapshot.problems().isEmpty()) {
+            throw new IOException("connection configuration could not be read cleanly: "
+                    + String.join(", ", snapshot.problems().keySet()));
+        }
+        return snapshot.connections().values().stream()
+                .map(Connection::apiKeyEnv)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
     }
 
     public Path add(Connection connection) throws IOException {

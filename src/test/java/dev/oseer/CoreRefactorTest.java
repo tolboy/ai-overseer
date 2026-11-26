@@ -57,8 +57,11 @@ public final class CoreRefactorTest implements Suite {
             log.warn("auth failure", new IOException("api_key=supersecret999 token:xyz123456",
                     new IOException("nested-secret-value")));
             log.debug("auth response {\"api_key\":\"custom key with spaces and \\\"quotes\\\"\",\"ok\":false}");
+            log.debug("escaped {\\\"api_key\\\":\\\"nested secret with \\\\\\\"quotes\\\\\\\"\\\",\\\"ok\\\":false}");
+            log.debug("truncated {\"api_key\":\"partial secret without closing quote");
+            log.warn("anonymous cause", new IOException("anon-boom") {});
 
-            check.eq("trace filtered and debug+warn captured", 3, records.size());
+            check.eq("trace filtered and debug+warn captured", 6, records.size());
             String first = records.get(0).format();
             check.that("sk key redacted", !first.contains("sk-1234567890abcdef") && first.contains("[redacted]"));
             check.that("bearer token redacted", !first.contains("tok_abcdefgh1234"));
@@ -75,6 +78,16 @@ public final class CoreRefactorTest implements Suite {
             check.that("JSON field redaction masks the whole quoted value without eating the next field",
                     !fields.contains("custom key") && !fields.contains("quotes")
                             && fields.contains("\"ok\":false"));
+            String escaped = records.get(3).message();
+            check.that("escaped JSON field redaction masks nested secret without eating next field",
+                    !escaped.contains("nested secret") && !escaped.contains("quotes")
+                            && escaped.contains("\\\"ok\\\":false"));
+            String truncated = records.get(4).message();
+            check.that("truncated quoted secret is masked to end of input",
+                    !truncated.contains("partial") && !truncated.contains("closing quote"));
+            OseerLog.Record anon = records.get(5);
+            check.that("anonymous exception subclass gets a non-blank cause type",
+                    anon.cause() != null && !anon.cause().type().isBlank());
 
             // Throwing sink must never crash caller
             OseerLog.setSink(record -> {

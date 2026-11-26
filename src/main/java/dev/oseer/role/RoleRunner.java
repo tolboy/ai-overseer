@@ -471,11 +471,10 @@ public final class RoleRunner {
             var request = new RoleExecutor.Request(runId, workflowRunId == null ? runId : workflowRunId,
                     role, profile, task, mergeBase, root, ledger.runDirectory(), promptFile, schemaFile,
                     prompt.context(), evidenceName, attachments == null ? List.of() : attachments);
-            RoleExecutor.Result result = invokeExecutor(git, request, attempt, connectionVariables);
-
-            result = enforceProcessSettlement(result);
-            boolean interrupted = populateResultReport(report, result, git, mergeBase, ledger, evidenceName,
-                    inheritsUnfinishedWork, task, role, root, attachments);
+            Executed executed = invokeExecutor(git, request, attempt, connectionVariables);
+            RoleExecutor.Result result = enforceProcessSettlement(executed.result());
+            boolean interrupted = populateResultReport(report, result, executed.interrupted(), git, mergeBase,
+                    ledger, evidenceName, inheritsUnfinishedWork, task, role, root, attachments);
 
             Map<String, Object> attemptRow = RoleAttemptEvidence.receipt(
                     attempt, profile, result, inheritsUnfinishedWork);
@@ -498,6 +497,7 @@ public final class RoleRunner {
                         spent, roleFailovers);
             }
             if (interrupted) {
+                recordFailoverChain(report, attempts);
                 return RoleReportBuilder.persistRoleOutcome(ledger, reportStem, false,
                         (String) report.get("code"), role, profile, resolution, report, attempts, spent, roleFailovers);
             }
@@ -532,11 +532,7 @@ public final class RoleRunner {
             if (result.ok() && result.artifact() != null) {
                 RoleReportBuilder.writeArtifact(ledger, root, role, result.artifact(), report);
             }
-            if (attempts.size() > 1) {
-                report.put("failed_over_from", attempts.stream()
-                        .limit(attempts.size() - 1L)
-                        .map(entry -> String.valueOf(entry.get("profile"))).toList());
-            }
+            recordFailoverChain(report, attempts);
             return RoleReportBuilder.persistRoleOutcome(ledger, reportStem, result.ok(), result.code(),
                     role, profile, resolution, report, attempts, spent, roleFailovers);
         }
@@ -638,8 +634,10 @@ public final class RoleRunner {
                 + "  dispatching, up to " + profile.wallClockMinutes() + " min");
     }
 
-    private RoleExecutor.Result invokeExecutor(GitRepository git, RoleExecutor.Request request, int attempt,
-                                               Set<String> connectionVariables) throws Exception {
+    private record Executed(RoleExecutor.Result result, boolean interrupted) {}
+
+    private Executed invokeExecutor(GitRepository git, RoleExecutor.Request request, int attempt,
+                                    Set<String> connectionVariables) throws Exception {
         Profile profile = request.profile();
         RoleExecutor executor = executors.forProfile(
                 profile, processes.withoutEnvironment(connectionVariables), git);
@@ -659,13 +657,20 @@ public final class RoleRunner {
         };
         live.accept(ExecutionActivity.Update.of(ExecutionActivity.Kind.DISPATCHING));
         RoleExecutor.Result result = executor.execute(request, live);
-        if ("role_api_interrupted".equals(result.code()) && Thread.currentThread().isInterrupted()) {
+        boolean interrupted = Thread.currentThread().isInterrupted();
+        if (interrupted) {
             WorktreeLease.deferInterruptUntilRelease();
         }
-        if (!Thread.currentThread().isInterrupted()) {
-            live.accept(ExecutionActivity.Update.of(ExecutionActivity.Kind.ATTEMPT_FINISHED));
+        live.accept(ExecutionActivity.Update.of(ExecutionActivity.Kind.ATTEMPT_FINISHED));
+        return new Executed(result, interrupted);
+    }
+
+    private static void recordFailoverChain(Map<String, Object> report, List<Map<String, Object>> attempts) {
+        if (attempts.size() > 1) {
+            report.put("failed_over_from", attempts.stream()
+                    .limit(attempts.size() - 1L)
+                    .map(entry -> String.valueOf(entry.get("profile"))).toList());
         }
-        return result;
     }
 
     private static RoleExecutor.Result enforceProcessSettlement(RoleExecutor.Result result) {
@@ -681,10 +686,11 @@ public final class RoleRunner {
     }
 
     private static boolean populateResultReport(Map<String, Object> report, RoleExecutor.Result result,
-                                             GitRepository git, String mergeBase, EvidenceLedger ledger,
-                                             String evidenceName, boolean inheritsUnfinishedWork,
-                                             TaskSpec.ResolvedTask task, String role, Path root,
-                                             List<Path> attachments) throws Exception {
+                                                boolean postExecuteInterrupted,
+                                                GitRepository git, String mergeBase, EvidenceLedger ledger,
+                                                String evidenceName, boolean inheritsUnfinishedWork,
+                                                TaskSpec.ResolvedTask task, String role, Path root,
+                                                List<Path> attachments) throws Exception {
         report.put("dry_run", false);
         report.put("ok", result.ok());
         report.put("code", result.code());
@@ -692,18 +698,19 @@ public final class RoleRunner {
         report.putAll(result.evidence());
         report.put("measurement_context", MeasurementContext.withReported(
                 Maps.copyMap(report.get("measurement_context")), result));
-        boolean interrupted = Thread.currentThread().isInterrupted();
-        if (!interrupted) {
-            try {
-                report.put("candidate_fingerprint", git.sourceFingerprint(mergeBase));
-            } catch (InterruptedException cancelled) {
-                interrupted = true;
-            } catch (IOException | RuntimeException unreadable) {
-                LOG.debug("Could not compute candidate fingerprint after role " + role, unreadable);
-            }
+        boolean interrupted = postExecuteInterrupted || Thread.currentThread().isInterrupted();
+        if (Thread.currentThread().isInterrupted()) {
+            WorktreeLease.deferInterruptUntilRelease();
+        }
+        try {
+            report.put("candidate_fingerprint", git.sourceFingerprint(mergeBase));
+        } catch (InterruptedException cancelled) {
+            interrupted = true;
+            WorktreeLease.deferInterruptUntilRelease();
+        } catch (IOException | RuntimeException unreadable) {
+            LOG.debug("Could not compute candidate fingerprint after role " + role, unreadable);
         }
         if (interrupted) {
-            WorktreeLease.deferInterruptUntilRelease();
             report.put("ok", false);
             if ("role_api_interrupted".equals(result.code()) || "role_process_unsettled".equals(result.code())) {
                 report.put("code", result.code());
@@ -711,6 +718,7 @@ public final class RoleRunner {
                 report.put("code", "controller_interrupted");
                 report.put("message", "The controller was interrupted after the vendor returned.");
             }
+            report.put("failure", report.get("code"));
         }
         report.put("view_state", interrupted ? "failed" : result.ok() ? "completed"
                 : "role_human_input_required".equals(result.code()) ? "needs_you" : "failed");

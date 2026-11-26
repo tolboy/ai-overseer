@@ -51,6 +51,7 @@ public final class WorktreeLeaseTest implements Suite {
             crashedController(check);
             daemonAndVendorChildren(check);
             shutdownController(check);
+            interruptedRelease(check);
         } finally {
             for (Child child : children) stop(child.process());
             for (ProcessHandle orphan : orphans) stop(orphan);
@@ -81,6 +82,38 @@ public final class WorktreeLeaseTest implements Suite {
                 finish(start(root, "try", root.toString())), "acquired");
         check.that("the stable OS lock file is retained after release",
                 Files.isRegularFile(root.resolve(".git/oseer-execution.lock")));
+    }
+
+    @SuppressWarnings("try")
+    private void interruptedRelease(Check check) throws Exception {
+        Path single = emptyCheckout("interrupted-single");
+        try {
+            try (var lease = WorktreeLease.acquire(single, "int-1")) {
+                Thread.currentThread().interrupt();
+            }
+            check.that("closing an interrupted lease preserves the interrupt flag", Thread.interrupted());
+            Map<String, Object> state = Json.parseObject(Files.readString(single.resolve(".git/oseer-execution.json")));
+            check.eq("closing an interrupted lease still writes released state", "released", state.get("state"));
+
+            Path outerRepo = emptyCheckout("interrupted-outer");
+            Path innerRepo = emptyCheckout("interrupted-inner");
+            try (var outer = WorktreeLease.acquire(outerRepo, "int-outer")) {
+                try (var inner = WorktreeLease.acquire(innerRepo, "int-inner")) {
+                    Thread.currentThread().interrupt();
+                }
+                check.that("closing an inner distinct lease transfers interrupt deferral to the enclosing lease",
+                        !Thread.currentThread().isInterrupted());
+            }
+            check.that("interrupt flag is restored once the outermost distinct lease closes", Thread.interrupted());
+            Map<String, Object> outerState = Json.parseObject(
+                    Files.readString(outerRepo.resolve(".git/oseer-execution.json")));
+            Map<String, Object> innerState = Json.parseObject(
+                    Files.readString(innerRepo.resolve(".git/oseer-execution.json")));
+            check.eq("outer distinct lease releases cleanly", "released", outerState.get("state"));
+            check.eq("inner distinct lease releases cleanly", "released", innerState.get("state"));
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     private void sameJvm(Check check) throws Exception {

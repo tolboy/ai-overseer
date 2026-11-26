@@ -36,7 +36,6 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.LongConsumer;
@@ -388,6 +387,7 @@ public final class TaskLoop {
         return run(loaded, user, runId, dryRun, authorizedFailover, Continuation.NONE);
     }
 
+    @SuppressWarnings("try")
     public Outcome run(ConfigLoader.Loaded loaded, UserConfig user, String runId, boolean dryRun,
                        Map<String, String> authorizedFailover, Continuation carried) throws Exception {
         Preconditions.requireNonNull(loaded, "loaded");
@@ -397,7 +397,6 @@ public final class TaskLoop {
         Continuation continuation = carried == null ? Continuation.NONE : carried;
         try (var execution = dryRun ? WorktreeLease.preview()
                      : WorktreeLease.acquire(loaded.root(), runId)) {
-            Objects.requireNonNull(execution);
             if (!dryRun && user.profiles().values().stream().noneMatch(p -> "orca".equals(p.runner()))) {
                 WorktreeLease.requireLocalDispatch(loaded.root());
             }

@@ -315,9 +315,8 @@ final class WorkflowEngine {
         }
         stampRouting(stage);
         if (dryRun) {
-            if (visualReview) return StageOutcome.Preview.INSTANCE;
             if (result.failed()) previewStop(stage, result);
-            return result;
+            return visualReview ? StageOutcome.Preview.INSTANCE : result;
         }
         candidateWriters.recordWriterOutcome(result.outcome());
         stampFingerprint();

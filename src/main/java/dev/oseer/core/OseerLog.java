@@ -90,8 +90,11 @@ public final class OseerLog {
             "(?i)(sk-[A-Za-z0-9_-]{8,}|xai-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}"
                     + "|bearer\\s+[A-Za-z0-9._-]{8,})");
     private static final Pattern SECRET_FIELD = Pattern.compile(
-            "(?i)((?:api[_-]?key|token|secret|password)[\"']?\\s*[=:]\\s*)"
-                    + "(?:\"(?:[^\"\\\\]++|\\\\.)*+\"|'(?:[^'\\\\]++|\\\\.)*+'|\\S+)");
+            "(?i)((?:api[_-]?key|token|secret|password)(?:\\\\?[\"'])?\\s*[=:]\\s*)"
+                    + "(?:\\\\\"(?:[^\"\\\\]++|\\\\\\\\\\\\\"|\\\\\\\\|\\\\(?!\"))*+(?:\\\\\"|$)"
+                    + "|\"(?:[^\"\\\\]++|\\\\.)*+(?:\"|$)"
+                    + "|'(?:[^'\\\\]++|\\\\.)*+(?:'|$)"
+                    + "|\\S+)");
 
     private static final Sink STDERR_SINK = record -> System.err.println(record.format());
     private static final AtomicReference<Level> LEVEL = new AtomicReference<>(resolveDefaultLevel());
@@ -164,7 +167,11 @@ public final class OseerLog {
     public void log(Level messageLevel, String message, Throwable cause) {
         if (!LEVEL.get().allows(messageLevel)) return;
         try {
-            Cause diagnostic = cause == null ? null : new Cause(cause.getClass().getSimpleName(), cause.getMessage());
+            Cause diagnostic = cause == null ? null : new Cause(
+                    cause.getClass().getSimpleName().isEmpty()
+                            ? cause.getClass().getName()
+                            : cause.getClass().getSimpleName(),
+                    cause.getMessage());
             SINK.get().accept(new Record(Instant.now(), messageLevel, name, message, diagnostic));
         } catch (RuntimeException ignored) {
             // Diagnostic logging must never disrupt business execution.

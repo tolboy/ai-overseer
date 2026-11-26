@@ -66,6 +66,7 @@ public final class WorktreeLease {
             CURRENT.get().removeFirstOccurrence(held);
             if (--held.references > 0) return;
             OWNED.get().remove(held.root);
+            boolean interrupted = Thread.interrupted();
             try (held.lock) {
                 synchronized (held) {
                     try { Runtime.getRuntime().removeShutdownHook(held.shutdownHook); }
@@ -87,7 +88,11 @@ public final class WorktreeLease {
                     held.closed = true;
                 }
             } finally {
-                if (held.interrupted) Thread.currentThread().interrupt();
+                if (held.interrupted || interrupted) {
+                    Owner enclosing = CURRENT.get().peek();
+                    if (enclosing != null) enclosing.interrupted = true;
+                    else Thread.currentThread().interrupt();
+                }
             }
         }
     }

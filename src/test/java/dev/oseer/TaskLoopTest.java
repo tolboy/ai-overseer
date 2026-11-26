@@ -3595,6 +3595,12 @@ public final class TaskLoopTest implements Suite {
                 .filter(row -> "vendor_attempt".equals(row.get("type"))).findFirst().orElseThrow();
         check.eq("the actual successful vendor outcome remains in its receipt", "ok", paidAttempt.get("code"));
         check.eq("the completed call retains its cost", 0.25, paidAttempt.get("cost_usd"));
+        Map<String, Object> roleReport = Json.parseObject(Files.readString(
+                project.resolve(".oseer/runs/" + runId + "--implementer-0/role-implementer.json")));
+        check.eq("post-result interruption records failure code on role report",
+                TaskLoop.CONTROLLER_INTERRUPTED, roleReport.get("failure"));
+        check.that("post-result interruption records candidate_fingerprint on role report",
+                roleReport.get("candidate_fingerprint") instanceof String fp && !fp.isBlank());
         Map<String, Object> lease = Json.parseObject(Files.readString(project.resolve(".git/oseer-execution.json")));
         check.eq("lease release is durable despite the interrupt", "released", lease.get("state"));
     }

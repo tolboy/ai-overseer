@@ -111,6 +111,53 @@ public final class RoleRunnerTest implements Suite {
                 Files.delete(unavailableRegistry);
             }
 
+            Path brokenConnectionsDir = Files.createDirectories(home.resolve("connections"));
+            Path brokenConnection = brokenConnectionsDir.resolve("broken.yaml");
+            Files.writeString(brokenConnection, "auth: [unterminated\n");
+            try {
+                var executorCreated = new java.util.concurrent.atomic.AtomicBoolean();
+                RoleRunner runner = new RoleRunner(new ProcessRunner()).withExecutors((profile, processes, git) -> {
+                    executorCreated.set(true);
+                    throw new IllegalStateException("vendor factory should not be called");
+                });
+                var loaded = new ConfigLoader().load(project, "hello");
+                check.rejects("a malformed connection file inside connections/ refuses dispatch",
+                        "connection configuration could not be read cleanly",
+                        () -> runner.run(loaded, beforeRegistryFailure, "reviewer", "broken-connection-file",
+                                (String) null, null, false));
+                check.that("vendor executor is not created when a connection file is unreadable",
+                        !executorCreated.get());
+            } finally {
+                Files.deleteIfExists(brokenConnection);
+                Files.deleteIfExists(brokenConnectionsDir);
+            }
+
+            // Post-result interruption still emits ATTEMPT_FINISHED, records candidate_fingerprint and failure.
+            try {
+                var observed = new java.util.ArrayList<dev.oseer.execution.ExecutionActivity.Kind>();
+                RoleRunner interruptedRunner = new RoleRunner(new ProcessRunner())
+                        .observing(event -> observed.add(event.update().kind()))
+                        .withExecutors((profile, processes, git) -> request -> {
+                            Thread.currentThread().interrupt();
+                            return new dev.oseer.execution.RoleExecutor.Result(true, "ok",
+                                    java.time.Duration.ofMillis(1), "", null, Map.of("cost_usd", 0.1));
+                        });
+                var loaded = new ConfigLoader().load(project, "hello");
+                RoleRunner.Outcome interruptedOutcome = interruptedRunner.run(loaded, UserConfig.load(home),
+                        "reviewer", "post-result-interrupt", (String) null, null, false);
+                check.that("post-result interrupt flag is restored after lease release", Thread.interrupted());
+                check.eq("post-result interrupt reports controller_interrupted",
+                        "controller_interrupted", interruptedOutcome.code());
+                check.eq("post-result interrupt stamps failure field",
+                        "controller_interrupted", interruptedOutcome.details().get("failure"));
+                check.that("post-result interrupt still records candidate_fingerprint",
+                        interruptedOutcome.details().get("candidate_fingerprint") instanceof String fp && !fp.isBlank());
+                check.that("post-result interrupt emits ATTEMPT_FINISHED",
+                        observed.contains(dev.oseer.execution.ExecutionActivity.Kind.ATTEMPT_FINISHED));
+            } finally {
+                Thread.interrupted();
+            }
+
             // The reviewer template used to name `git diff` and `git ls-files` as the way to
             // see what changed. A profile whose tool grant is Read/Grep/Glob cannot run
             // either, and one measured Opus review spent 16 of its 74 tool calls being
