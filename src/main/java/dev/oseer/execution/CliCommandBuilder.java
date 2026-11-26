@@ -1,0 +1,152 @@
+package dev.oseer.execution;
+
+import dev.oseer.config.Profile;
+import dev.oseer.core.OseerLog;
+import dev.oseer.core.Platform;
+import dev.oseer.core.Preconditions;
+import dev.oseer.json.Json;
+import dev.oseer.process.ProcessRunner;
+import dev.oseer.role.PromptRenderer;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * Expands vendor CLI command templates, resolves Windows executables safely, attaches
+ * image/evidence paths, and validates argument deliverability before process launch.
+ */
+final class CliCommandBuilder {
+
+    private static final OseerLog LOG = OseerLog.of(CliCommandBuilder.class);
+
+    record BuiltCommand(
+            List<String> command,
+            List<String> attached,
+            List<String> attachmentsOffered,
+            List<String> sanitizedCommand,
+            String stdinText,
+            Map<String, Object> deliverabilityCheck) {
+
+        boolean deliverable() {
+            return !Boolean.FALSE.equals(deliverabilityCheck.get("deliverable"));
+        }
+    }
+
+    private CliCommandBuilder() {}
+
+    static BuiltCommand build(RoleExecutor.Request request, Path runDirectory) throws Exception {
+        Profile profile = request.profile();
+        String schemaJson = "";
+        if (request.schemaFile() != null && Files.isRegularFile(request.schemaFile())) {
+            schemaJson = Json.write(Json.parse(Files.readString(request.schemaFile())));
+        }
+        Map<String, String> argumentValues = new LinkedHashMap<>();
+        argumentValues.put("prompt_file", request.promptFile().toAbsolutePath().toString());
+        argumentValues.put("prompt", Files.readString(request.promptFile()));
+        argumentValues.put("schema_json", schemaJson);
+        argumentValues.put("repo_root", request.projectRoot().toAbsolutePath().toString());
+        argumentValues.put("run_id", request.runId());
+        argumentValues.put("task_id", request.task().id());
+        argumentValues.put("model", profile.model() == null ? "" : profile.model());
+        argumentValues.put("effort", profile.effort() == null ? "" : profile.effort());
+        argumentValues.put("mcp_config", profile.mcpConfig() == null ? "" : profile.mcpConfig());
+        argumentValues.put("evidence_dir", runDirectory.resolve("screenshots")
+                .toAbsolutePath().normalize().toString());
+
+        List<String> command = new ArrayList<>();
+        command.add(resolveExecutable(profile.command(), request.projectRoot(), Duration.ofSeconds(10)));
+        for (String argument : profile.args()) {
+            command.add(PromptRenderer.render(argument, argumentValues, "profile " + profile.name() + " args"));
+        }
+
+        List<String> attached = new ArrayList<>();
+        if (profile.attachmentFlag() != null && request.attachments() != null) {
+            for (Path attachment : request.attachments()) {
+                if (!Files.isRegularFile(attachment)) continue;
+                command.add(profile.attachmentFlag());
+                command.add(attachment.toAbsolutePath().toString());
+                attached.add(attachment.toAbsolutePath().toString());
+            }
+        }
+        List<String> offered = request.attachments() == null ? List.of()
+                : request.attachments().stream().map(path -> path.toAbsolutePath().toString()).toList();
+        String promptText = argumentValues.get("prompt");
+        List<String> sanitized = command.stream()
+                .map(part -> part.equals(promptText) ? "<prompt>" : part).toList();
+        String stdinText = "stdin".equals(profile.promptDelivery()) ? promptText : null;
+        Map<String, Object> deliverability = deliverabilityCheck(command);
+        return new BuiltCommand(command, attached, offered, sanitized, stdinText, deliverability);
+    }
+
+    static Map<String, Object> deliverabilityCheck(List<String> command) {
+        Preconditions.requireNonNull(command, "command");
+        boolean shim = !command.isEmpty() && Platform.isBatchShim(command.get(0));
+        boolean windows = Platform.isWindows();
+        List<String> undeliverable = new ArrayList<>();
+        for (int index = 1; index < command.size(); index++) {
+            String argument = command.get(index);
+            if (shim && (argument.contains("\n") || argument.contains("\r"))) {
+                undeliverable.add("argv[" + index + "] is multi-line ("
+                        + argument.length() + " chars) and goes through cmd.exe");
+            } else if (windows && argument.indexOf('"') >= 0 && hasWhitespace(argument)) {
+                undeliverable.add("argv[" + index + "] contains both whitespace and a double "
+                        + "quote (" + argument.length() + " chars)");
+            }
+        }
+        Map<String, Object> check = new LinkedHashMap<>();
+        check.put("executable_is_batch_shim", shim);
+        check.put("covers", windows
+                ? "multi-line arguments through cmd.exe, and Windows arguments carrying both "
+                        + "whitespace and a double quote, which the JVM quotes but does not escape"
+                : "multi-line arguments passed through cmd.exe, which truncates them at the "
+                        + "first newline and drops every argument after it");
+        check.put("does_not_cover", "cmd.exe expansion of %NAME% inside an argument");
+        check.put("deliverable", undeliverable.isEmpty());
+        if (!undeliverable.isEmpty()) {
+            check.put("undeliverable_arguments", undeliverable);
+            check.put("resolution", "set prompt_delivery: stdin on this profile, or pass "
+                    + "{{prompt_file}} to a vendor flag that reads the prompt from a path");
+        }
+        return check;
+    }
+
+    static String resolveExecutable(String command, Path workingDirectory, Duration lookupTimeout) {
+        Preconditions.requireNonNull(command, "command");
+        if (command.contains("/") || command.contains("\\")) return command;
+        if (!Platform.isWindows()) return command;
+        try {
+            ProcessRunner.Result lookup = new ProcessRunner()
+                    .run(List.of("where.exe", command), workingDirectory, lookupTimeout);
+            if (lookup.ok()) {
+                List<String> candidates = new ArrayList<>();
+                for (String line : lookup.stdout().split("\\R")) {
+                    if (!line.isBlank()) candidates.add(line.strip());
+                }
+                for (String suffix : Platform.WINDOWS_EXECUTABLE_SUFFIXES) {
+                    for (String candidate : candidates) {
+                        if (candidate.toLowerCase(Locale.ROOT).endsWith(suffix)) return candidate;
+                    }
+                }
+                if (!candidates.isEmpty()) return candidates.get(0);
+            }
+        } catch (IOException | InterruptedException failure) {
+            Preconditions.restoreInterrupt(failure);
+            LOG.debug("where.exe lookup failed for command " + command, failure);
+        }
+        return command;
+    }
+
+    private static boolean hasWhitespace(String argument) {
+        for (int index = 0; index < argument.length(); index++) {
+            if (Character.isWhitespace(argument.charAt(index))) return true;
+        }
+        return false;
+    }
+}
