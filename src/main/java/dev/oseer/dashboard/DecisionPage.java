@@ -2,49 +2,40 @@ package dev.oseer.dashboard;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import dev.oseer.approval.ApprovalStore;
-import dev.oseer.approval.HumanDecision;
+import dev.oseer.config.PreviewServer;
+import dev.oseer.config.RepoPath;
 import dev.oseer.config.TaskSpec;
-import dev.oseer.git.GitRepository;
+import dev.oseer.core.OseerLog;
+import dev.oseer.core.Preconditions;
 import dev.oseer.io.SidecarLock;
 import dev.oseer.json.Json;
-import dev.oseer.process.ProcessRunner;
+import dev.oseer.json.JsonFile;
+import dev.oseer.ledger.Findings;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.security.SecureRandom;
-import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.TreeSet;
 
 /**
- * One pending human decision as a page in Orca's browser, with a button per option.
+ * One pending human decision as a local page with a button per option.
  *
- * The decision used to be answerable only by typing: `oseer approve …` in the worktree, or
- * `orca orchestration run-use` then `gate-resolve --from <handle>` in an Orca terminal. An
- * operator who does not know those commands could see the run was waiting and could not answer
- * it. Measured on the first all-Orca loop, 2026-09-22.
- *
- * The page decides nothing itself. A button hands the choice to {@link Decider}, which is the
- * same path as `oseer approve`: the version token, the candidate fingerprint for an
- * acceptance, the gate's expiry and the store's duplicate protection all still apply, and a
- * refusal is shown on the page rather than swallowed.
- *
- * It listens on 127.0.0.1 only, under a random path token, so another local page cannot find
- * it, and it serves only the screenshots of this run.
+ * <p>Manages the local loopback HTTP server, process-scoped OS lock ({@link Supervision}),
+ * and lease file ({@link Lease}), while delegating HTML rendering to
+ * {@link DecisionPageRenderer} and HTTP response framing to {@link HttpResponses}.
  */
 public final class DecisionPage implements AutoCloseable {
 
-    /** Records one choice the way `oseer approve` does, and reports what happened. */
+    private static final OseerLog LOG = OseerLog.of(DecisionPage.class);
+
+    /** Records one choice the way {@code oseer approve} does, and reports what happened. */
     @FunctionalInterface
     public interface Decider {
         Map<String, Object> decide(String choice, String note, String expectedUpdatedAt, String finding)
@@ -57,15 +48,35 @@ public final class DecisionPage implements AutoCloseable {
         String open() throws Exception;
     }
 
-    /**
-     * One picture and what it shows, in the order the harness took it.
-     *
-     * @param caption when it was taken, short enough to sit under the picture
-     * @param checked what the browser checked on the page it shows, one per line; may be empty
-     */
+    /** One picture and what it shows, in the order the harness took it. */
     public record Shot(Path file, String caption, String checked) {}
 
-    private static final String HTML = "text/html; charset=utf-8";
+    /** Beside the run's evidence: which process serves the page for this run, and where. */
+    public static final String LEASE_FILE = "decision-page.json";
+
+    /** Beside the lease: locked by the one process that supervises the run's decision. */
+    public static final String SUPERVISOR_LOCK = "supervisor.lock";
+
+    /** A page some process is keeping up for one run. */
+    public record Lease(String url, long pid, String processStartedAt) {}
+
+    /** One process's OS-locked ownership of a run's decision. */
+    public static final class Supervision implements AutoCloseable {
+        private final SidecarLock lock;
+
+        private Supervision(SidecarLock lock) {
+            this.lock = lock;
+        }
+
+        @Override
+        public void close() {
+            try {
+                lock.close();
+            } catch (IOException alreadyClosed) {
+                LOG.debug("Supervisor lock close returned IOException", alreadyClosed);
+            }
+        }
+    }
 
     private final HttpServer server;
     private final String token;
@@ -79,11 +90,10 @@ public final class DecisionPage implements AutoCloseable {
         this(root, runId, decider, null);
     }
 
-    /** @param previewer null when the page has no candidate to start (no button is shown) */
     public DecisionPage(Path root, String runId, Decider decider, Previewer previewer) throws IOException {
-        this.root = root.toAbsolutePath().normalize();
-        this.runId = runId;
-        this.decider = decider;
+        this.root = Preconditions.requireNonNull(root, "root").toAbsolutePath().normalize();
+        this.runId = Preconditions.requireNonBlank(runId, "runId");
+        this.decider = Preconditions.requireNonNull(decider, "decider");
         this.previewer = previewer;
         this.browserEvidence = new BrowserEvidence(this.root, runId);
         byte[] secret = new byte[24];
@@ -94,8 +104,10 @@ public final class DecisionPage implements AutoCloseable {
             try {
                 handle(exchange);
             } catch (Exception failed) {
-                send(exchange, 500, HTML, page("{{t:decision.overseer_decision_page_error}}",
-                        "<p class=bad>" + escape(String.valueOf(failed.getMessage())) + "</p>"));
+                LOG.debug("DecisionPage request failed for run " + runId, failed);
+                HttpResponses.sendDecisionText(exchange, 500, HttpResponses.HTML_TYPE,
+                        DecisionPageRenderer.page("{{t:decision.overseer_decision_page_error}}",
+                                "<p class=bad>" + escape(String.valueOf(failed.getMessage())) + "</p>"));
             }
         });
     }
@@ -106,69 +118,11 @@ public final class DecisionPage implements AutoCloseable {
         return "http://127.0.0.1:" + server.getAddress().getPort() + "/" + token + "/";
     }
 
-    /**
-     * Waits for an answer still being written before the server goes. The button's own POST
-     * records the decision, and the supervisor that sees it closes the page; closing with no
-     * grace dropped that POST's response, and the tab showed a broken connection instead of
-     * "recorded".
-     */
-    @Override public void close() { server.stop(2); }
+    @Override
+    public void close() { server.stop(2); }
 
-    // ------------------------------------------------------------------ lease
+    // ------------------------------------------------------------------ lease & supervision
 
-    /** Beside the run's evidence: which process serves the page for this run, and where. */
-    public static final String LEASE_FILE = "decision-page.json";
-
-    /**
-     * A page some process is keeping up for one run.
-     *
-     * The page lives as long as the process that serves it, and that process used to be the
-     * only one that knew its address. Once it stopped waiting, the decision stayed pending on
-     * disk with no way back to it but `oseer decide`; while it waited, a second `decide`
-     * would have put up a second page and a second supervisor, and each would have started
-     * the continuation. The lease is how the Dashboard and `decide` find the page that is
-     * already up, and tell a live one from one whose process is gone.
-     *
-     * It says where the page is, not who owns the run: reading it and writing it are two
-     * steps, so two processes could both find none. {@link #supervise} is the ownership.
-     */
-    public record Lease(String url, long pid, String processStartedAt) {}
-
-    /** Beside the lease: locked by the one process that supervises the run's decision. */
-    public static final String SUPERVISOR_LOCK = "supervisor.lock";
-
-    /**
-     * One process's ownership of a run's decision: the amendment, the page, the wait and the
-     * continuation it may start. Held as an operating-system lock on {@link #SUPERVISOR_LOCK},
-     * so it ends with its process however that process ends; closing releases it.
-     *
-     * The lease could not do this. Two `oseer decide` processes, or the CLI and the
-     * Dashboard, could both find no lease, both put up a page, both see the same retry and
-     * both start a continuation, each under a run id of its own; the monitor that serialised
-     * the Dashboard's clicks protected nothing across processes, and an amendment was paid
-     * before any lease existed. Whoever holds this lock supervises; everyone else goes to the
-     * page it serves.
-     */
-    public static final class Supervision implements AutoCloseable {
-        private final SidecarLock lock;
-
-        private Supervision(SidecarLock lock) {
-            this.lock = lock;
-        }
-
-        @Override public void close() {
-            try {
-                lock.close();
-            } catch (IOException alreadyClosed) {
-                // Closing the channel releases the operating-system lock.
-            }
-        }
-    }
-
-    /**
-     * Take ownership of {@code runId}'s decision for this process, or null when another
-     * process, or another supervisor in this one, already holds it. Never waits.
-     */
     public static Supervision supervise(Path root, String runId) throws IOException {
         Path file = runFile(root, runId, SUPERVISOR_LOCK);
         Files.createDirectories(file.getParent());
@@ -176,7 +130,6 @@ public final class DecisionPage implements AutoCloseable {
         return lock == null ? null : new Supervision(lock);
     }
 
-    /** Record that this process serves {@code url} for {@code runId}. */
     public static void lease(Path root, String runId, String url) throws IOException {
         Path file = leaseFile(root, runId);
         Map<String, Object> lease = new LinkedHashMap<>();
@@ -184,10 +137,9 @@ public final class DecisionPage implements AutoCloseable {
         lease.put("url", url);
         lease.put("pid", ProcessHandle.current().pid());
         lease.put("process_started_at", startOf(ProcessHandle.current()));
-        dev.oseer.json.JsonFile.writeAtomically(file, lease);
+        JsonFile.writeAtomically(file, lease);
     }
 
-    /** The lease for {@code runId} when its process is still the one that wrote it, else null. */
     public static Lease liveLease(Path root, String runId) {
         try {
             Path file = leaseFile(root, runId);
@@ -204,11 +156,11 @@ public final class DecisionPage implements AutoCloseable {
             return alive ? new Lease(url, pid.longValue(), started == null ? null : String.valueOf(started))
                     : null;
         } catch (Exception unreadable) {
+            LOG.debug("Ignoring unreadable decision-page lease for " + runId, unreadable);
             return null;
         }
     }
 
-    /** Drop the lease, if it is still the one for {@code url}. */
     public static void release(Path root, String runId, String url) {
         try {
             Path file = leaseFile(root, runId);
@@ -216,593 +168,142 @@ public final class DecisionPage implements AutoCloseable {
             Map<String, Object> lease = Json.parseObject(Files.readString(file, StandardCharsets.UTF_8));
             if (url.equals(lease.get("url"))) Files.deleteIfExists(file);
         } catch (Exception notOurs) {
-            // A lease left behind names a process that is gone, and liveLease says so.
+            LOG.debug("Skipping lease release for " + runId, notOurs);
         }
     }
 
-    private static Path leaseFile(Path root, String runId) {
-        return runFile(root, runId, LEASE_FILE);
-    }
-
-    private static Path runFile(Path root, String runId, String name) {
+    static Path runFile(Path root, String runId, String name) {
         if (runId == null || !runId.matches("[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}")) {
             throw new IllegalArgumentException("unsafe run id: " + runId);
         }
         return root.toAbsolutePath().normalize().resolve(".oseer/runs").resolve(runId).resolve(name);
     }
 
+    private static Path leaseFile(Path root, String runId) {
+        return runFile(root, runId, LEASE_FILE);
+    }
+
     private static String startOf(ProcessHandle process) {
         return process.info().startInstant().map(Object::toString).orElse(null);
     }
+
+    // ------------------------------------------------------------------ HTTP handling
 
     private void handle(HttpExchange exchange) throws Exception {
         String authority = "127.0.0.1:" + server.getAddress().getPort();
         String prefix = "/" + token + "/";
         String path = exchange.getRequestURI().getPath();
         if (!authority.equals(exchange.getRequestHeaders().getFirst("Host")) || !path.startsWith(prefix)) {
-            send(exchange, 404, "text/plain; charset=utf-8", "not found");
+            HttpResponses.sendDecisionText(exchange, 404, HttpResponses.PLAIN_TYPE, "not found");
             return;
         }
         String rest = path.substring(prefix.length());
         String method = exchange.getRequestMethod();
         if (rest.isEmpty() && "GET".equals(method)) {
-            send(exchange, 200, HTML, render(null, null));
+            HttpResponses.sendDecisionText(exchange, 200, HttpResponses.HTML_TYPE, render(null, null));
         } else if (rest.startsWith("shot/") && "GET".equals(method)) {
-            List<Shot> shots = browserEvidence.shots();
-            int index;
-            try {
-                index = Integer.parseInt(rest.substring("shot/".length()));
-            } catch (NumberFormatException notANumber) {
-                index = -1;
-            }
-            if (index < 0 || index >= shots.size()) {
-                send(exchange, 404, "text/plain; charset=utf-8", "not found");
-                return;
-            }
-            send(exchange, 200, "image/png", Files.readAllBytes(shots.get(index).file()));
+            serveShot(exchange, rest.substring("shot/".length()));
         } else if ("try".equals(rest) && "POST".equals(method) && previewer != null) {
-            if (!sameOrigin(exchange, authority)) {
-                send(exchange, 403, "text/plain; charset=utf-8", "forbidden");
-                return;
-            }
-            String notice;
-            try {
-                notice = previewer.open();
-            } catch (Exception failed) {
-                notice = "{{t:decision.could_not_start_candidate}} " + failed.getMessage();
-            }
-            send(exchange, 200, HTML, render(null, notice));
+            handleTryPost(exchange, authority);
         } else if ("decide".equals(rest) && "POST".equals(method)) {
-            if (!sameOrigin(exchange, authority)) {
-                send(exchange, 403, "text/plain; charset=utf-8", "forbidden");
-                return;
-            }
-            byte[] body = exchange.getRequestBody().readNBytes(64 * 1024);
-            Map<String, String> form = form(new String(body, StandardCharsets.UTF_8));
-            Map<String, Object> result = decider.decide(form.getOrDefault("choice", ""),
-                    form.getOrDefault("note", ""), form.getOrDefault("expected", ""),
-                    form.getOrDefault("finding", ""));
-            send(exchange, 200, HTML, render(result, null));
+            handleDecidePost(exchange, authority);
         } else {
-            send(exchange, 404, "text/plain; charset=utf-8", "not found");
+            HttpResponses.sendDecisionText(exchange, 404, HttpResponses.PLAIN_TYPE, "not found");
         }
     }
 
-    /**
-     * The page as it stands now, with the outcome of a button just pressed when there is one.
-     *
-     * What the decision is made on comes first and ends at the buttons; the goal, the changed
-     * files and the pictures follow them. Measured on the traffic-light run of 2026-09-24: with
-     * the 5 KB contract goal, eleven scenarios and eight screenshots above them, the buttons
-     * sat 5,588 px down, seven screens of a 960×800 viewport.
-     */
+    private void serveShot(HttpExchange exchange, String indexText) throws IOException {
+        List<Shot> shots = browserEvidence.shots();
+        int index;
+        try {
+            index = Integer.parseInt(indexText);
+        } catch (NumberFormatException notANumber) {
+            index = -1;
+        }
+        if (index < 0 || index >= shots.size()) {
+            HttpResponses.sendDecisionText(exchange, 404, HttpResponses.PLAIN_TYPE, "not found");
+            return;
+        }
+        HttpResponses.sendDecisionBytes(exchange, 200, "image/png", Files.readAllBytes(shots.get(index).file()));
+    }
+
+    private void handleTryPost(HttpExchange exchange, String authority) throws IOException {
+        if (!HttpResponses.sameOrigin(exchange, authority)) {
+            HttpResponses.sendDecisionText(exchange, 403, HttpResponses.PLAIN_TYPE, "forbidden");
+            return;
+        }
+        String notice;
+        try {
+            notice = previewer.open();
+        } catch (Exception failed) {
+            LOG.debug("Previewer failed for run " + runId, failed);
+            notice = "{{t:decision.could_not_start_candidate}} " + failed.getMessage();
+        }
+        HttpResponses.sendDecisionText(exchange, 200, HttpResponses.HTML_TYPE, render(null, notice));
+    }
+
+    private void handleDecidePost(HttpExchange exchange, String authority) throws Exception {
+        if (!HttpResponses.sameOrigin(exchange, authority)) {
+            HttpResponses.sendDecisionText(exchange, 403, HttpResponses.PLAIN_TYPE, "forbidden");
+            return;
+        }
+        byte[] body = exchange.getRequestBody().readNBytes(64 * 1024);
+        Map<String, String> form = HttpResponses.parseForm(new String(body, StandardCharsets.UTF_8));
+        Map<String, Object> result = decider.decide(
+                form.getOrDefault("choice", ""),
+                form.getOrDefault("note", ""),
+                form.getOrDefault("expected", ""),
+                form.getOrDefault("finding", ""));
+        HttpResponses.sendDecisionText(exchange, 200, HttpResponses.HTML_TYPE, render(result, null));
+    }
+
     String render(Map<String, Object> result, String notice) {
-        HumanDecision decision = null;
-        try {
-            decision = new ApprovalStore(root).read(runId);
-        } catch (Exception unreadable) {
-            // Rendered as "no decision" below; the buttons need a readable one.
-        }
-        Map<String, Object> summary = readSummary();
-        StringBuilder html = new StringBuilder();
-        boolean pending = decision != null && decision.state() == HumanDecision.State.PENDING;
-        html.append("<h1>").append(pending ? "{{t:decision.your_decision_is_needed}}" : "{{t:dash.decision}}").append("</h1>");
-        html.append("<p class=muted>run <code>").append(escape(runId)).append("</code>");
-        Object taskId = summary.get("task_id");
-        if (taskId != null) html.append(" {{t:decision.task}} <code>").append(escape(String.valueOf(taskId))).append("</code>");
-        html.append("</p>");
-
-        if (notice != null) html.append("<div class=note>").append(escape(notice)).append("</div>");
-        if (result != null) {
-            if (Boolean.TRUE.equals(result.get("ok"))) {
-                Object recorded = result.get("decision") instanceof Map<?, ?> map ? map.get("decision") : null;
-                Object note = result.get("decision") instanceof Map<?, ?> map ? map.get("note") : null;
-                html.append("<div class=ok>{{t:decision.recorded}} <b>").append(escape(String.valueOf(recorded)))
-                        .append("</b>{{t:decision.nothing_merged}}").append(". ")
-                        .append(escape(afterDecision(String.valueOf(recorded),
-                                note != null && !String.valueOf(note).isBlank()))).append("</div>");
-            } else {
-                html.append("<div class=bad>{{t:decision.not_recorded}} <b>").append(escape(String.valueOf(result.get("code"))))
-                        .append("</b> — ").append(escape(String.valueOf(result.get("message")))).append("</div>");
-            }
-        }
-
-        Object reason = decision != null && decision.reason() != null ? decision.reason() : summary.get("reason");
-        Object why = summary.get("decision_reason");
-        html.append("<h2>{{t:decision.run_outcome}}</h2><p><b>").append(escape(outcomeLine(String.valueOf(reason)))).append("</b>");
-        if (why != null && !String.valueOf(why).equals(String.valueOf(reason))) {
-            html.append("<br><span class=muted>").append(escape(String.valueOf(why))).append("</span>");
-        }
-        html.append("</p>");
-
-        html.append(findings(summary));
-        html.append(stages(summary));
-
-        BrowserEvidence.Sections evidence = browserEvidence.sections();
-        html.append(evidence.checks());
-
-        if (previewer != null && pending) {
-            html.append("<h2>{{t:decision.verify_manually}}</h2><form method=post action=try>")
-                    .append("<button>{{t:decision.open_candidate_in_orca_browser}}<small>{{t:decision.will_start_it_with_the}} "
-                            + "{{t:decision.as_the_check_and_open}} "
-                            + "{{t:decision.with_this_page}}</small></button></form>");
-        }
-
-        if (summary.get("model_check") instanceof Map<?, ?> checked
-                && !Boolean.TRUE.equals(checked.get("ok"))) {
-            html.append("<h2>{{t:decision.pre_run_check_stopped}}</h2><p><code>")
-                    .append(escape(String.valueOf(checked.get("code")))).append("</code></p>");
-            html.append("<p>").append("check_strict_cost_unproven".equals(checked.get("code"))
-                    ? "{{t:decision.budget_reservations_for_diagnostic_requests}}"
-                    : "{{t:decision.restore_cli_sign_in_or}}")
-                    .append(" {{t:decision.no_new_execution_calls_were}}</p>");
-            if (checked.get("results") instanceof List<?> rows) for (Object row : rows) {
-                if (row instanceof Map<?, ?> item && !Boolean.TRUE.equals(item.get("ok")))
-                    html.append("<p class=bad>").append(escape(String.valueOf(item.get("profile"))))
-                            .append(" · ").append(escape(String.valueOf(item.get("code"))))
-                            .append("</p>");
-            }
-        }
-        if (pending) {
-            html.append("<h2>{{t:decision.your_decision}}</h2><form method=post action=decide>")
-                    .append("<input type=hidden name=expected value='")
-                    .append(escape(decision.updatedAt().toString())).append("'>")
-                    .append("<label>{{t:decision.note_for_reject_what_to}}"
-                        + "<textarea name=note rows=3></textarea></label>");
-            if (decision.options().contains("waive")) {
-                html.append("<label>{{t:decision.finding_id_for_accept_gap}}"
-                        + "<input name=finding autocomplete=off></label>");
-            }
-            html.append("<div class=buttons>");
-            for (String option : decision.options()) {
-                html.append("<button name=choice value='").append(escape(option)).append("' class='")
-                        .append("accept".equals(option) ? "primary" : "").append("'>")
-                        .append(escape(label(option))).append("<small>").append(escape(hint(option)))
-                        .append("</small></button>");
-            }
-            html.append("</div></form>");
-        } else if (decision != null) {
-            html.append("<h2>{{t:decision.decision_recorded}}</h2><p><b>").append(escape(String.valueOf(decision.decision())))
-                    .append("</b> · ").append(escape(String.valueOf(decision.actor()))).append(" · ")
-                    .append(escape(String.valueOf(decision.updatedAt()))).append("</p>");
-        } else {
-            html.append("<p class=bad>{{t:decision.this_run_has_no_pending}}</p>");
-        }
-
-        String goal = goal(summary);
-        if (goal != null) html.append(goalSection(goal, operatorGoal(summary, goal)));
-
-        List<String> changed = changedFiles(summary);
-        if (!changed.isEmpty()) {
-            html.append("<h2>{{t:decision.changed_files}}</h2><ul>");
-            for (String file : changed) html.append("<li><code>").append(escape(file)).append("</code></li>");
-            html.append("</ul>");
-        }
-
-        html.append(evidence.screenshots());
-        return page("{{t:decision.overseer_decision}}", html.toString());
+        return DecisionPageRenderer.render(root, runId, browserEvidence, previewer != null, result, notice);
     }
 
-    /**
-     * Every finding a reader left open on the candidate being decided, whatever its severity.
-     *
-     * Only P1 stops the loop, so a P2 or P3 reaches the gate as a pass. Measured on the first
-     * all-Orca run: the visual reader filed that hiding the greeting moves the button 30 px, so
-     * a second press in the same place misses it, and the second reader filed that the
-     * acceptance never checks the text; both were P3, the page said "every stage passed", and
-     * the operator asked the very question the first finding answers. A decision is made on
-     * what the readers said, not on whether it was loud enough to stop the loop.
-     */
-    static String findings(Map<String, Object> summary) {
-        List<Map<String, Object>> open = openFindings(summary);
-        if (open.isEmpty()) return "";
-        StringBuilder html = new StringBuilder("<h2>{{t:decision.reviewer_findings}}").append(open.size())
-                .append(")</h2><div class=note>{{t:decision.checks_passed_but_reviewers_left}} "
-                        + "{{t:decision.that_did_not_stop_the}} "
-                        + "{{t:decision.reject_with_a_note_sends}}</div>");
-        for (Map<String, Object> finding : open) {
-            html.append("<div class=finding><div><span class=sev>").append(escape(String.valueOf(finding.get("severity"))))
-                    .append("</span> ").append(escape(category(finding.get("category")))).append(" · ")
-                    .append(escape(String.valueOf(finding.get("_stage"))));
-            if (finding.get("id") instanceof String id && !id.isBlank()) {
-                html.append(" · <code>").append(escape(id)).append("</code>");
-            }
-            if (Boolean.TRUE.equals(finding.get("unverified"))) {
-                html.append(" · <span class=sev>{{t:decision.unverified}}</span>");
-            }
-            html.append("</div><p>")
-                    .append(escape(String.valueOf(finding.get("message")))).append("</p>");
-            if (finding.get("verification_detail") instanceof String detail && !detail.isBlank()) {
-                html.append("<p class=muted>").append(escape(detail)).append("</p>");
-            }
-            for (String[] field : List.of(new String[] {"expected", "{{t:decision.expected}}"}, new String[] {"actual", "{{t:decision.actual}}"},
-                    new String[] {"suggestion", "{{t:decision.suggestion}}"})) {
-                Object value = finding.get(field[0]);
-                if (value instanceof String text && !text.isBlank()) {
-                    html.append("<p class=muted><b>").append(field[1]).append(":</b> ").append(escape(text)).append("</p>");
-                }
-            }
-            html.append("</div>");
-        }
-        return html.toString();
-    }
+    // ------------------------------------------------------------------ public & package-private facades
 
-    /** The open findings of each stage's last reading, in stage order. */
     public static List<Map<String, Object>> openFindings(Map<String, Object> summary) {
-        return dev.oseer.ledger.Findings.openByStage(summary);
+        return Findings.openByStage(summary);
     }
 
-    private static String category(Object category) {
-        return switch (String.valueOf(category)) {
-            case "product_defect" -> "{{t:decision.product_defect}}";
-            case "contract_gap" -> "{{t:decision.gap_in_task_acceptance_criteria}}";
-            case "evidence_gap" -> "{{t:decision.insufficient_evidence}}";
-            default -> String.valueOf(category);
-        };
-    }
-
-    private String stages(Map<String, Object> summary) {
-        if (!(summary.get("steps") instanceof List<?> steps) || steps.isEmpty()) return "";
-        StringBuilder rows = new StringBuilder("<h2>{{t:decision.stages}}</h2><table><tr><th>{{t:decision.stage}}</th><th>{{t:decision.who}}</th><th>{{t:decision.result}}</th></tr>");
-        for (Object item : steps) {
-            if (!(item instanceof Map<?, ?> step)) continue;
-            Object stage = step.get("stage") != null ? step.get("stage") : step.get("step");
-            String who = step.get("profile") == null ? "—"
-                    : step.get("profile") + (step.get("vendor") == null ? "" : " · " + step.get("vendor"));
-            long blockers = step.get("blocking_findings") instanceof Number count ? count.longValue() : 0;
-            boolean failedVerdict = "fail".equals(step.get("verdict"));
-            String outcome = blockers > 0 || failedVerdict ? "{{t:decision.failed}}"
-                    : Boolean.TRUE.equals(step.get("ok")) ? "ok"
-                    : Boolean.FALSE.equals(step.get("ok")) ? "{{t:decision.failed}}" : "—";
-            if (step.get("code") != null && !"ok".equals(step.get("code")) && blockers == 0 && !failedVerdict) {
-                outcome += " · " + step.get("code");
-            }
-            if (step.get("reused_from") != null) outcome += " {{t:decision.taken_from}} " + step.get("reused_from");
-            if (blockers > 0) outcome += " {{t:decision.blocking_findings}} " + blockers;
-            rows.append("<tr><td>").append(escape(String.valueOf(stage))).append("</td><td>")
-                    .append(escape(who)).append("</td><td>").append(escape(outcome)).append("</td></tr>");
-        }
-        return rows.append("</table>").toString();
-    }
-
-    private Map<String, Object> readSummary() {
-        Path file = root.resolve(".oseer/runs").resolve(runId).resolve("task-run.json");
-        try {
-            if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Files.size(file) <= 4L * 1024 * 1024) {
-                return Json.parseObject(Files.readString(file));
-            }
-        } catch (Exception unreadable) {
-            // An empty summary renders as a page with fewer sections, not as an error.
-        }
-        return Map.of();
-    }
-
-    private String goal(Map<String, Object> summary) {
-        if (!(summary.get("task_id") instanceof String id) || !dev.oseer.config.RepoPath.isSlug(id)) return null;
-        Path file = root.resolve(".oseer/tasks").resolve(id + ".yaml");
-        try {
-            return TaskSpec.parse(Files.readString(file), file.toString()).goal();
-        } catch (Exception unreadable) {
-            return null;
-        }
-    }
-
-    /**
-     * The operator's own words, as the planner that prepared this chain recorded them, or null
-     * when no run of the chain was prepared by one.
-     *
-     * The planner's draft is refused unless its `operator_goal` equals the goal Overseer handed
-     * it, and the contract goal is that goal with the additions after it; so when the contract
-     * still starts with it, it is exactly where the operator's text ends, blank lines and all.
-     */
-    private String operatorGoal(Map<String, Object> summary, String goal) {
-        if (!(summary.get("chain") instanceof Map<?, ?> chain) || !(chain.get("runs") instanceof List<?> runs)) {
-            return null;
-        }
-        // Re-preparation may extend the operator's text. Prefer the latest compatible draft;
-        // an amendment's unrelated prompt must not hide an earlier matching operator goal.
-        for (int index = runs.size() - 1; index >= 0; index--) {
-            Object run = runs.get(index);
-            try {
-                Path file = runFile(root, String.valueOf(run), "artifacts").resolve("planner.json");
-                if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > 1024 * 1024) continue;
-                if (Json.parseObject(Files.readString(file)).get("operator_goal") instanceof String said
-                        && startsWithGoal(goal.strip(), said.strip())) {
-                    return said;
-                }
-            } catch (Exception unreadable) {
-                // Not a planner's run, or not a readable one: the goal splits at its first blank line.
-            }
-        }
-        return null;
-    }
-
-    /**
-     * The goal as the operator wrote it, with what preparation added to it folded away.
-     *
-     * With `--prepare auto` the contract goal is the operator's text, the planner's addition
-     * and the deliverable, joined by blank lines. The traffic-light contract of 2026-09-24
-     * came to 5 KB — six numbered clauses of probe thresholds — and the page printed it as one
-     * paragraph; the operator read it as a wall nobody deciding needs to climb.
-     *
-     * @param operatorGoal the operator's recorded text, or null to take the first paragraph
-     */
-    static String goalSection(String goal, String operatorGoal) {
-        String whole = goal.strip();
-        String own;
-        String added;
-        String said = operatorGoal == null ? "" : operatorGoal.strip();
-        if (startsWithGoal(whole, said)) {
-            own = said;
-            added = whole.substring(own.length()).strip();
-        } else {
-            String[] split = whole.split("\\R\\s*\\R", 2);
-            own = split[0].strip();
-            added = split.length > 1 ? split[1].strip() : "";
-        }
-        StringBuilder html = new StringBuilder("<h2>{{t:decision.goal}}</h2><p>").append(lines(own)).append("</p>");
-        if (added.isEmpty()) return html.toString();
-        List<String> paragraphs = new ArrayList<>();
-        for (String paragraph : added.split("\\R\\s*\\R")) {
-            if (!paragraph.isBlank()) paragraphs.add(paragraph.strip());
-        }
-        boolean deliverable = paragraphs.stream().anyMatch(paragraph -> paragraph.startsWith("Deliverable:"));
-        html.append("<details><summary>")
-                .append(deliverable ? "{{t:decision.goal_details_and_expected_outcome}}" : "{{t:decision.more_about_the_goal}}")
-                .append("</summary>");
-        for (String paragraph : paragraphs) {
-            if (paragraph.startsWith("Deliverable:")) {
-                html.append("<p><b>{{t:decision.result_2}}</b> ")
-                        .append(lines(paragraph.substring("Deliverable:".length()).strip())).append("</p>");
-            } else {
-                html.append(clauses(paragraph));
-            }
-        }
-        return html.append("</details>").toString();
-    }
-
-    private static boolean startsWithGoal(String whole, String said) {
-        return !said.isEmpty() && whole.startsWith(said)
-                && (whole.length() == said.length() || Character.isWhitespace(whole.charAt(said.length())));
-    }
-
-    /** A paragraph, with its (1) … (n) clauses as a list when it has at least two, in order. */
-    private static String clauses(String text) {
-        List<int[]> marks = new ArrayList<>();
-        int from = 0;
-        for (int number = 1; number < 100; number++) {
-            String marker = "(" + number + ")";
-            int at = text.indexOf(marker, from);
-            while (at >= 0 && !standsAlone(text, at, marker.length())) at = text.indexOf(marker, at + 1);
-            if (at < 0) break;
-            marks.add(new int[] {at, at + marker.length()});
-            from = at + marker.length();
-        }
-        if (marks.size() < 2) return "<p>" + lines(text) + "</p>";
-        StringBuilder html = new StringBuilder();
-        String lead = text.substring(0, marks.get(0)[0]).strip();
-        if (!lead.isEmpty()) html.append("<p>").append(lines(lead)).append("</p>");
-        html.append("<ol>");
-        for (int index = 0; index < marks.size(); index++) {
-            int end = index + 1 < marks.size() ? marks.get(index + 1)[0] : text.length();
-            String clause = text.substring(marks.get(index)[1], end).strip();
-            // "Lit state: each lamp carries …" — the clause's own short name, when it has one.
-            int colon = clause.indexOf(": ");
-            if (colon > 0 && colon <= 40 && clause.substring(0, colon).indexOf('.') < 0) {
-                html.append("<li><b>").append(escape(clause.substring(0, colon))).append("</b>: ")
-                        .append(lines(clause.substring(colon + 2))).append("</li>");
-            } else {
-                html.append("<li>").append(lines(clause)).append("</li>");
-            }
-        }
-        return html.append("</ol>").toString();
-    }
-
-    private static boolean standsAlone(String text, int at, int length) {
-        return (at == 0 || Character.isWhitespace(text.charAt(at - 1)))
-                && (at + length == text.length() || Character.isWhitespace(text.charAt(at + length)));
-    }
-
-    /** Escaped, with the line breaks the text had. */
-    private static String lines(String text) {
-        return escape(text).replaceAll("\\R", "<br>");
-    }
-
-    private List<String> changedFiles(Map<String, Object> summary) {
-        if (!(summary.get("diff_base_commit") instanceof String base)) return List.of();
-        try {
-            Set<String> sorted = new TreeSet<>();
-            for (String path : new GitRepository(root, new ProcessRunner()).changedPaths(base)) {
-                if (!path.startsWith(".oseer/")) sorted.add(path);
-            }
-            return new ArrayList<>(sorted).subList(0, Math.min(sorted.size(), 50));
-        } catch (Exception unreadable) {
-            return List.of();
-        }
-    }
-
-    private static boolean sameOrigin(HttpExchange exchange, String authority) {
-        String origin = exchange.getRequestHeaders().getFirst("Origin");
-        return origin == null || origin.equals("http://" + authority);
-    }
-
-    /**
-     * The gate's English sentence, as the Russian page says it.
-     *
-     * The stored reason stays English: gates, reports and older tests compare that text.
-     * The page is the surface a person reads, and "every stage that ran passed" was the
-     * one English line on an otherwise Russian page. Measured 2026-09-26.
-     */
-    static String outcomeLine(String reason) {
-        if (reason == null) return "";
-        String prefix = "every stage that ran passed";
-        if (!reason.startsWith(prefix)) return reason;
-        return "{{t:decision.all_stages_that_ran_passed}}" + reason.substring(prefix.length())
-                .replace("project baseline reused from ", "{{t:decision.project_baseline_check_taken_from}} ")
-                .replace(" were not re-run: they passed this exact tree on run ",
-                        " {{t:decision.were_not_rerun_they_already}} ")
-                .replace(" and neither the source nor the contract has changed since",
-                        "{{t:decision.source_files_and_contract_have}}")
-                .replace(". WARNING: ", "{{t:decision.warning}} ")
-                .replace(" last judged an earlier tree; code changed after that and was not judged again",
-                        " {{t:decision.last_reviewed_an_earlier_tree}}")
-                .replace(". Review assurance: ", "{{t:decision.review_independence}} ")
-                .replace(". The declared workflow did not finish: ", "{{t:decision.declared_workflow_is_incomplete}} ")
-                .replace(" never completed", " {{t:decision.never_completed}}");
-    }
-
-    /**
-     * Whether the decision page should offer to open the candidate.
-     *
-     * A docs task has no server to start. The button used to be offered whenever a page
-     * existed, and pressing it only then said there was nothing to open. Measured 2026-09-26.
-     */
     public static boolean offersPreview(Path root, Object taskId) {
-        if (!(taskId instanceof String id) || !dev.oseer.config.RepoPath.isSlug(id)) return false;
+        if (!(taskId instanceof String id) || !RepoPath.isSlug(id)) return false;
         Path file = root.resolve(".oseer/tasks").resolve(id + ".yaml");
         try {
             if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return false;
-            dev.oseer.config.TaskSpec.VisualQa visual = dev.oseer.config.TaskSpec.parse(
-                    Files.readString(file), file.toString()).visualQa();
+            TaskSpec.VisualQa visual = TaskSpec.parse(Files.readString(file), file.toString()).visualQa();
             if (visual == null) return false;
             if (visual.start() != null && !visual.start().isBlank()) return true;
             if (visual.url() != null && !visual.url().isBlank()) return true;
-            return dev.oseer.config.PreviewServer.detect(root) != null;
+            return PreviewServer.detect(root) != null;
         } catch (Exception unreadable) {
+            LOG.debug("Unable to inspect preview availability for task " + id, unreadable);
             return false;
         }
     }
 
+    static String findings(Map<String, Object> summary) {
+        return DecisionPageRenderer.findings(summary);
+    }
+
+    static String goalSection(String goal, String operatorGoal) {
+        return DecisionPageRenderer.goalSection(goal, operatorGoal);
+    }
+
+    static String outcomeLine(String reason) {
+        return DecisionPageRenderer.outcomeLine(reason);
+    }
+
     static String label(String option) {
-        return switch (option) {
-            case "accept" -> "{{t:decision.accept}}";
-            case "reject" -> "{{t:decision.reject}}";
-            case "retry" -> "{{t:decision.retry}}";
-            case "abort" -> "{{t:decision.stop}}";
-            case "advance" -> "{{t:decision.continue}}";
-            case "waive" -> "{{t:decision.accept_gap}}";
-            case "switch" -> "{{t:decision.switch_vendor}}";
-            case "apply" -> "{{t:decision.apply_change}}";
-            case "replan" -> "{{t:decision.replan}}";
-            case "proceed" -> "{{t:decision.continue_with_this_plan}}";
-            default -> option;
-        };
+        return DecisionPageRenderer.label(option);
     }
 
     static String hint(String option) {
-        return switch (option) {
-            case "accept" -> "{{t:decision.candidate_accepted_nothing_is_merged}}";
-            case "reject" -> "{{t:decision.with_a_note_return_to}}";
-            case "retry" -> "{{t:decision.run_again_verdicts_for_the}}";
-            case "abort" -> "{{t:decision.close_the_task_without_continuing}}";
-            case "advance" -> "{{t:decision.cause_resolved_start_the_next}}";
-            case "waive" -> "{{t:decision.clear_a_stop_where_only}}";
-            case "switch" -> "{{t:decision.switch_to_the_suggested_vendor}}";
-            case "apply" -> "{{t:decision.apply_the_suggested_contract_change}}";
-            case "replan" -> "{{t:decision.rerun_the_planner_writers_do}}";
-            case "proceed" -> "{{t:decision.accept_this_contract_despite_the}}";
-            default -> "";
-        };
-    }
-
-    private static String afterDecision(String choice, boolean withNote) {
-        if ("reject".equals(choice) && withNote) {
-            return "{{t:decision.overseer_returns_work_to_the}}";
-        }
-        return switch (choice) {
-            case "retry", "advance", "switch", "apply", "replan", "proceed" ->
-                    "{{t:decision.overseer_continues_the_loop_progress}}";
-            case "accept" -> "{{t:decision.next_check_the_diff_and}} `oseer land`.";
-            case "waive" -> "{{t:decision.contract_gap_accepted_nothing_has}}";
-            default -> "{{t:decision.you_can_close_this_tab}}";
-        };
-    }
-
-    private static Map<String, String> form(String body) {
-        Map<String, String> values = new LinkedHashMap<>();
-        for (String pair : body.split("&")) {
-            if (pair.isEmpty()) continue;
-            int equals = pair.indexOf('=');
-            String key = URLDecoder.decode(equals < 0 ? pair : pair.substring(0, equals), StandardCharsets.UTF_8);
-            String value = equals < 0 ? "" : URLDecoder.decode(pair.substring(equals + 1), StandardCharsets.UTF_8);
-            values.putIfAbsent(key, value);
-        }
-        return values;
+        return DecisionPageRenderer.hint(option);
     }
 
     static String escape(String text) {
-        if (text == null) return "";
-        StringBuilder out = new StringBuilder(text.length());
-        for (char c : text.toCharArray()) {
-            switch (c) {
-                case '&' -> out.append("&amp;");
-                case '<' -> out.append("&lt;");
-                case '>' -> out.append("&gt;");
-                case '"' -> out.append("&quot;");
-                case '\'' -> out.append("&#39;");
-                default -> out.append(c);
-            }
-        }
-        return out.toString();
-    }
-
-    private static String page(String title, String body) {
-        return "<!doctype html><html lang={{t:meta.html_lang}}><meta charset=utf-8>"
-                + "<meta name=viewport content='width=device-width,initial-scale=1'><title>" + escape(title) + "</title>"
-                + "<style>:root{color-scheme:dark;font:15px/1.5 system-ui;background:#11171d;color:#e5edf4}"
-                + "body{max-width:1100px;margin:28px auto;padding:0 20px}h1{font-size:28px;margin:0 0 4px}"
-                + "h2{font-size:18px;margin:26px 0 8px}.muted{color:#9caebd}code{font-size:13px}"
-                + "table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #263541}"
-                + "th{color:#9fb4c6;font-weight:500}.shots{display:flex;flex-wrap:wrap;gap:14px}"
-                + "figure{margin:0;max-width:440px}img{max-width:100%;border:1px solid #30404d;border-radius:8px;background:#fff}"
-                + "details{margin:8px 0}summary{cursor:pointer;color:#9fb4c6}details>:not(summary){color:#c9d6e2}"
-                + "ol{padding-left:24px}li{margin:4px 0}a{color:#8cc4ff}.pass{color:#8fdcb4}"
-                + "figcaption{color:#9caebd;font-size:12px}textarea,input[name=finding]{width:100%;background:#19232c;color:inherit;"
-                + "border:1px solid #405363;border-radius:6px;padding:8px;margin-top:6px}label{display:block}"
-                + ".buttons{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}button{background:#233240;color:#e5edf4;"
-                + "border:1px solid #405363;border-radius:8px;padding:10px 16px;font:inherit;cursor:pointer;text-align:left}"
-                + "button small{display:block;color:#9caebd;font-size:12px}button.primary{background:#1d5c43;border-color:#2f8a64}"
-                + ".note{background:#1f2e3d;border:1px solid #3d6a91;border-radius:8px;padding:10px 14px;margin:14px 0}"
-                + ".bad-inline{color:#ffae94}.finding{border:1px solid #5a4a2a;background:#2a2518;border-radius:8px;padding:8px 14px;margin:10px 0}"
-                + ".finding p{margin:6px 0}.sev{background:#6b4f1d;color:#ffd79a;border-radius:4px;padding:1px 6px;font-weight:600}"
-                + ".ok{background:#1b3a2e;border:1px solid #2f8a64;border-radius:8px;padding:10px 14px;margin:14px 0}"
-                + ".bad{background:#3d2320;border:1px solid #a4574a;border-radius:8px;padding:10px 14px;margin:14px 0}"
-                + "</style>" + body + "</html>";
-    }
-
-    private static void send(HttpExchange exchange, int status, String type, String body) throws IOException {
-        send(exchange, status, type, Messages.render(body, Messages.language(exchange)).getBytes(StandardCharsets.UTF_8));
-    }
-
-    private static void send(HttpExchange exchange, int status, String type, byte[] body) throws IOException {
-        exchange.getResponseHeaders().set("Content-Type", type);
-        exchange.getResponseHeaders().set("Cache-Control", "no-store");
-        exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
-        exchange.getResponseHeaders().set("Content-Security-Policy",
-                "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
-        exchange.sendResponseHeaders(status, body.length);
-        try (var output = exchange.getResponseBody()) {
-            output.write(body);
-        }
+        return DecisionPageRenderer.escape(text);
     }
 }

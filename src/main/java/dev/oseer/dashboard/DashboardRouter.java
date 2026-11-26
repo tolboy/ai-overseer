@@ -1,0 +1,373 @@
+package dev.oseer.dashboard;
+
+import com.sun.net.httpserver.HttpExchange;
+import dev.oseer.config.ConfigFileStore;
+import dev.oseer.config.ConnectionService;
+import dev.oseer.config.ModelSettingsService;
+import dev.oseer.config.UserConfig;
+import dev.oseer.core.OseerLog;
+import dev.oseer.json.Json;
+import dev.oseer.process.ProcessRunner;
+import dev.oseer.role.RoleRunner;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+import static dev.oseer.dashboard.HttpResponses.Response;
+
+/**
+ * Routes HTTP requests for {@link Dashboard}, enforcing local origin/host checks,
+ * CSRF tokens, body size caps, and safe error responses across API and HTML endpoints.
+ */
+final class DashboardRouter {
+
+    private static final OseerLog LOG = OseerLog.of(DashboardRouter.class);
+    private static final int MAX_SETTINGS_BODY = 16 * 1024;
+    private static final int MAX_LAUNCH_BODY = 160 * 1024;
+    private static final int MAX_PREVIEW_BODY = 32 * 1024;
+
+    private final Path project;
+    private final Path home;
+    private final String token;
+    private final String renderedIndexHtml;
+    private final Dashboard.DecisionOpener decisions;
+    private final NextRun nextRun;
+    private final SettingsEditor settings;
+    private final RunAnalytics analytics;
+    private final ConnectionService connections;
+    private final ModelSettingsService models;
+    private final Function<String, String> environment;
+    private final Supplier<RunLauncher> launcherSupplier;
+    private final Supplier<Integer> portSupplier;
+
+    DashboardRouter(
+            Path project,
+            Path home,
+            String token,
+            String renderedIndexHtml,
+            Dashboard.DecisionOpener decisions,
+            NextRun nextRun,
+            SettingsEditor settings,
+            RunAnalytics analytics,
+            ConnectionService connections,
+            ModelSettingsService models,
+            Function<String, String> environment,
+            Supplier<RunLauncher> launcherSupplier,
+            Supplier<Integer> portSupplier) {
+        this.project = project;
+        this.home = home;
+        this.token = token;
+        this.renderedIndexHtml = renderedIndexHtml;
+        this.decisions = decisions;
+        this.nextRun = nextRun;
+        this.settings = settings;
+        this.analytics = analytics;
+        this.connections = connections;
+        this.models = models;
+        this.environment = environment;
+        this.launcherSupplier = launcherSupplier;
+        this.portSupplier = portSupplier;
+    }
+
+    void handle(HttpExchange exchange) throws IOException {
+        String authority = "127.0.0.1:" + portSupplier.get();
+        Response response;
+        if (!HttpResponses.validLocalRequest(exchange, authority)) {
+            response = Response.jsonRaw(403, "{}");
+        } else {
+            response = dispatch(exchange);
+        }
+        HttpResponses.sendDashboard(exchange, response);
+    }
+
+    private Response dispatch(HttpExchange exchange) throws IOException {
+        String method = exchange.getRequestMethod();
+        String path = exchange.getRequestURI().getPath();
+        if ("POST".equals(method)) {
+            if (path.startsWith("/api/connections/") || path.startsWith("/api/models/")
+                    || path.startsWith("/api/launch/")) {
+                return handleProtectedJsonPost(exchange, path);
+            }
+            if (path.startsWith("/decide/")) {
+                return handleDecidePost(exchange, path);
+            }
+            if ("/api/next-run/preview".equals(path) || "/api/settings/preview".equals(path)
+                    || "/api/settings/apply".equals(path)) {
+                return handleSettingsPost(exchange, path);
+            }
+            return Response.jsonRaw(405, "{}");
+        }
+        if (!"GET".equals(method)) {
+            return Response.jsonRaw(405, "{}");
+        }
+        return handleGet(exchange, path);
+    }
+
+    private Response handleProtectedJsonPost(HttpExchange exchange, String path) throws IOException {
+        String suppliedToken = exchange.getRequestHeaders().getFirst("X-Overseer-Token");
+        if (!HttpResponses.tokensEqual(token, suppliedToken)) {
+            return Response.json(403, Map.of("ok", false, "code", "settings_token_invalid"));
+        }
+        if (!HttpResponses.isJsonContentType(exchange.getRequestHeaders().getFirst("Content-Type"))) {
+            return Response.json(415, Map.of("ok", false, "code", "settings_json_required"));
+        }
+        int bodyLimit = "/api/models/save-jev-policy".equals(path) || path.startsWith("/api/launch/")
+                ? MAX_LAUNCH_BODY : MAX_SETTINGS_BODY;
+        byte[] input = exchange.getRequestBody().readNBytes(bodyLimit + 1);
+        if (input.length > bodyLimit) {
+            return Response.json(413, Map.of("ok", false, "code", "settings_body_too_large"));
+        }
+        Map<String, Object> payload = HttpResponses.parseStrictJsonObject(input);
+        if (payload == null) {
+            return Response.json(400, Map.of("ok", false, "code", "settings_json_invalid"));
+        }
+        if (path.startsWith("/api/launch/")) {
+            return handleLaunchPost(path, payload);
+        }
+        if (path.startsWith("/api/models/")) {
+            var outcome = models.apply(path.substring("/api/models/".length()), payload);
+            return Response.json(outcome.status(), outcome.report());
+        }
+        ConnectionService.Outcome outcome = connections.apply(path.substring("/api/connections/".length()), payload);
+        return Response.json(outcome.status(), outcome.report());
+    }
+
+    private Response handleLaunchPost(String path, Map<String, Object> payload) {
+        RunLauncher runs = launcherSupplier.get();
+        if (runs == null) {
+            return Response.json(404, Map.of("ok", false, "code", "launcher_disabled"));
+        }
+        try {
+            Map<String, Object> result = switch (path) {
+                case "/api/launch/inspect" -> runs.inspect(payload);
+                case "/api/launch/preview" -> runs.preview(payload);
+                case "/api/launch/start" -> runs.start(payload);
+                case "/api/launch/answer" -> runs.answer(payload);
+                case "/api/launch/land" -> runs.land(payload);
+                case "/api/launch/cancel" -> runs.cancel(payload);
+                case "/api/launch/attach" -> runs.attach(payload);
+                default -> throw new RunLauncher.Refused(404, "launch_unknown", "no such action");
+            };
+            return Response.json(200, result);
+        } catch (RunLauncher.Refused refused) {
+            return Response.json(refused.status(), refused.toMap());
+        }
+    }
+
+    private Response handleDecidePost(HttpExchange exchange, String path) throws IOException {
+        String runId = path.substring("/decide/".length());
+        Map<String, String> form = HttpResponses.parseQuery(
+                new String(exchange.getRequestBody().readNBytes(4096), StandardCharsets.UTF_8));
+        if (decisions == null) {
+            return Response.html(404, notice("{{t:dash.this_action_is_not_connected}}"));
+        }
+        if (!HttpResponses.tokensEqual(token, form.getOrDefault("token", ""))) {
+            return Response.html(403, notice("{{t:dash.request_did_not_originate_from}}"));
+        }
+        if (!runId.matches("[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}")) {
+            return Response.html(404, notice("{{t:dash.no_such_run}}"));
+        }
+        try {
+            return Response.redirect(decisions.open(runId));
+        } catch (Exception refused) {
+            LOG.debug("Decision page open refused for run " + runId, refused);
+            return Response.html(409, notice(
+                    "{{t:dash.decision_page_for}} " + runId + " {{t:dash.is_not_open}} " + refused.getMessage()));
+        }
+    }
+
+    private Response handleSettingsPost(HttpExchange exchange, String path) throws IOException {
+        if (!HttpResponses.tokensEqual(token, String.valueOf(exchange.getRequestHeaders().getFirst("X-Overseer-Token")))) {
+            return Response.jsonRaw(403, "{}");
+        }
+        byte[] input = exchange.getRequestBody().readNBytes(MAX_PREVIEW_BODY + 1);
+        if (input.length > MAX_PREVIEW_BODY) {
+            return Response.json(413, Map.of("error", "preview_too_large"));
+        }
+        try {
+            Map<String, Object> request = Json.parseObject(new String(input, StandardCharsets.UTF_8));
+            Object result = switch (path) {
+                case "/api/settings/preview" -> settings.preview(request, Messages.language(exchange));
+                case "/api/settings/apply" -> settings.apply(request);
+                default -> nextRun.preview(request);
+            };
+            return Response.json(200, result);
+        } catch (NextRun.Conflict changed) {
+            return Response.json(409, Map.of("error", "config_conflict", "message", changed.getMessage()));
+        } catch (ConfigFileStore.Refused refused) {
+            return Response.json(409, Map.of("error", refused.code(), "message", refused.getMessage()));
+        } catch (IllegalArgumentException | Json.JsonException invalid) {
+            return Response.json(400, Map.of("error", "invalid_preview", "message", String.valueOf(invalid.getMessage())));
+        } catch (Exception unavailable) {
+            LOG.debug("Settings POST failed for " + path, unavailable);
+            return Response.json(503, Map.of("error", "Settings unavailable; reload configuration"));
+        }
+    }
+
+    private Response handleGet(HttpExchange exchange, String path) {
+        return switch (path) {
+            case "/" -> Response.html(200, renderedIndexHtml);
+            case "/favicon.ico" -> Response.noContent();
+            case "/api/models" -> getModels();
+            case "/api/connections" -> getConnections();
+            case "/api/next-run" -> getNextRun(exchange);
+            case "/api/config" -> getConfig();
+            case "/api/launch/jobs" -> getLaunchJobs();
+            case "/api/state" -> getState();
+            case "/api/settings" -> getSettings(exchange);
+            case "/api/analytics" -> getAnalytics(exchange);
+            default -> handlePrefixGet(exchange, path);
+        };
+    }
+
+    private Response handlePrefixGet(HttpExchange exchange, String path) {
+        if (path.startsWith("/api/launch/jobs/")) {
+            RunLauncher runs = launcherSupplier.get();
+            try {
+                if (runs == null) throw new RunLauncher.Refused(404, "launcher_disabled", "the launcher is off");
+                return Response.json(200, runs.job(path.substring("/api/launch/jobs/".length())));
+            } catch (RunLauncher.Refused refused) {
+                return Response.json(refused.status(), refused.toMap());
+            }
+        }
+        if (path.startsWith("/api/runs/")) {
+            Path runProject = jobProject(exchange);
+            try {
+                if (runProject == null) throw new RunTimeline.NotFound();
+                return Response.json(200, RunTimeline.read(runProject, path.substring("/api/runs/".length())));
+            } catch (RunTimeline.NotFound missing) {
+                return Response.json(404, Map.of("error", "run_not_found"));
+            } catch (Exception unavailable) {
+                LOG.debug("Run timeline unavailable for " + path, unavailable);
+                return Response.json(503, Map.of("error", "Run unavailable"));
+            }
+        }
+        if (path.startsWith("/evidence/")) {
+            return getEvidence(exchange, path);
+        }
+        return Response.jsonRaw(404, "{}");
+    }
+
+    private Response getModels() {
+        try {
+            return Response.json(200, models.list());
+        } catch (Exception failed) {
+            LOG.debug("Model settings listing failed", failed);
+            return Response.json(503, Map.of("ok", false, "code", "settings_unavailable"));
+        }
+    }
+
+    private Response getConnections() {
+        try {
+            return Response.json(200, connections.list());
+        } catch (RuntimeException unavailable) {
+            LOG.debug("Connections listing failed", unavailable);
+            return Response.json(503, Map.of("ok", false, "code", "connections_unavailable"));
+        }
+    }
+
+    private Response getNextRun(HttpExchange exchange) {
+        try {
+            String task = HttpResponses.parseQuery(exchange.getRequestURI().getRawQuery()).get("task");
+            return Response.json(200, nextRun.describe(task));
+        } catch (NextRun.Conflict changed) {
+            return Response.json(409, Map.of("error", "config_conflict", "message", changed.getMessage()));
+        } catch (IllegalArgumentException invalid) {
+            return Response.json(400, Map.of("error", "invalid_task", "message", String.valueOf(invalid.getMessage())));
+        } catch (Exception unavailable) {
+            LOG.debug("Next-run describe failed", unavailable);
+            return Response.json(503, Map.of("error", "Settings unavailable; reload configuration"));
+        }
+    }
+
+    private Response getConfig() {
+        try {
+            ProcessRunner processes = new ProcessRunner();
+            return Response.json(200, ConfigView.of(project, UserConfig.load(home),
+                    profile -> RoleRunner.executableFound(processes, profile), environment));
+        } catch (Exception failed) {
+            LOG.debug("Config view failed", failed);
+            return Response.json(503, Map.of("error", "Settings unavailable; inspect Overseer configuration"));
+        }
+    }
+
+    private Response getLaunchJobs() {
+        RunLauncher runs = launcherSupplier.get();
+        return Response.json(200, Map.of("enabled", runs != null, "jobs", runs == null ? List.of() : runs.jobs()));
+    }
+
+    private Response getEvidence(HttpExchange exchange, String path) {
+        Map<String, String> query = HttpResponses.parseQuery(exchange.getRequestURI().getRawQuery());
+        String[] parts = path.substring("/evidence/".length()).split("/", 3);
+        if (!HttpResponses.tokensEqual(token, query.getOrDefault("t", ""))) {
+            return Response.jsonRaw(403, "{}");
+        }
+        if (parts.length != 3) {
+            return Response.jsonRaw(404, "{}");
+        }
+        try {
+            Path runProject = jobProject(exchange);
+            if (runProject == null) throw new RunTimeline.NotFound();
+            RunTimeline.Evidence evidence = RunTimeline.evidence(runProject, parts[0], parts[1], parts[2]);
+            return Response.binary(200, evidence.contentType(), evidence.bytes());
+        } catch (RunTimeline.NotFound missing) {
+            return Response.jsonRaw(404, "{}");
+        } catch (Exception unavailable) {
+            LOG.debug("Evidence fetch failed for " + path, unavailable);
+            return Response.jsonRaw(503, "{}");
+        }
+    }
+
+    private Response getState() {
+        try {
+            return Response.json(200, DashboardState.snapshot(project, UserConfig.load(home)));
+        } catch (Exception failed) {
+            LOG.debug("Dashboard state snapshot failed", failed);
+            return Response.json(503, Map.of("error", "State unavailable; inspect Overseer configuration"));
+        }
+    }
+
+    private Response getSettings(HttpExchange exchange) {
+        try {
+            String task = HttpResponses.parseQuery(exchange.getRequestURI().getRawQuery()).get("task");
+            return Response.json(200, settings.describe(task));
+        } catch (NextRun.Conflict changed) {
+            return Response.json(409, Map.of("error", "config_conflict", "message", changed.getMessage()));
+        } catch (IllegalArgumentException invalid) {
+            return Response.json(400, Map.of("error", "invalid_settings", "message", String.valueOf(invalid.getMessage())));
+        } catch (Exception unavailable) {
+            LOG.debug("Personal settings describe failed", unavailable);
+            return Response.json(503, Map.of("error", "Personal settings unavailable"));
+        }
+    }
+
+    private Response getAnalytics(HttpExchange exchange) {
+        try {
+            Map<String, String> query = HttpResponses.parseQuery(exchange.getRequestURI().getRawQuery());
+            return Response.json(200, analytics.read(query.get("task"), query.get("run")));
+        } catch (IllegalArgumentException invalid) {
+            return Response.json(400, Map.of("error", "invalid_filter"));
+        } catch (Exception unavailable) {
+            LOG.debug("Analytics read failed", unavailable);
+            return Response.json(503, Map.of("error", "Analytics unavailable"));
+        }
+    }
+
+    private Path jobProject(HttpExchange exchange) {
+        String job = HttpResponses.parseQuery(exchange.getRequestURI().getRawQuery()).get("job");
+        if (job == null || job.isBlank()) return project;
+        RunLauncher runs = launcherSupplier.get();
+        return runs == null ? null : runs.projectOf(job);
+    }
+
+    private static String notice(String text) {
+        return "<!doctype html><meta charset=utf-8><title>AI Overseer</title><p>"
+                + text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                + "</p><p><a href=\"/\">{{t:dash.back_to_dashboard}}</a></p>";
+    }
+}
