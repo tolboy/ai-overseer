@@ -8,7 +8,6 @@ import dev.oseer.process.ProcessRunner;
 import java.nio.file.Files;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -115,15 +114,6 @@ final class CliOutcomeClassifier {
         evidence.put("failure", "role_artifact_unparseable");
         evidence.put("stdout_tail", tail(process.stdout(), 2000));
         return new RoleExecutor.Result(false, "role_artifact_unparseable", duration, process.stdout(), null, evidence);
-    }
-
-    static boolean turnsExhausted(String stdout, String stderr) {
-        String haystack = ((stderr == null ? "" : stderr) + "\n" + stdoutTail(stdout))
-                .toLowerCase(Locale.ROOT);
-        return haystack.contains("max turns reached")
-                || haystack.contains("maximum number of turns")
-                || haystack.contains("max_turns exceeded")
-                || haystack.contains("error_max_turns");
     }
 
     static String semanticFailure(String role, Map<String, Object> artifact) {
@@ -235,54 +225,6 @@ final class CliOutcomeClassifier {
         evidence.put("stderr_tail", tail(process.stderr(), 2000));
         evidence.put("stdout_tail", tail(process.stdout(), 2000));
         return new RoleExecutor.Result(false, detection.roleCode(), duration, process.stdout(), null, evidence);
-    }
-
-    private static String stdoutTail(String stdout) {
-        if (stdout == null || stdout.isEmpty()) return "";
-        String redacted = redactAgentAnswers(stdout);
-        return redacted.length() > 4000 ? redacted.substring(redacted.length() - 4000) : redacted;
-    }
-
-    private static String redactAgentAnswers(String stdout) {
-        StringBuilder out = new StringBuilder(stdout.length());
-        int start = 0;
-        for (int index = 0; index < stdout.length(); index++) {
-            char current = stdout.charAt(index);
-            if (current != '\n' && current != '\r') continue;
-            out.append(redactAgentMessageLine(stdout.substring(start, index)));
-            out.append(current);
-            if (current == '\r' && index + 1 < stdout.length() && stdout.charAt(index + 1) == '\n') {
-                out.append('\n');
-                index++;
-            }
-            start = index + 1;
-        }
-        if (start < stdout.length()) out.append(redactAgentMessageLine(stdout.substring(start)));
-        return out.toString();
-    }
-
-    private static String redactAgentMessageLine(String line) {
-        String trimmed = line.strip();
-        if (!trimmed.startsWith("{") || !trimmed.contains("agent_message")) return line;
-        Map<String, Object> event;
-        try {
-            event = Json.parseObject(trimmed);
-        } catch (RuntimeException ignored) {
-            return line;
-        }
-        if (!"item.completed".equals(event.get("type"))) return line;
-        Object item = event.get("item");
-        if (!(item instanceof Map<?, ?> map) || !"agent_message".equals(map.get("type"))) return line;
-        if (!map.containsKey("text")) return line;
-        Map<String, Object> copy = new LinkedHashMap<>(event);
-        Map<String, Object> itemCopy = new LinkedHashMap<>();
-        for (Map.Entry<?, ?> entry : map.entrySet()) {
-            if (!"text".equals(String.valueOf(entry.getKey()))) {
-                itemCopy.put(String.valueOf(entry.getKey()), entry.getValue());
-            }
-        }
-        copy.put("item", itemCopy);
-        return Json.write(copy);
     }
 
     private static String tail(String text, int limit) {

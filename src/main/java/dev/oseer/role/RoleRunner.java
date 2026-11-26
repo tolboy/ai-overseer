@@ -23,6 +23,7 @@ import dev.oseer.ledger.MeasurementContext;
 import dev.oseer.process.ProcessRunner;
 import dev.oseer.run.Progress;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -146,7 +147,7 @@ public final class RoleRunner {
                       Progress progress) {
         this.processes = Preconditions.requireNonNull(processes, "processes");
         this.prompts = new RolePrompt(this.processes);
-        this.gate = gate == null ? ALWAYS : gate;
+        this.gate = Preconditions.requireNonNull(gate, "gate");
         this.pinnedDiffBase = pinnedDiffBase;
         this.workflowRunId = workflowRunId;
         this.progress = progress == null ? Progress.SILENT : progress;
@@ -348,6 +349,7 @@ public final class RoleRunner {
                 contextFile, attachments, dryRun, stagePosition);
     }
 
+    @SuppressWarnings("try")
     public Outcome run(ConfigLoader.Loaded loaded, UserConfig user, String role, String runId,
                        RoleResolver.Writers writers, Path contextFile, List<Path> attachments,
                        boolean dryRun, int stagePosition) throws Exception {
@@ -358,7 +360,6 @@ public final class RoleRunner {
         try (WorktreeLease.Scope lease = dryRun ? WorktreeLease.preview()
                 : WorktreeLease.acquire(loaded.root(),
                         workflowRunId == null ? runId : workflowRunId)) {
-            lease.hashCode(); // Scoped execution lease held for the duration of runOwned.
             return runOwned(loaded, user, role, runId, writers, contextFile, attachments, dryRun, stagePosition);
         }
     }
@@ -460,17 +461,20 @@ public final class RoleRunner {
                 return RoleReportBuilder.dryRunOutcome(ledger, role, evidenceName, profile, resolution, report);
             }
 
+            Set<String> connectionVariables = ExecutableProbe.registeredConnectionVariables(user);
             profile = admitAndCapWallClock(root, user, profile, report);
             markRunning(ledger, evidenceName, profile, attempt, report);
             failover.recordConfirmedSwitchIfApplicable(ledger, role, roleInvocationId, dispatchState,
                     profile, roleFailovers);
 
-            RoleExecutor.Result result = invokeExecutor(
-                    user, git, ledger, task, role, runId, mergeBase, root, promptFile, prompt.context(),
-                    profile, evidenceName, attempt, attachments);
+            Path schemaFile = profile.jsonSchema() == null ? null : user.resolve(profile.jsonSchema());
+            var request = new RoleExecutor.Request(runId, workflowRunId == null ? runId : workflowRunId,
+                    role, profile, task, mergeBase, root, ledger.runDirectory(), promptFile, schemaFile,
+                    prompt.context(), evidenceName, attachments == null ? List.of() : attachments);
+            RoleExecutor.Result result = invokeExecutor(git, request, attempt, connectionVariables);
 
             result = enforceProcessSettlement(result);
-            populateResultReport(report, result, git, mergeBase, ledger, evidenceName,
+            boolean interrupted = populateResultReport(report, result, git, mergeBase, ledger, evidenceName,
                     inheritsUnfinishedWork, task, role, root, attachments);
 
             Map<String, Object> attemptRow = RoleAttemptEvidence.receipt(
@@ -492,6 +496,10 @@ public final class RoleRunner {
                 return RoleReportBuilder.persistRoleOutcome(ledger, reportStem, false,
                         "role_process_unsettled", role, profile, resolution, report, attempts,
                         spent, roleFailovers);
+            }
+            if (interrupted) {
+                return RoleReportBuilder.persistRoleOutcome(ledger, reportStem, false,
+                        (String) report.get("code"), role, profile, resolution, report, attempts, spent, roleFailovers);
             }
 
             Policy.RateLimitRetry retry = user.policy().rateLimitRetry();
@@ -630,17 +638,13 @@ public final class RoleRunner {
                 + "  dispatching, up to " + profile.wallClockMinutes() + " min");
     }
 
-    private RoleExecutor.Result invokeExecutor(UserConfig user, GitRepository git, EvidenceLedger ledger,
-                                               TaskSpec.ResolvedTask task, String role, String runId,
-                                               String mergeBase, Path root, Path promptFile, String context,
-                                               Profile profile, String evidenceName, int attempt,
-                                               List<Path> attachments) throws Exception {
-        Path schemaFile = profile.jsonSchema() == null ? null : user.resolve(profile.jsonSchema());
-        Set<String> connectionVariables = ExecutableProbe.registeredConnectionVariables(user);
+    private RoleExecutor.Result invokeExecutor(GitRepository git, RoleExecutor.Request request, int attempt,
+                                               Set<String> connectionVariables) throws Exception {
+        Profile profile = request.profile();
         RoleExecutor executor = executors.forProfile(
                 profile, processes.withoutEnvironment(connectionVariables), git);
-        var liveAttempt = new ExecutionActivity.Attempt(stageName, role,
-                profile.name(), profile.vendor(), profile.model(), profile.effort(), attempt, evidenceName);
+        var liveAttempt = new ExecutionActivity.Attempt(stageName, request.role(),
+                profile.name(), profile.vendor(), profile.model(), profile.effort(), attempt, request.evidenceName());
         long liveStarted = System.nanoTime();
         Consumer<ExecutionActivity.Update> live = update -> {
             try {
@@ -654,11 +658,13 @@ public final class RoleRunner {
             }
         };
         live.accept(ExecutionActivity.Update.of(ExecutionActivity.Kind.DISPATCHING));
-        RoleExecutor.Result result = executor.execute(new RoleExecutor.Request(
-                runId, workflowRunId != null ? workflowRunId : runId,
-                role, profile, task, mergeBase, root, ledger.runDirectory(), promptFile, schemaFile,
-                context, evidenceName, attachments == null ? List.of() : attachments), live);
-        live.accept(ExecutionActivity.Update.of(ExecutionActivity.Kind.ATTEMPT_FINISHED));
+        RoleExecutor.Result result = executor.execute(request, live);
+        if ("role_api_interrupted".equals(result.code()) && Thread.currentThread().isInterrupted()) {
+            WorktreeLease.deferInterruptUntilRelease();
+        }
+        if (!Thread.currentThread().isInterrupted()) {
+            live.accept(ExecutionActivity.Update.of(ExecutionActivity.Kind.ATTEMPT_FINISHED));
+        }
         return result;
     }
 
@@ -674,7 +680,7 @@ public final class RoleRunner {
         return result;
     }
 
-    private static void populateResultReport(Map<String, Object> report, RoleExecutor.Result result,
+    private static boolean populateResultReport(Map<String, Object> report, RoleExecutor.Result result,
                                              GitRepository git, String mergeBase, EvidenceLedger ledger,
                                              String evidenceName, boolean inheritsUnfinishedWork,
                                              TaskSpec.ResolvedTask task, String role, Path root,
@@ -686,19 +692,33 @@ public final class RoleRunner {
         report.putAll(result.evidence());
         report.put("measurement_context", MeasurementContext.withReported(
                 Maps.copyMap(report.get("measurement_context")), result));
-        try {
-            report.put("candidate_fingerprint", git.sourceFingerprint(mergeBase));
-        } catch (Exception unreadable) {
-            Preconditions.restoreInterrupt(unreadable);
-            LOG.debug("Could not compute candidate fingerprint after role " + role, unreadable);
+        boolean interrupted = Thread.currentThread().isInterrupted();
+        if (!interrupted) {
+            try {
+                report.put("candidate_fingerprint", git.sourceFingerprint(mergeBase));
+            } catch (InterruptedException cancelled) {
+                interrupted = true;
+            } catch (IOException | RuntimeException unreadable) {
+                LOG.debug("Could not compute candidate fingerprint after role " + role, unreadable);
+            }
         }
-        report.put("view_state", result.ok() ? "completed"
+        if (interrupted) {
+            WorktreeLease.deferInterruptUntilRelease();
+            report.put("ok", false);
+            if ("role_api_interrupted".equals(result.code()) || "role_process_unsettled".equals(result.code())) {
+                report.put("code", result.code());
+            } else {
+                report.put("code", "controller_interrupted");
+                report.put("message", "The controller was interrupted after the vendor returned.");
+            }
+        }
+        report.put("view_state", interrupted ? "failed" : result.ok() ? "completed"
                 : "role_human_input_required".equals(result.code()) ? "needs_you" : "failed");
         RoleView.update(ledger.runDirectory(), evidenceName, report);
         if (inheritsUnfinishedWork) {
             report.put("inherited_unfinished_work", true);
         }
-        if (result.artifact() != null) {
+        if (!interrupted && result.artifact() != null) {
             List<Findings.Finding> found = Findings.adjusted(
                     Findings.of(result.artifact()), task.manualVerification(),
                     task.acceptanceEvidence().recordsRealAcceptance());
@@ -711,6 +731,7 @@ public final class RoleRunner {
                 report.put("findings", found.stream().map(Findings.Finding::toMap).toList());
             }
         }
+        return interrupted;
     }
 
     private long pauseForRateLimit(RoleExecutor.Result result, Policy.RateLimitRetry retry,

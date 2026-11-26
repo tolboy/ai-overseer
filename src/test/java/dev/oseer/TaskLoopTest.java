@@ -9,6 +9,8 @@ import dev.oseer.config.ConfigLoader;
 import dev.oseer.config.RunOverride;
 import dev.oseer.config.UserConfig;
 import dev.oseer.config.UserSetup;
+import dev.oseer.execution.RoleExecutor;
+import dev.oseer.execution.WorktreeLease;
 import dev.oseer.gate.VisualQaRunner;
 import dev.oseer.json.Json;
 import dev.oseer.ledger.Findings;
@@ -274,6 +276,7 @@ public final class TaskLoopTest implements Suite {
             narrationChecks(check, sandbox, home);
             reusedJudgementChecks(check, sandbox, home);
             infrastructureResumeChecks(check, sandbox, home);
+            interruptedAfterVendorResult(check, sandbox, home);
             apiReviewerResumeChecks(check, sandbox, home);
             apiReviewerInterruptedResumeChecks(check, sandbox, home, true);
             apiReviewerInterruptedResumeChecks(check, sandbox, home, false);
@@ -3559,6 +3562,41 @@ public final class TaskLoopTest implements Suite {
             } catch (IOException ignored) { }
             writeProfiles(home, sandbox, "infra-restore", 1, 1);
         }
+    }
+
+    @SuppressWarnings("try")
+    private void interruptedAfterVendorResult(Check check, Path sandbox, Path home) throws Exception {
+        Path project = newProject(sandbox, "interrupted-after-result");
+        writeProfiles(home, sandbox, "interrupted-after-result", 1, 1);
+        var calls = new java.util.ArrayList<String>();
+        TaskLoop loop = new TaskLoop(new ProcessRunner()).withExecutors((profile, processes, git) -> request -> {
+            calls.add(request.role());
+            Thread.currentThread().interrupt();
+            return new RoleExecutor.Result(true, "ok", Duration.ofMillis(1), "", null, Map.of("cost_usd", 0.25));
+        });
+        String runId = "cancel-post-result";
+        TaskLoop.Outcome stopped;
+        try {
+            // Simulate an outer command that owns the same lease while TaskLoop settles its journal.
+            try (var outer = WorktreeLease.acquire(project, runId)) {
+                stopped = loop.run(new ConfigLoader().load(project, "hello"), UserConfig.load(home), runId, false);
+                check.that("the outer controller can still write before it releases the lease",
+                        !Thread.currentThread().isInterrupted());
+            }
+            check.that("the outermost release restores the controller's interrupt", Thread.interrupted());
+        } finally {
+            Thread.interrupted();
+        }
+        check.eq("post-result interruption stops the workflow", TaskLoop.CONTROLLER_INTERRUPTED, stopped.reason());
+        check.eq("interruption avoids further vendor calls", List.of("implementer"), calls);
+        check.eq("the completed call still counts against the budget", 1L, stopped.summaryReport().get("role_runs"));
+        Path journal = project.resolve(".oseer/runs/" + runId + "--implementer-0/evidence.jsonl");
+        Map<String, Object> paidAttempt = Files.readAllLines(journal).stream().map(Json::parseObject)
+                .filter(row -> "vendor_attempt".equals(row.get("type"))).findFirst().orElseThrow();
+        check.eq("the actual successful vendor outcome remains in its receipt", "ok", paidAttempt.get("code"));
+        check.eq("the completed call retains its cost", 0.25, paidAttempt.get("cost_usd"));
+        Map<String, Object> lease = Json.parseObject(Files.readString(project.resolve(".git/oseer-execution.json")));
+        check.eq("lease release is durable despite the interrupt", "released", lease.get("state"));
     }
 
     /** Cancellation during either transport wait must preserve the same candidate on --continue. */

@@ -28,9 +28,9 @@ final class GateStage {
                 + "then continue; no implementer was asked to work around the environment.");
     }
 
-    static GateRunner.Outcome runGates(GateRunner gates, ConfigLoader.Loaded loaded, String evidenceRunId,
-                                        int attempt, boolean dryRun, List<Map<String, Object>> steps,
-                                        Map<String, String> pinnedConfig, String diffBaseCommit)
+    static StageOutcome runGates(GateRunner gates, ConfigLoader.Loaded loaded, String evidenceRunId,
+                                 int attempt, boolean dryRun, List<Map<String, Object>> steps,
+                                 Map<String, String> pinnedConfig, String diffBaseCommit)
             throws Exception {
         if (dryRun) {
             Map<String, Object> entry = new LinkedHashMap<>();
@@ -38,9 +38,11 @@ final class GateStage {
             entry.put("attempt", (long) attempt);
             entry.put("dry_run", true);
             steps.add(entry);
-            return null;
+            return StageOutcome.Preview.INSTANCE;
         }
-        GateRunner.Outcome outcome = gates.run(loaded, evidenceRunId, pinnedConfig, diffBaseCommit);
+        StageOutcome.Gate result = new StageOutcome.Gate(
+                gates.run(loaded, evidenceRunId, pinnedConfig, diffBaseCommit));
+        GateRunner.Outcome outcome = result.outcome();
         Map<String, Object> entry = new LinkedHashMap<>();
         entry.put("step", "gates");
         entry.put("attempt", (long) attempt);
@@ -51,7 +53,7 @@ final class GateStage {
             entry.put("evidence_dir", evidenceRunId);
         }
         steps.add(entry);
-        return outcome;
+        return result;
     }
 
 }

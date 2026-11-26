@@ -188,7 +188,7 @@ public final class DirectCliExecutor implements RoleExecutor {
     // ---- Public & package-private compatibility facades ----
 
     public static boolean turnsExhausted(String stdout, String stderr) {
-        return CliOutcomeClassifier.turnsExhausted(stdout, stderr);
+        return CliProtocolParser.turnsExhausted(stdout, stderr);
     }
 
     public static String semanticFailure(String role, Map<String, Object> artifact) {

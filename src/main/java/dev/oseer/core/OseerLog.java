@@ -11,10 +11,10 @@ import java.util.regex.Pattern;
  *
  * <p>Overseer's CLI contract keeps {@code stdout} strictly to a single JSON object and
  * {@code stderr} to operator narration. Diagnostic logging is therefore {@link Level#OFF}
- * by default and activates only when {@code oseer.log.level} (system property) or
- * {@code OSEER_LOG_LEVEL} (environment variable) is configured, or when a custom {@link Sink}
- * is installed. Output never touches {@code stdout}, and obvious credential patterns are
- * redacted before emission.
+ * by default. Set {@code oseer.log.level} (system property), {@code OSEER_LOG_LEVEL}
+ * (environment variable), or call {@link #setLevel(Level)} to enable it.
+ * The default sink writes to stderr. Sinks receive records with credential-shaped
+ * text redacted, including the exception message.
  */
 public final class OseerLog {
 
@@ -50,12 +50,20 @@ public final class OseerLog {
         }
     }
 
-    public record Record(Instant timestamp, Level level, String logger, String message, Throwable cause) {
+    /** Only the type and redacted message cross the logging boundary. */
+    public record Cause(String type, String message) {
+        public Cause {
+            type = redact(type);
+            message = redact(message);
+        }
+    }
+
+    public record Record(Instant timestamp, Level level, String logger, String message, Cause cause) {
         public Record {
             timestamp = Objects.requireNonNull(timestamp, "timestamp");
             level = Objects.requireNonNull(level, "level");
-            logger = Objects.requireNonNull(logger, "logger");
-            message = Objects.requireNonNullElse(message, "");
+            logger = redact(Objects.requireNonNull(logger, "logger"));
+            message = redact(message);
         }
 
         public String format() {
@@ -63,9 +71,9 @@ public final class OseerLog {
             line.append(timestamp).append(" [").append(level).append("] ")
                     .append(logger).append(" - ").append(message);
             if (cause != null) {
-                line.append(" (").append(cause.getClass().getSimpleName());
-                if (cause.getMessage() != null && !cause.getMessage().isBlank()) {
-                    line.append(": ").append(redact(cause.getMessage()));
+                line.append(" (").append(cause.type());
+                if (!cause.message().isBlank()) {
+                    line.append(": ").append(cause.message());
                 }
                 line.append(')');
             }
@@ -78,10 +86,12 @@ public final class OseerLog {
         void accept(Record record);
     }
 
-    private static final Pattern SECRET_PATTERN = Pattern.compile(
+    private static final Pattern SECRET_TOKEN = Pattern.compile(
             "(?i)(sk-[A-Za-z0-9_-]{8,}|xai-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}"
-                    + "|bearer\\s+[A-Za-z0-9._-]{8,}"
-                    + "|(api[_-]?key|token|secret|password)\\s*[=:]\\s*\\S+)");
+                    + "|bearer\\s+[A-Za-z0-9._-]{8,})");
+    private static final Pattern SECRET_FIELD = Pattern.compile(
+            "(?i)((?:api[_-]?key|token|secret|password)[\"']?\\s*[=:]\\s*)"
+                    + "(?:\"(?:[^\"\\\\]++|\\\\.)*+\"|'(?:[^'\\\\]++|\\\\.)*+'|\\S+)");
 
     private static final Sink STDERR_SINK = record -> System.err.println(record.format());
     private static final AtomicReference<Level> LEVEL = new AtomicReference<>(resolveDefaultLevel());
@@ -153,10 +163,9 @@ public final class OseerLog {
 
     public void log(Level messageLevel, String message, Throwable cause) {
         if (!LEVEL.get().allows(messageLevel)) return;
-        String safeMessage = redact(Objects.requireNonNullElse(message, ""));
-        Record record = new Record(Instant.now(), messageLevel, name, safeMessage, cause);
         try {
-            SINK.get().accept(record);
+            Cause diagnostic = cause == null ? null : new Cause(cause.getClass().getSimpleName(), cause.getMessage());
+            SINK.get().accept(new Record(Instant.now(), messageLevel, name, message, diagnostic));
         } catch (RuntimeException ignored) {
             // Diagnostic logging must never disrupt business execution.
         }
@@ -164,7 +173,8 @@ public final class OseerLog {
 
     public static String redact(String text) {
         if (text == null || text.isEmpty()) return "";
-        return SECRET_PATTERN.matcher(text).replaceAll("[redacted]");
+        String maskedTokens = SECRET_TOKEN.matcher(text).replaceAll("[redacted]");
+        return SECRET_FIELD.matcher(maskedTokens).replaceAll("$1[redacted]");
     }
 
     private static Level resolveDefaultLevel() {

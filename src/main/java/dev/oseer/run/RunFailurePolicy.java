@@ -90,6 +90,7 @@ final class RunFailurePolicy {
             // (a profile or connection edited since dispatch, a missing key variable) stay off
             // this list: the role contract check already decides reuse for those.
             Map.entry("role_api_interrupted", CONTROLLER_INTERRUPTED),
+            Map.entry(CONTROLLER_INTERRUPTED, CONTROLLER_INTERRUPTED),
             Map.entry("role_api_timeout", "role_timed_out"),
             // Silence while the wall clock remains is not a request to raise that clock.
             Map.entry("role_stalled", "role_stalled"),
@@ -235,6 +236,7 @@ final class RunFailurePolicy {
      */
     static boolean canRepair(Workflow.Stage stage, StageOutcome outcome) {
         return switch (outcome) {
+            case StageOutcome.Preview ignored -> false;
             case StageOutcome.Reused ignored -> false;
             case StageOutcome.Visual visual -> "visual_qa_failed".equals(visual.outcome().code());
             case StageOutcome.Gate gate -> !OPERATOR_MUST_RESOLVE.contains(gate.outcome().code());

@@ -42,7 +42,10 @@ public final class CoreRefactorTest implements Suite {
         OseerLog.Level originalLevel = OseerLog.level();
         try {
             OseerLog.resetDefaults();
-            check.eq("default log level is OFF unless explicitly enabled", OseerLog.Level.OFF, OseerLog.level());
+            String configuredLevel = System.getProperty("oseer.log.level");
+            if (configuredLevel == null || configuredLevel.isBlank()) configuredLevel = System.getenv("OSEER_LOG_LEVEL");
+            check.eq("reset applies the configured level, defaulting to OFF",
+                    OseerLog.Level.parse(configuredLevel, OseerLog.Level.OFF), OseerLog.level());
 
             List<OseerLog.Record> records = new ArrayList<>();
             OseerLog.setSink(records::add);
@@ -51,9 +54,11 @@ public final class CoreRefactorTest implements Suite {
             OseerLog log = OseerLog.of(CoreRefactorTest.class);
             log.trace("trace should be filtered");
             log.debug("debug message with sk-1234567890abcdef and Bearer tok_abcdefgh1234");
-            log.warn("auth failure", new IOException("api_key=supersecret999 token:xyz123456"));
+            log.warn("auth failure", new IOException("api_key=supersecret999 token:xyz123456",
+                    new IOException("nested-secret-value")));
+            log.debug("auth response {\"api_key\":\"custom key with spaces and \\\"quotes\\\"\",\"ok\":false}");
 
-            check.eq("trace filtered and debug+warn captured", 2, records.size());
+            check.eq("trace filtered and debug+warn captured", 3, records.size());
             String first = records.get(0).format();
             check.that("sk key redacted", !first.contains("sk-1234567890abcdef") && first.contains("[redacted]"));
             check.that("bearer token redacted", !first.contains("tok_abcdefgh1234"));
@@ -62,6 +67,14 @@ public final class CoreRefactorTest implements Suite {
             check.that("cause api_key redacted", !second.contains("supersecret999"));
             check.that("cause token redacted", !second.contains("xyz123456"));
             check.that("cause type preserved", second.contains("IOException"));
+            String rawRecord = records.get(1).toString();
+            check.that("structured sink records contain only sanitized cause data",
+                    !rawRecord.contains("supersecret999") && !rawRecord.contains("xyz123456")
+                            && !rawRecord.contains("nested-secret-value"));
+            String fields = records.get(2).message();
+            check.that("JSON field redaction masks the whole quoted value without eating the next field",
+                    !fields.contains("custom key") && !fields.contains("quotes")
+                            && fields.contains("\"ok\":false"));
 
             // Throwing sink must never crash caller
             OseerLog.setSink(record -> {

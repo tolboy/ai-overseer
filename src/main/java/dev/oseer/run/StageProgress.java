@@ -133,6 +133,7 @@ final class StageProgress {
         StringBuilder note = new StringBuilder(position(stage))
                 .append(' ').append(stage.name()).append(" · ");
         switch (outcome) {
+            case StageOutcome.Preview ignored -> { return; }
             case StageOutcome.Reused ignored -> {
                 workspace.stageEnded(true, note.append("no dispatch").toString());
                 return;
@@ -210,6 +211,7 @@ final class StageProgress {
     private void narrate(Workflow.Stage stage, StageOutcome outcome, long millis) {
         StringBuilder line = new StringBuilder("      ");
         switch (outcome) {
+            case StageOutcome.Preview ignored -> { return; }
             case StageOutcome.Reused ignored -> { return; }
             case StageOutcome.Role wrapped -> {
                 RoleRunner.Outcome role = wrapped.outcome();

@@ -32,7 +32,7 @@ final class LaunchFingerprinter {
 
     private LaunchFingerprinter() {}
 
-    static Map<String, Object> inspect(Path project, Path defaultProject, boolean busy) {
+    static Map<String, Object> inspect(Path project) {
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("ok", true);
         view.put("project", project.toString());
@@ -42,8 +42,6 @@ final class LaunchFingerprinter {
         view.put("dirty_files", status == null || status.isBlank() ? 0 : status.split("\n").length);
         view.put("project_config", Files.isRegularFile(project.resolve(".oseer/project.yaml")));
         view.put("tasks", tasks(project));
-        view.put("busy", busy);
-        view.put("default", project.equals(defaultProject));
         return view;
     }
 

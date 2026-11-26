@@ -91,6 +91,26 @@ public final class RoleRunnerTest implements Suite {
             check.contains("prompt carries the declared scope", prompt, "src");
             check.that("prompt has no unresolved placeholders", !prompt.contains("{{"));
 
+            UserConfig beforeRegistryFailure = UserConfig.load(home);
+            Path unavailableRegistry = home.resolve("connections");
+            Files.createFile(unavailableRegistry);
+            try {
+                var executorCreated = new java.util.concurrent.atomic.AtomicBoolean();
+                RoleRunner runner = new RoleRunner(new ProcessRunner()).withExecutors((profile, processes, git) -> {
+                    executorCreated.set(true);
+                    throw new IllegalStateException("vendor factory should not be called");
+                });
+                var loaded = new ConfigLoader().load(project, "hello");
+                check.rejects("a failed live connection reload refuses dispatch",
+                        "configuration directory is not a directory",
+                        () -> runner.run(loaded, beforeRegistryFailure, "reviewer", "registry-unavailable",
+                                (String) null, null, false));
+                check.that("the role cannot create a vendor executor with an incomplete credential list",
+                        !executorCreated.get());
+            } finally {
+                Files.delete(unavailableRegistry);
+            }
+
             // The reviewer template used to name `git diff` and `git ls-files` as the way to
             // see what changed. A profile whose tool grant is Read/Grep/Glob cannot run
             // either, and one measured Opus review spent 16 of its 74 tool calls being

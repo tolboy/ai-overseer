@@ -45,6 +45,7 @@ final class PreAgentGates {
                 configSnapshot, git, gates, progress, workspace, steps, summary);
     }
 
+    @SuppressWarnings("try") // The heartbeat runs until this scope closes.
     private static Optional<String> runBaseline(
             ConfigLoader.Loaded loaded,
             TaskSpec.ResolvedTask task,
@@ -98,7 +99,6 @@ final class PreAgentGates {
         long started = System.nanoTime();
         GateRunner.Outcome baseline;
         try (Heartbeat alive = Heartbeat.over("baseline gates", progress, workspace)) {
-            alive.hashCode();
             baseline = gates.runBaseline(loaded, StageIds.stepRunId(runId, "baseline", 0),
                     configSnapshot, diffBaseCommit);
         }
@@ -136,6 +136,7 @@ final class PreAgentGates {
         return Optional.of("baseline_failed");
     }
 
+    @SuppressWarnings("try") // The heartbeat runs until this scope closes.
     private static Optional<String> runReproduction(
             ConfigLoader.Loaded loaded,
             TaskSpec.ResolvedTask task,
@@ -190,7 +191,6 @@ final class PreAgentGates {
                 + String.join(", ", task.reproduceCommands()));
         GateRunner.Outcome reproduction;
         try (Heartbeat alive = Heartbeat.over("reproduction gates", progress, workspace)) {
-            alive.hashCode();
             reproduction = gates.runReproduction(loaded, StageIds.stepRunId(runId, "reproduction", 0),
                     configSnapshot, diffBaseCommit);
         }

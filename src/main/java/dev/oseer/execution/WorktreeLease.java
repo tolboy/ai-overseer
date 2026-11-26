@@ -66,7 +66,7 @@ public final class WorktreeLease {
             CURRENT.get().removeFirstOccurrence(held);
             if (--held.references > 0) return;
             OWNED.get().remove(held.root);
-            try {
+            try (held.lock) {
                 synchronized (held) {
                     try { Runtime.getRuntime().removeShutdownHook(held.shutdownHook); }
                     catch (IllegalStateException shuttingDown) {
@@ -87,7 +87,7 @@ public final class WorktreeLease {
                     held.closed = true;
                 }
             } finally {
-                held.lock.close();
+                if (held.interrupted) Thread.currentThread().interrupt();
             }
         }
     }
@@ -152,6 +152,14 @@ public final class WorktreeLease {
     }
 
     public static boolean isHeld() { return !CURRENT.get().isEmpty(); }
+
+    /** A cancelled role still needs to journal its attempt before releasing the worktree. */
+    public static void deferInterruptUntilRelease() {
+        Owner owner = CURRENT.get().peek();
+        if (owner == null) throw new IllegalStateException("no worktree lease to defer interruption");
+        owner.interrupted = true;
+        Thread.interrupted();
+    }
 
     /** A missing process receipt is not proof of termination, even if all sampled PIDs died. */
     public static void requireRecovery(String reason) {
@@ -350,6 +358,7 @@ public final class WorktreeLease {
         final Thread shutdownHook;
         int references = 1;
         boolean closed;
+        boolean interrupted;
 
         synchronized void persist() throws IOException {
             state.put("updated_at", Instant.now().toString());

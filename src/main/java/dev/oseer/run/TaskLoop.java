@@ -11,9 +11,7 @@ import dev.oseer.core.Maps;
 import dev.oseer.core.OseerLog;
 import dev.oseer.core.Platform;
 import dev.oseer.core.Preconditions;
-import dev.oseer.execution.ExecutionActivity;
 import dev.oseer.execution.Executors;
-import dev.oseer.execution.RoleExecutor;
 import dev.oseer.execution.WorktreeLease;
 import dev.oseer.execution.orca.OrcaLifecycle;
 import dev.oseer.gate.GateRunner;
@@ -41,7 +39,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 import java.util.function.LongSupplier;
 
@@ -398,42 +395,18 @@ public final class TaskLoop {
         Preconditions.requireNonBlank(runId, "runId");
         Map<String, String> failover = authorizedFailover == null ? Map.of() : authorizedFailover;
         Continuation continuation = carried == null ? Continuation.NONE : carried;
-        try (var interruption = new ApiInterruption();
-             var execution = dryRun ? WorktreeLease.preview()
+        try (var execution = dryRun ? WorktreeLease.preview()
                      : WorktreeLease.acquire(loaded.root(), runId)) {
             Objects.requireNonNull(execution);
             if (!dryRun && user.profiles().values().stream().noneMatch(p -> "orca".equals(p.runner()))) {
                 WorktreeLease.requireLocalDispatch(loaded.root());
             }
-            return runOwned(loaded, user, runId, dryRun, failover, continuation, interruption);
+            return runOwned(loaded, user, runId, dryRun, failover, continuation);
         }
-    }
-
-    /** Defer an API interrupt until receipts and the worktree lease have been persisted. */
-    private static final class ApiInterruption implements AutoCloseable {
-        private boolean interrupted;
-
-        void defer() {
-            if (Thread.currentThread().isInterrupted()) {
-                interrupted = true;
-                Thread.interrupted();
-            }
-        }
-
-        @Override public void close() {
-            if (interrupted) Thread.currentThread().interrupt();
-        }
-    }
-
-    private static RoleExecutor.Result deferApiInterruption(RoleExecutor.Result result,
-                                                            ApiInterruption interruption) {
-        if ("role_api_interrupted".equals(result.code())) interruption.defer();
-        return result;
     }
 
     private Outcome runOwned(ConfigLoader.Loaded loaded, UserConfig user, String runId, boolean dryRun,
-                             Map<String, String> authorizedFailover, Continuation carried,
-                             ApiInterruption interruption) throws Exception {
+                             Map<String, String> authorizedFailover, Continuation carried) throws Exception {
         Path root = loaded.root();
         TaskSpec.ResolvedTask task = loaded.resolved();
         Progress progress = config.progress();
@@ -461,7 +434,7 @@ public final class TaskLoop {
             budget.inherit(RunChain.after(root, carried.fromRunId()));
         }
 
-        RoleRunner roles = buildRoleRunner(diffBaseCommit, runId, authorizedFailover, budget, interruption);
+        RoleRunner roles = buildRoleRunner(diffBaseCommit, runId, authorizedFailover, budget);
         applyConfirmedFailover(root, carried, authorizedFailover, roles);
 
         RunOverride inheritedSelection = carried.continuesRun()
@@ -602,7 +575,7 @@ public final class TaskLoop {
 
     private RoleRunner buildRoleRunner(String diffBaseCommit, String runId,
                                        Map<String, String> authorizedFailover,
-                                       RunBudget budget, ApiInterruption interruption) {
+                                       RunBudget budget) {
         RoleRunner.DispatchGate dispatchGate = new RoleRunner.DispatchGate() {
             @Override public void requireDispatch() { budget.requireRoleRun(); }
             @Override public Duration wallClockCap() { return budget.wallClockCap(); }
@@ -617,21 +590,7 @@ public final class TaskLoop {
         RoleRunner roles = new RoleRunner(config.processes(), dispatchGate, diffBaseCommit, runId,
                 authorizedFailover, config.progress()).observing(config.workspace()::activity);
         if (config.sleeper() != null) roles.withSleeper(config.sleeper());
-        roles.withExecutors((profile, runner, repository) -> {
-            Executors.Factory factory = config.executors() == null
-                    ? Executors::forProfile : config.executors();
-            RoleExecutor executor = factory.forProfile(profile, runner, repository);
-            return new RoleExecutor() {
-                @Override public Result execute(Request request) throws Exception {
-                    return deferApiInterruption(executor.execute(request), interruption);
-                }
-
-                @Override public Result execute(Request request,
-                                                Consumer<ExecutionActivity.Update> activity) throws Exception {
-                    return deferApiInterruption(executor.execute(request, activity), interruption);
-                }
-            };
-        });
+        if (config.executors() != null) roles.withExecutors(config.executors());
         if (config.availability() != null) roles.availability(config.availability());
         return roles;
     }

@@ -27,17 +27,19 @@ final class WorkflowChecks {
         this.visuals = visuals;
     }
 
-    GateRunner.Outcome machineGates(Workflow.Stage stage, int attempt) throws Exception {
+    StageOutcome machineGates(Workflow.Stage stage, int attempt) throws Exception {
         String id = StageIds.stageRunId(evidence.runId(), plan.workflow(), stage, attempt);
         return GateStage.runGates(gates, plan.loaded(), id, attempt, plan.dryRun(), evidence.steps(),
                 baseline.contractSnapshot(), baseline.diffBaseCommit());
     }
 
-    VisualQaRunner.Outcome browserHarness(Workflow.Stage stage, int attempt) throws Exception {
+    StageOutcome browserHarness(Workflow.Stage stage, int attempt) throws Exception {
         String id = StageIds.stageRunId(evidence.runId(), plan.workflow(), stage, attempt);
-        VisualQaRunner.Outcome outcome = visuals.runVisual(plan.loaded(), id, attempt, plan.dryRun(),
+        StageOutcome outcome = visuals.runVisual(plan.loaded(), id, attempt, plan.dryRun(),
                 evidence.steps(), plan.user().home());
-        harness.put(stage.name(), outcome);
+        if (outcome instanceof StageOutcome.Visual completed) {
+            harness.put(stage.name(), completed.outcome());
+        }
         return outcome;
     }
 

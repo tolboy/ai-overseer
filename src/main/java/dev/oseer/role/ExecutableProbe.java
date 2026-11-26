@@ -10,6 +10,7 @@ import dev.oseer.core.Preconditions;
 import dev.oseer.execution.CredentialResolver;
 import dev.oseer.process.ProcessRunner;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -73,24 +74,18 @@ final class ExecutableProbe {
      * Collects every connection API-key environment variable from the current user config snapshot
      * plus live disk registrations so long-running loops never leak newly added credentials.
      */
-    static Set<String> registeredConnectionVariables(UserConfig user) {
+    static Set<String> registeredConnectionVariables(UserConfig user) throws IOException {
         Objects.requireNonNull(user, "user");
         Set<String> variables = user.connections().values().stream()
                 .map(Connection::apiKeyEnv)
                 .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
         if (user.home() != null) {
-            Path connectionDirectory = user.home().resolve("connections");
-            if (!Files.exists(connectionDirectory) || Files.isDirectory(connectionDirectory)) {
-                try {
-                    new ConnectionStore(user.home()).load().connections().values().stream()
-                            .map(Connection::apiKeyEnv)
-                            .filter(Objects::nonNull)
-                            .forEach(variables::add);
-                } catch (Exception failure) {
-                    LOG.warn("Could not reload live connection store under " + user.home(), failure);
-                }
-            }
+            // A failed read cannot establish which credential names the child must lose.
+            new ConnectionStore(user.home()).load().connections().values().stream()
+                    .map(Connection::apiKeyEnv)
+                    .filter(Objects::nonNull)
+                    .forEach(variables::add);
         }
         return variables;
     }

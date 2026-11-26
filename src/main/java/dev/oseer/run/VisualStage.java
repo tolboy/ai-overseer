@@ -39,9 +39,8 @@ final class VisualStage {
         this.visualCheck = visualCheck;
     }
 
-    VisualQaRunner.Outcome runVisual(ConfigLoader.Loaded loaded, String evidenceRunId, int attempt,
-                                             boolean dryRun, List<Map<String, Object>> steps,
-                                             Path home)
+    StageOutcome runVisual(ConfigLoader.Loaded loaded, String evidenceRunId, int attempt,
+                           boolean dryRun, List<Map<String, Object>> steps, Path home)
             throws Exception {
         if (dryRun) {
             Map<String, Object> entry = new LinkedHashMap<>();
@@ -49,11 +48,12 @@ final class VisualStage {
             entry.put("attempt", (long) attempt);
             entry.put("dry_run", true);
             steps.add(entry);
-            return null;
+            return StageOutcome.Preview.INSTANCE;
         }
-        VisualQaRunner.Outcome outcome = visualCheck != null
+        StageOutcome.Visual result = new StageOutcome.Visual(visualCheck != null
                 ? visualCheck.run(loaded, evidenceRunId)
-                : new VisualQaRunner(processes).withHome(home).run(loaded, evidenceRunId);
+                : new VisualQaRunner(processes).withHome(home).run(loaded, evidenceRunId));
+        VisualQaRunner.Outcome outcome = result.outcome();
         Map<String, Object> entry = new LinkedHashMap<>();
         entry.put("step", "visual_qa");
         entry.put("attempt", (long) attempt);
@@ -64,7 +64,7 @@ final class VisualStage {
             entry.put("evidence_dir", evidenceRunId);
         }
         steps.add(entry);
-        return outcome;
+        return result;
     }
 
     /**
@@ -100,8 +100,7 @@ final class VisualStage {
             else if (screenshots.isEmpty()) outcome = withVisualCitations(loaded.root(), outcome, List.of());
         }
         StepRecord.record(steps, budget, "visual_qa", attempt, outcome);
-        if (dryRun) return null;
-        if (dedicated && outcome.report() != null) {
+        if (!dryRun && dedicated && outcome.report() != null) {
             Map<String, Object> entry = steps.getLast();
             entry.put("evidence_dir", evidenceRunId);
             entry.put("report", outcome.report().toString());

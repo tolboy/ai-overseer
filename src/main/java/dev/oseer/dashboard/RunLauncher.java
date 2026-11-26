@@ -157,7 +157,10 @@ public final class RunLauncher implements AutoCloseable {
 
     public Map<String, Object> inspect(Map<String, Object> payload) throws Refused {
         Path project = project(payload.get("project"));
-        return LaunchFingerprinter.inspect(project, defaultProject, busy(project) != null);
+        Map<String, Object> view = LaunchFingerprinter.inspect(project);
+        view.put("busy", busy(project) != null);
+        view.put("default", project.equals(defaultProject));
+        return view;
     }
 
     static List<String> tasks(Path project) {
@@ -174,9 +177,12 @@ public final class RunLauncher implements AutoCloseable {
         Path project = project(params.get("project"));
         String runId = newRunId();
         LaunchCommandBuilder.PreviewCommand built = LaunchCommandBuilder.buildPreview(
-                kind, params, project, runId, scratch(), tasks(project));
+                kind, params, project, runId, scratchPath(), task -> tasks(project).contains(task));
 
-        if (built.goalFile() != null) write(built.goalFile(), built.goalText());
+        if (built.goalFile() != null) {
+            scratch();
+            write(built.goalFile(), built.goalText());
+        }
         List<String> dry = new ArrayList<>(built.argv());
         dry.add("--dry-run");
         dry.set(dry.indexOf("--run-id") + 1, runId + "-plan");
@@ -290,7 +296,8 @@ public final class RunLauncher implements AutoCloseable {
         if (pending == null) throw new Refused(409, "decision_not_pending", "this run has no pending decision");
 
         LaunchCommandBuilder.AnswerCommand built = LaunchCommandBuilder.buildAnswer(
-                payload, project, runId, pending, command.getFirst(), newRunId());
+                payload, runId, pending, command.getFirst(), newRunId());
+        if (built.requiresUnsupervised()) ensureDecisionUnsupervised(project, runId);
         Path noteFile = built.note().isEmpty() ? null : scratch().resolve("note-" + token() + ".txt");
         try {
             if (noteFile != null) {
@@ -305,6 +312,17 @@ public final class RunLauncher implements AutoCloseable {
         } catch (Refused failure) {
             LaunchJobStore.delete(noteFile);
             throw failure;
+        }
+    }
+
+    private static void ensureDecisionUnsupervised(Path project, String runId) throws Refused {
+        try (var supervision = DecisionPage.supervise(project, runId)) {
+            if (supervision == null) {
+                throw new Refused(409, "continuation_supervised",
+                        "a process is already waiting; clear the stage overrides or stop that process before answering");
+            }
+        } catch (IOException unavailable) {
+            throw new Refused(503, "continuation_unavailable", "cannot check who is supervising the decision");
         }
     }
 
@@ -575,8 +593,12 @@ public final class RunLauncher implements AutoCloseable {
         return null;
     }
 
+    private Path scratchPath() {
+        return home.resolve("ui-jobs").resolve("previews");
+    }
+
     private Path scratch() throws Refused {
-        Path dir = home.resolve("ui-jobs").resolve("previews");
+        Path dir = scratchPath();
         try {
             Files.createDirectories(dir);
         } catch (IOException e) {

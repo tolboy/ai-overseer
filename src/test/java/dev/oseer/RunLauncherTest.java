@@ -113,6 +113,8 @@ public final class RunLauncherTest implements Suite {
                 "params", Map.of("task", "hello", "use", Map.of("review", "x; rm -rf /")))));
         check.rejects("run needs a known task", "task", () -> launcher.preview(Map.of("kind", "run", "params", Map.of("task", "nope"))));
         check.rejects("only do and run are previewed", "kind", () -> launcher.preview(Map.of("kind", "land", "params", Map.of())));
+        check.that("invalid previews do not create a scratch directory", !Files.exists(home.resolve("ui-jobs/previews")));
+        invalidPreviewsWithBlockedScratch(check, scratch.resolve("blocked-home"), repo, fake);
         Map<String, Object> broken = launcher.preview(Map.of("kind", "run", "params", Map.of("task", "broken")));
         check.eq("a failed dry run is reported", false, broken.get("ok"));
         check.that("a failed dry run is not startable", !broken.containsKey("preview_id"));
@@ -325,6 +327,28 @@ public final class RunLauncherTest implements Suite {
             view = launcher.job(job);
         }
         return view;
+    }
+
+    private static void invalidPreviewsWithBlockedScratch(Check check, Path home, Path repo, List<String> command)
+            throws Exception {
+        Path uiJobs = Files.createDirectories(home.resolve("ui-jobs"));
+        Files.writeString(uiJobs.resolve("previews"), "the scratch path is a file");
+        Map<String, Map<String, Object>> invalid = Map.of(
+                "kind_invalid", Map.of("kind", "land"),
+                "goal_invalid", Map.of("kind", "do"),
+                "max_role_runs_invalid", Map.of("kind", "do", "params", Map.of("goal", "test", "max_role_runs", 99)),
+                "task_unknown", Map.of("kind", "run", "params", Map.of("task", "unknown")));
+        try (RunLauncher launcher = new RunLauncher(home, repo, command)) {
+            for (var request : invalid.entrySet()) {
+                try {
+                    launcher.preview(request.getValue());
+                    check.that("invalid preview is refused before scratch I/O: " + request.getKey(), false);
+                } catch (RunLauncher.Refused refused) {
+                    check.eq("preview reports its validation error", request.getKey(), refused.code());
+                    check.eq("preview validation reports HTTP 400 for " + request.getKey(), 400, refused.status());
+                }
+            }
+        }
     }
 
     static void git(Path dir, String... args) throws Exception {

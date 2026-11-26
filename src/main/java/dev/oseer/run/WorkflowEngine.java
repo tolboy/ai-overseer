@@ -268,9 +268,9 @@ final class WorkflowEngine {
 
     private StageOutcome dispatch(Workflow.Stage stage) throws Exception {
         return switch (stage.kind()) {
-            case MACHINE_GATES -> StageOutcome.ofGate(checks.machineGates(stage, attempt));
-            case VISUAL_HARNESS -> StageOutcome.ofVisual(checks.browserHarness(stage, attempt));
-            case ROLE -> StageOutcome.ofRole(runRole(stage));
+            case MACHINE_GATES -> checks.machineGates(stage, attempt);
+            case VISUAL_HARNESS -> checks.browserHarness(stage, attempt);
+            case ROLE -> runRole(stage);
         };
     }
 
@@ -287,41 +287,42 @@ final class WorkflowEngine {
         return RepairBrief.writeContext(ledger, attempt, kind + "-recheck", pack);
     }
 
-    private RoleRunner.Outcome runRole(Workflow.Stage stage) throws Exception {
+    private StageOutcome runRole(Workflow.Stage stage) throws Exception {
         roles.atStage(stage.name());
         String role = stage.role();
         Map<String, Object> standing = takeReusableVerdict(stage, role);
         if (standing != null) {
             consumeReusableVerdict(stage, role, standing);
-            return null;
+            return StageOutcome.Reused.INSTANCE;
         }
         RoleResolver.Writers avoid = "implementer".equals(role)
                 ? RoleResolver.Writers.NONE : candidateWriters.readersAvoid();
         budget.dispatching(stage.name());
-        RoleRunner.Outcome outcome;
-        if ("visual_qa".equals(role)) {
-            outcome = checks.visualReview(stage, attempt, roles, avoid, budget);
-            stampRouting(stage);
+        boolean visualReview = "visual_qa".equals(role);
+        StageOutcome.Role result;
+        if (visualReview) {
+            result = new StageOutcome.Role(checks.visualReview(stage, attempt, roles, avoid, budget));
         } else {
             String evidenceRunId = StageIds.stageRunId(runId, workflow, stage, attempt);
-            outcome = roles.run(loaded, user, role, evidenceRunId,
-                    avoid, contextFor(stage), List.of(), dryRun, workflow.rotationPositionOf(stage));
+            result = new StageOutcome.Role(roles.run(loaded, user, role, evidenceRunId,
+                    avoid, contextFor(stage), List.of(), dryRun, workflow.rotationPositionOf(stage)));
+            RoleRunner.Outcome outcome = result.outcome();
             StepRecord.record(steps, budget, role, attempt, outcome, stage.name());
             if (StageIds.isDedicated(runId, evidenceRunId) && outcome.report() != null) {
                 steps.getLast().put("evidence_dir", evidenceRunId);
                 steps.getLast().put("report", outcome.report().toString());
             }
-            stampRouting(stage);
         }
+        stampRouting(stage);
         if (dryRun) {
-            if (outcome != null && !outcome.ok()) previewStop(stage, outcome);
-            return outcome;
+            if (visualReview) return StageOutcome.Preview.INSTANCE;
+            if (result.failed()) previewStop(stage, result);
+            return result;
         }
-        if (outcome == null) return null;
-        candidateWriters.recordWriterOutcome(outcome);
+        candidateWriters.recordWriterOutcome(result.outcome());
         stampFingerprint();
         baseline.requireUnchangedContract(loaded);
-        return outcome;
+        return result;
     }
 
     private Map<String, Object> takeReusableVerdict(Workflow.Stage stage, String role) {
@@ -358,9 +359,10 @@ final class WorkflowEngine {
                     : " already passed this exact tree"));
     }
 
-    private void previewStop(Workflow.Stage stage, RoleRunner.Outcome outcome) {
+    private void previewStop(Workflow.Stage stage, StageOutcome.Role result) {
         if (summary.get("would_stop") != null) return;
-        summary.put("would_stop", terminalReason(stage, StageOutcome.ofRole(outcome)));
+        summary.put("would_stop", terminalReason(stage, result));
+        RoleRunner.Outcome outcome = result.outcome();
         StringBuilder why = new StringBuilder("stage " + stage.name() + ": " + outcome.code());
         if (outcome.rejected() != null && !outcome.rejected().isEmpty()) {
             why.append(", refused profiles ").append(outcome.rejected());
@@ -423,6 +425,7 @@ final class WorkflowEngine {
     private String terminalReason(Workflow.Stage stage, StageOutcome outcome) {
         return switch (outcome) {
             case StageOutcome.Reused ignored -> stage.failureReason();
+            case StageOutcome.Preview ignored -> stage.failureReason();
             case StageOutcome.Visual visual -> visual.outcome().code();
             case StageOutcome.Role wrapped -> {
                 RoleRunner.Outcome role = wrapped.outcome();
@@ -461,6 +464,7 @@ final class WorkflowEngine {
     private String failureContext(Workflow.Stage stage, StageOutcome outcome) throws Exception {
         return switch (outcome) {
             case StageOutcome.Reused ignored -> "# " + stage.name() + " failed\n";
+            case StageOutcome.Preview ignored -> "# " + stage.name() + " failed\n";
             case StageOutcome.Gate gate -> RepairBrief.gateContext(gate.outcome());
             case StageOutcome.Visual visual -> RepairBrief.visualContext(visual.outcome());
             case StageOutcome.Role role -> RepairBrief.reviewContext(loaded.root(), role.outcome(),

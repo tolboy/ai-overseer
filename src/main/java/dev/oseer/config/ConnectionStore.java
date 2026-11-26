@@ -365,7 +365,7 @@ public final class ConnectionStore {
     }
 
     private static List<Path> yamlFiles(Path directory) throws IOException {
-        if (!Files.exists(directory)) return List.of();
+        if (Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)) return List.of();
         if (!Files.isDirectory(directory)) throw new IOException("configuration directory is not a directory");
         try (Stream<Path> files = Files.list(directory)) {
             return files.filter(path -> path.getFileName().toString().endsWith(".yaml")).sorted().toList();

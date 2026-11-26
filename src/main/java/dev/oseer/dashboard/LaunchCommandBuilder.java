@@ -6,7 +6,6 @@ import dev.oseer.config.TaskSpec;
 import dev.oseer.core.Maps;
 import dev.oseer.process.ProcessRunner;
 
-import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -14,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
@@ -23,12 +23,12 @@ final class LaunchCommandBuilder {
 
     record PreviewCommand(List<String> argv, Path goalFile, String goalText, String label, String draftedTask) {}
 
-    record AnswerCommand(String decision, String note, List<List<String>> chain) {}
+    record AnswerCommand(String decision, String note, List<List<String>> chain, boolean requiresUnsupervised) {}
 
     private LaunchCommandBuilder() {}
 
     static PreviewCommand buildPreview(String kind, Map<String, Object> params, Path project,
-                                       String runId, Path scratchDir, List<String> availableTasks)
+                                       String runId, Path scratchDir, Predicate<String> knownTask)
             throws RunLauncher.Refused {
         List<String> argv = new ArrayList<>();
         Path goalFile = null;
@@ -63,7 +63,7 @@ final class LaunchCommandBuilder {
             label = "do · " + draftedTask;
         } else if ("run".equals(kind)) {
             String task = optional(params, "task", RunLauncher.NAME, "task");
-            if (task == null || !availableTasks.contains(task)) {
+            if (task == null || !knownTask.test(task)) {
                 throw new RunLauncher.Refused(400, "task_unknown", "pick a task contract from .oseer/tasks");
             }
             argv.addAll(List.of("run", project.resolve(".oseer/tasks").resolve(task + ".yaml").toString()));
@@ -79,7 +79,7 @@ final class LaunchCommandBuilder {
         return new PreviewCommand(argv, goalFile, goalText, label, draftedTask);
     }
 
-    static AnswerCommand buildAnswer(Map<String, Object> payload, Path project, String runId,
+    static AnswerCommand buildAnswer(Map<String, Object> payload, String runId,
                                      HumanDecision pending, String commandFirst, String nextRunId)
             throws RunLauncher.Refused {
         if (!pending.updatedAt().toString().equals(payload.get("expected_updated_at"))) {
@@ -124,21 +124,12 @@ final class LaunchCommandBuilder {
         chain.add(approve);
         boolean startsInApprove = Set.of("advance", "apply", "replan", "proceed").contains(decision);
         if (!startsInApprove) approve.add("--no-start");
+        boolean requiresUnsupervised = false;
         if (continues) {
             Map<String, Object> params = Maps.copyMap(payload.get("params"));
             approve.add("--start-unless-waiting");
             List<String> stageOverrides = overrides(params);
-            if (!stageOverrides.isEmpty()) {
-                try (var supervision = DecisionPage.supervise(project, runId)) {
-                    if (supervision == null) {
-                        throw new RunLauncher.Refused(409, "continuation_supervised",
-                                "a process is already waiting; clear the stage overrides or stop that process before answering");
-                    }
-                } catch (IOException unavailable) {
-                    throw new RunLauncher.Refused(503, "continuation_unavailable",
-                            "cannot check who is supervising the decision");
-                }
-            }
+            requiresUnsupervised = !stageOverrides.isEmpty();
             if (flag(params, "no_orca_gate")) stageOverrides.add("--no-orca-gate");
             approve.addAll(stageOverrides);
             if (!startsInApprove) {
@@ -147,7 +138,7 @@ final class LaunchCommandBuilder {
                 chain.add(run);
             }
         }
-        return new AnswerCommand(decision, note, chain);
+        return new AnswerCommand(decision, note, chain, requiresUnsupervised);
     }
 
     static List<String> buildLand(Map<String, Object> payload, String runId) throws RunLauncher.Refused {
