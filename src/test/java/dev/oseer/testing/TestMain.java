@@ -10,6 +10,7 @@ public final class TestMain {
 
     public static void main(String[] args) {
         List<Suite> suites = List.of(
+                new dev.oseer.CoreRefactorTest(),
                 new dev.oseer.JsonTest(),
                 new dev.oseer.JsonFileTest(),
                 new dev.oseer.execution.EffortCapabilitiesTest(),

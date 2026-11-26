@@ -170,51 +170,74 @@ public interface Workspace {
      * succeeds and nothing reaches the board.
      */
     static Workspace guarded(Workspace board) {
-        if (board == NONE) return NONE;
-        return new Workspace() {
-            @Override public void activity(dev.oseer.execution.ExecutionActivity activity) {
-                try { board.activity(activity); } catch (RuntimeException | Error notOurProblem) { }
-            }
-            @Override public void note(String text) {
-                try { board.note(text); } catch (RuntimeException | Error notOurProblem) { }
-            }
+        if (board == null || board == NONE) return NONE;
+        if (board instanceof GuardedWorkspace) return board;
+        return new GuardedWorkspace(board);
+    }
 
-            @Override public void state(State state) {
-                try { board.state(state); } catch (RuntimeException | Error notOurProblem) { }
-            }
+    final class GuardedWorkspace implements Workspace {
+        private static final dev.oseer.core.OseerLog LOG = dev.oseer.core.OseerLog.of(Workspace.class);
 
-            @Override public void working(String who, long millis) {
-                try { board.working(who, millis); } catch (RuntimeException | Error notOurProblem) { }
-            }
+        private final Workspace delegate;
 
-            @Override public void watch(java.nio.file.Path narration, String runId) {
-                try { board.watch(narration, runId); } catch (RuntimeException | Error notOurProblem) { }
-            }
+        private GuardedWorkspace(Workspace delegate) {
+            this.delegate = delegate;
+        }
 
-            @Override public void show(java.nio.file.Path file, String runId, String title) {
-                try { board.show(file, runId, title); } catch (RuntimeException | Error notOurProblem) { }
+        private static void safely(String action, Runnable call) {
+            try {
+                call.run();
+            } catch (RuntimeException failure) {
+                LOG.debug("Workspace." + action + " failed (best-effort board ignored)", failure);
+            } catch (Error error) {
+                dev.oseer.core.Preconditions.rethrowIfFatal(error);
+                LOG.debug("Workspace." + action + " raised non-fatal error (best-effort board ignored)", error);
             }
+        }
 
-            @Override public void reveal(java.nio.file.Path file) {
-                try { board.reveal(file); } catch (RuntimeException | Error notOurProblem) { }
-            }
+        @Override public void activity(dev.oseer.execution.ExecutionActivity activity) {
+            safely("activity", () -> delegate.activity(activity));
+        }
 
-            @Override public void stage(String label) {
-                try { board.stage(label); } catch (RuntimeException | Error notOurProblem) { }
-            }
+        @Override public void note(String text) {
+            safely("note", () -> delegate.note(text));
+        }
 
-            @Override public void stageEnded(boolean ok, String summary) {
-                try { board.stageEnded(ok, summary); } catch (RuntimeException | Error notOurProblem) { }
-            }
+        @Override public void state(State state) {
+            safely("state", () -> delegate.state(state));
+        }
 
-            @Override public void adopt(String runId) {
-                try { board.adopt(runId); } catch (RuntimeException | Error notOurProblem) { }
-            }
+        @Override public void working(String who, long millis) {
+            safely("working", () -> delegate.working(who, millis));
+        }
 
-            @Override public void answered(String decision) {
-                try { board.answered(decision); } catch (RuntimeException | Error notOurProblem) { }
-            }
-        };
+        @Override public void watch(java.nio.file.Path narration, String runId) {
+            safely("watch", () -> delegate.watch(narration, runId));
+        }
+
+        @Override public void show(java.nio.file.Path file, String runId, String title) {
+            safely("show", () -> delegate.show(file, runId, title));
+        }
+
+        @Override public void reveal(java.nio.file.Path file) {
+            safely("reveal", () -> delegate.reveal(file));
+        }
+
+        @Override public void stage(String label) {
+            safely("stage", () -> delegate.stage(label));
+        }
+
+        @Override public void stageEnded(boolean ok, String summary) {
+            safely("stageEnded", () -> delegate.stageEnded(ok, summary));
+        }
+
+        @Override public void adopt(String runId) {
+            safely("adopt", () -> delegate.adopt(runId));
+        }
+
+        @Override public void answered(String decision) {
+            safely("answered", () -> delegate.answered(decision));
+        }
     }
 
     /**

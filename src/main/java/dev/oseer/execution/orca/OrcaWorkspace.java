@@ -1,5 +1,8 @@
 package dev.oseer.execution.orca;
 
+import dev.oseer.core.OseerLog;
+import dev.oseer.core.Platform;
+import dev.oseer.core.Preconditions;
 import dev.oseer.process.ProcessRunner;
 import dev.oseer.run.Progress;
 import dev.oseer.run.Workspace;
@@ -18,12 +21,15 @@ import java.util.Map;
  * seventeen worktrees saw seventeen identical cards — including the four that were waiting on
  * a human decision. Two fields per checkpoint fix that, and they are fields Orca already had.
  *
- * <p><b>Never fails a run.</b> Every call swallows everything. The board is a convenience, and
- * a convenience that can abort a paid twenty-minute loop is a liability. The one thing this
- * class will not do is retry: a checkpoint that missed is superseded by the next one within a
- * stage, and the final one is written twice — once by the loop, once by {@code oseer approve}.
+ * <p><b>Never fails a run.</b> Every best-effort RPC failure is logged at debug level and never
+ * propagates. The board is a convenience, and a convenience that can abort a paid twenty-minute
+ * loop is a liability. The one thing this class will not do is retry: a checkpoint that missed
+ * is superseded by the next one within a stage, and the final one is written twice — once by the
+ * loop, once by {@code oseer approve}.
  */
 public final class OrcaWorkspace implements Workspace {
+
+    private static final OseerLog LOG = OseerLog.of(OrcaWorkspace.class);
 
     /**
      * Short. An Orca card gives a comment one line, and a note that overflows it is a note
@@ -77,9 +83,9 @@ public final class OrcaWorkspace implements Workspace {
     private volatile java.util.function.BooleanSupplier cardElsewhere = () -> false;
 
     private OrcaWorkspace(OrcaClient orca, Path worktree, String selector) {
-        this.orca = orca;
-        this.worktree = worktree;
-        this.selector = selector;
+        this.orca = Preconditions.requireNonNull(orca, "orca");
+        this.worktree = Preconditions.requireNonNull(worktree, "worktree");
+        this.selector = Preconditions.requireNonBlank(selector, "selector");
     }
 
     /**
@@ -97,6 +103,7 @@ public final class OrcaWorkspace implements Workspace {
 
     /** The same probe over a given client; tests pass one that answers for Orca. */
     public static Workspace attach(OrcaClient orca, Path worktree) {
+        if (orca == null || worktree == null) return Workspace.NONE;
         try {
             if (!Boolean.TRUE.equals(orca.status(worktree).get("available"))) return Workspace.NONE;
             OrcaClient.Rpc current = orca.invoke(worktree, Duration.ofSeconds(15),
@@ -106,6 +113,8 @@ public final class OrcaWorkspace implements Workspace {
             if (selector == null) return Workspace.NONE;
             return new OrcaWorkspace(orca, worktree, selector);
         } catch (Exception notOurProblem) {
+            Preconditions.restoreInterrupt(notOurProblem);
+            LOG.debug("Orca workspace attach skipped for " + worktree, notOurProblem);
             return Workspace.NONE;
         }
     }
@@ -145,7 +154,8 @@ public final class OrcaWorkspace implements Workspace {
             this.terminal = recorded.watchTerminal();
             this.orcaRunId = recorded.orcaRunId();
         } catch (Exception notOurProblem) {
-            // No tab to rename is not a decision that failed.
+            Preconditions.restoreInterrupt(notOurProblem);
+            LOG.debug("OrcaWorkspace.adopt skipped for run " + runId, notOurProblem);
         }
     }
 
@@ -212,7 +222,8 @@ public final class OrcaWorkspace implements Workspace {
             orca.invoke(worktree, TIMEOUT, List.of("terminal", "rename",
                     "--terminal", terminal, "--title", title));
         } catch (Exception notOurProblem) {
-            // The window is still there with the narration in it; only its name is stale.
+            Preconditions.restoreInterrupt(notOurProblem);
+            LOG.debug("OrcaWorkspace.rename skipped for terminal " + terminal, notOurProblem);
         }
     }
 
@@ -272,7 +283,8 @@ public final class OrcaWorkspace implements Workspace {
                 }
             }
         } catch (Exception notOurProblem) {
-            // A window that did not open is not a run that failed.
+            Preconditions.restoreInterrupt(notOurProblem);
+            LOG.debug("OrcaWorkspace.watch failed to open terminal for run " + runId, notOurProblem);
         }
     }
 
@@ -288,6 +300,8 @@ public final class OrcaWorkspace implements Workspace {
             this.terminal = recorded;
             return true;
         } catch (Exception notOurProblem) {
+            Preconditions.restoreInterrupt(notOurProblem);
+            LOG.debug("OrcaWorkspace.reuseRecordedTerminal failed for run " + runId, notOurProblem);
             return false;
         }
     }
@@ -318,7 +332,7 @@ public final class OrcaWorkspace implements Workspace {
      * memory. The command they need is on the screen; the prompt should be underneath it.
      */
     private String follow(Path narration, String runId) throws java.io.IOException {
-        boolean windows = System.getProperty("os.name", "").toLowerCase().contains("win");
+        boolean windows = Platform.isWindows();
         String name = windows ? "follow.ps1" : "follow.sh";
         Path script = narration.getParent().resolve(name);
         Files.writeString(script, followScript(narration, windows));
@@ -362,7 +376,8 @@ public final class OrcaWorkspace implements Workspace {
             }
             openTask = id;
         } catch (Exception notOurProblem) {
-            // A missing task row is not a missing stage.
+            Preconditions.restoreInterrupt(notOurProblem);
+            LOG.debug("OrcaWorkspace.stage failed for " + label, notOurProblem);
         }
     }
 
@@ -389,7 +404,8 @@ public final class OrcaWorkspace implements Workspace {
                     "--run", orcaRunId,
                     "--from", terminal));
         } catch (Exception notOurProblem) {
-            // An unsettled row is a stale row, not a stale run.
+            Preconditions.restoreInterrupt(notOurProblem);
+            LOG.debug("OrcaWorkspace.settle failed for task " + task, notOurProblem);
         }
     }
 
@@ -418,7 +434,8 @@ public final class OrcaWorkspace implements Workspace {
             }
             orcaRunId = owned.id();
         } catch (Exception notOurProblem) {
-            // The card and the tab still name the stage.
+            Preconditions.restoreInterrupt(notOurProblem);
+            LOG.debug("OrcaWorkspace.ensureRun failed for run " + runId, notOurProblem);
         }
     }
 
@@ -435,14 +452,15 @@ public final class OrcaWorkspace implements Workspace {
     @Override
     public void show(Path file, String runId, String title) {
         try {
-            if (!Files.isRegularFile(file)) return;
+            if (file == null || !Files.isRegularFile(file)) return;
             orca.invoke(worktree, TIMEOUT, List.of(
                     "terminal", "create",
                     "--worktree", selector,
                     "--title", title,
-                    "--command", showCommand(worktree, file, runId, windows())));
+                    "--command", showCommand(worktree, file, runId, Platform.isWindows())));
         } catch (Exception notOurProblem) {
-            // A window that did not open is not a run that failed.
+            Preconditions.restoreInterrupt(notOurProblem);
+            LOG.debug("OrcaWorkspace.show failed for " + file, notOurProblem);
         }
     }
 
@@ -462,11 +480,12 @@ public final class OrcaWorkspace implements Workspace {
             Path absolute = file.toAbsolutePath().normalize();
             Path base = worktree.toAbsolutePath().normalize();
             if (!absolute.startsWith(base)) return;
-            String relative = base.relativize(absolute).toString().replace('\\', '/');
+            String relative = Platform.relativePortablePath(base, absolute);
             orca.invoke(worktree, TIMEOUT, List.of(
                     "file", "open", "--worktree", selector, "--path", relative));
         } catch (Exception notOurProblem) {
-            // A picture that did not open is not a run that failed.
+            Preconditions.restoreInterrupt(notOurProblem);
+            LOG.debug("OrcaWorkspace.reveal failed for " + file, notOurProblem);
         }
     }
 
@@ -500,10 +519,6 @@ public final class OrcaWorkspace implements Workspace {
                 + "'\nexec ${SHELL:-sh}\n";
     }
 
-    private boolean windows() {
-        return System.getProperty("os.name", "").toLowerCase().contains("win");
-    }
-
     /**
      * The script the followed window runs.
      *
@@ -533,7 +548,8 @@ public final class OrcaWorkspace implements Workspace {
             args.addAll(fields);
             orca.invoke(worktree, TIMEOUT, args);
         } catch (Exception notOurProblem) {
-            // Deliberately silent. See the class comment: this channel may not cost a run.
+            Preconditions.restoreInterrupt(notOurProblem);
+            LOG.debug("OrcaWorkspace.set failed for selector " + selector, notOurProblem);
         }
     }
 
