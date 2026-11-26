@@ -6,73 +6,50 @@ import dev.oseer.config.Profile;
 import dev.oseer.config.RunOverride;
 import dev.oseer.config.TaskSpec;
 import dev.oseer.config.UserConfig;
+import dev.oseer.core.Maps;
+import dev.oseer.core.OseerLog;
+import dev.oseer.core.Preconditions;
+import dev.oseer.dashboard.RoleView;
+import dev.oseer.execution.ExecutionActivity;
 import dev.oseer.execution.Executors;
 import dev.oseer.execution.RoleExecutor;
-import dev.oseer.execution.ExecutionActivity;
+import dev.oseer.execution.WorktreeLease;
 import dev.oseer.git.GitRepository;
-import dev.oseer.json.Json;
 import dev.oseer.ledger.CitationCheck;
 import dev.oseer.ledger.EvidenceLedger;
 import dev.oseer.ledger.Findings;
 import dev.oseer.ledger.HomeCorpus;
 import dev.oseer.ledger.MeasurementContext;
 import dev.oseer.process.ProcessRunner;
+import dev.oseer.run.Progress;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 
 /**
- * One role, start to finish: resolve which vendor fills it, render the prompt, run it, and
- * record what happened.
+ * Orchestrates one role dispatch from start to finish: resolves which vendor profile fills the
+ * role, renders the prompt, enforces dispatch gates and read-only contracts, runs the vendor
+ * executor, coordinates quota/vendor-failure failover, and records all evidence.
  *
- * `--dry-run` performs everything except the vendor call. It is the cheapest way to answer
- * "is my setup right" — it shows which profile would run, which were rejected and why, and
- * writes the exact prompt that would have been sent, all without spending a token.
- *
- * <h2>Failing over when a subscription is spent</h2>
- *
- * An exhausted subscription is the one failure that is not about the work. Handing the same
- * failure back to the same vendor is right for a broken build and wrong for a spent plan: the
- * retry refuses identically, and the loop spends its remaining budget discovering that. So a
- * run classified {@code role_quota_exhausted} re-resolves the role with that profile excluded
- * and dispatches the next eligible one.
- *
- * The exclusion is held in this instance and nowhere else. A loop reuses one runner, so a
- * vendor that ran out during the implement step is not tried again at review time; a fresh
- * `oseer role` invocation starts clean, because a quota that reset overnight should not stay
- * disabled by a file left behind yesterday. Persisted exhaustion state would be the kind of
- * stale fact that is only discovered when it is already wrong.
- *
- * Failover is not free of consequence for a writing role: an implementer can be cut off after
- * it has already edited the tree. That is recorded rather than smoothed over, and the vendor
- * that inherits the work is told, in its prompt, that it is continuing someone else's.
- *
- * <h2>Failing over when the call produced no artifact</h2>
- *
- * A network error, a timeout, a permission refusal, a location or eligibility refusal
- * ({@code role_vendor_unavailable}), or an artifact that is missing or invalid is also not
- * a verdict on the work. {@code failover.on_vendor_failure} decides whether another profile
- * may take the role. It defaults to {@code stop}, so a policy that never mentions it ends
- * the role exactly as before. {@code auto} switches, {@code confirm}
- * stops for the same human decision a spent subscription does, and {@code max_per_stage}
- * (default 1) is how many substitutions that stage may make, including a switch confirmed
- * on {@code --continue}. The continuation keeps that count and every profile that already
- * failed the stage for the dispatch that honours the switch, and that dispatch spends both.
- * A later re-run of the stage in the same process does not inherit either. A valid artifact is
- * kept even when the process exits non-zero. A review finding, a gate failure and a rejection
- * never enter this path: those are judgements, and routing around them would hide the defect. The
- * failed attempt stays in {@code vendor_attempts}, with its code, the tail of what the
- * vendor printed, and {@code start_error} when the process could not be launched.
+ * <p>Delegates pin/overlay resolution to {@link RoleAssignments}, failover state and decisions to
+ * {@link RoleFailoverCoordinator}, report/artifact persistence to {@link RoleReportBuilder},
+ * executable/credential discovery to {@link ExecutableProbe}, and rotation counters to
+ * {@link RotationStore}.
  */
 public final class RoleRunner {
+
+    private static final OseerLog LOG = OseerLog.of(RoleRunner.class);
 
     public record Outcome(
             boolean ok,
@@ -87,16 +64,6 @@ public final class RoleRunner {
     /**
      * Consulted immediately before each vendor dispatch, and after a failover decision has
      * been taken. Throwing refuses the dispatch.
-     *
-     * The seam exists so that a bounded loop's budget is enforced per vendor call rather than
-     * per role: without it, a role that failed over twice would spend three times what its
-     * caller had counted, and the overrun would be discovered by paying for it.
-     *
-     * {@link #hasRoom()} is asked before a failover {@code continue}, so a one-call bootstrap
-     * can return the spent-subscription outcome instead of throwing from inside the next
-     * iteration after a prompt for a call that must not happen has already been written.
-     * The loop's budget still uses a method reference and keeps the default, so it still
-     * refuses at {@link #requireDispatch} — existing stop reasons stay the same.
      */
     @FunctionalInterface
     public interface DispatchGate {
@@ -104,64 +71,25 @@ public final class RoleRunner {
 
         default boolean hasRoom() { return true; }
 
-        /**
-         * The longest the next call may run, or null when nothing but the profile bounds it.
-         *
-         * Asked right after {@link #requireDispatch} admitted the call. A chain with an
-         * execution deadline answers with what is left of it, and the call's wall clock is
-         * lowered to that — never raised — so a vendor that would have been allowed an hour
-         * cannot carry the chain an hour past the time the operator gave it.
-         */
-        default java.time.Duration wallClockCap() { return null; }
+        default Duration wallClockCap() { return null; }
 
-        /**
-         * Refuse a retry pause that cannot fit before the next call's minimum execution
-         * allowance. Asked after the preceding attempt is journaled and settled, before
-         * sleeping; it must not reserve another dispatch. Standalone roles have no chain
-         * deadline and leave the default unchanged.
-         */
         default void requireRetryWait(long pauseMillis) { }
 
-        /**
-         * The declared per-call bound of the profile about to run. Asked immediately before
-         * {@link #requireDispatch} so a strict money cap reserves who routing actually
-         * selected — a {@code --use} pin, an Orca twin, a substitution — rather than the
-         * largest name on the policy list.
-         */
         default void reserve(Double declaredBound) { }
 
-        /**
-         * Charge a completed vendor attempt before the next dispatch of this role is
-         * considered. A rate-limit retry and a failover are further calls; leaving their
-         * predecessors unaccounted until {@code RoleRunner.run} returns let them share one
-         * outstanding bound and overrun a strict cap. An unpriced attempt is charged at
-         * {@code declaredBound} when the cap is strict.
-         */
         default void settleAttempt(Object costUsd, Double declaredBound) { }
 
-        /**
-         * Give back the call {@link #requireDispatch} admitted, in place of
-         * {@link #settleAttempt}, when the executor proved no vendor was asked anything: an
-         * Orca worker fenced while its agent sat on a first-run question. Only that proof
-         * counts. A call whose outcome is merely unknown may still have been served and
-         * billed, and stays charged.
-         */
         default void release() { }
     }
 
-    /**
-     * The profile this resolution just chose, so a beat can name who is actually inside the
-     * role without asking the resolver a second time.
-     *
-     * Resolution advances rotation state and consults the run's exclusion list. A second
-     * lookup from the loop would rotate twice and could name a profile that was not the one
-     * dispatched. Throwing here is swallowed: naming the vendor is a retelling, not a reason
-     * to stop a paid call.
-     */
+    /** Callback notified once resolution picks a profile, before dispatch begins. */
     @FunctionalInterface
     public interface Occupied {
         void by(String profile, String vendor);
     }
+
+    /** A dispatch that came from no workflow stage: {@code oseer role}, and the visual role. */
+    public static final int UNSTAGED = -1;
 
     private static final DispatchGate ALWAYS = () -> { };
     private static final Occupied NOBODY = (profile, vendor) -> { };
@@ -171,376 +99,34 @@ public final class RoleRunner {
     private final DispatchGate gate;
     private final String pinnedDiffBase;
     private final String workflowRunId;
-    private final Map<String, String> authorizedFailover;
-    private final dev.oseer.run.Progress progress;
-    private Occupied occupied = NOBODY;
-    private java.util.function.Consumer<ExecutionActivity> activity = event -> { };
+    private final Progress progress;
+    private final RoleAssignments assignments;
+    private final RoleFailoverCoordinator failover;
 
-    public RoleRunner observing(java.util.function.Consumer<ExecutionActivity> sink) {
-        activity = sink == null ? event -> { } : sink;
-        return this;
-    }
+    private Occupied occupied = NOBODY;
+    private Consumer<ExecutionActivity> activity = event -> { };
     private String stageName;
-    /** How the runner waits between rate-limit retries; the suite replaces it. */
-    private java.util.function.LongConsumer sleeper = millis -> {
+    private LongConsumer sleeper = millis -> {
         try {
             Thread.sleep(millis);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         }
     };
-
-    /** The same runner, pausing through {@code sleeper} instead of the clock. */
-    public RoleRunner withSleeper(java.util.function.LongConsumer sleeper) {
-        this.sleeper = sleeper == null ? millis -> { } : sleeper;
-        return this;
-    }
-
-    /** How a profile becomes an executor; the suite hands Orca profiles a fake Orca. */
     private Executors.Factory executors = Executors::forProfile;
-
-    public RoleRunner withExecutors(Executors.Factory executors) {
-        this.executors = executors == null ? Executors::forProfile : executors;
-        return this;
-    }
-    /** 1-based dispatch of this runner for the current role. A later {@link #run} of the
-     *  same role (the planner's protocol retry) must not reuse the first call's report name. */
+    private RoleResolver.Availability availability;
     private int evidenceDispatch = 1;
-    /** Monotonic across vendor attempts that share a role and a run directory, including
-     *  failover and a later {@link #forDispatch} of that same call. Reset when either
-     *  changes so a reused loop runner still names the first prompt of a later stage
-     *  {@code reviewer.md} in that stage's own directory. {@code evidenceDispatch + attempt - 1}
-     *  collides when a first dispatch already used {@code attempt-2} and a retry starts
-     *  at attempt 1 in the same directory. */
     private int nextEvidenceSerial = 1;
     private String evidenceSerialKey;
 
-    public RoleRunner atStage(String name) { stageName = name; return this; }
-
-    /**
-     * Name this {@link #run} as the Nth dispatch of the role (1-based). The first keeps the
-     * historical {@code planner} / {@code role-planner.json} names; a later one writes
-     * {@code planner.attempt-N} so a retry cannot overwrite the discarded attempt's prompt,
-     * raw stdout or report while that attempt's ledger event still points at them.
-     */
-    public RoleRunner forDispatch(int dispatch) {
-        this.evidenceDispatch = dispatch < 1 ? 1 : dispatch;
-        return this;
+    public RoleRunner(ProcessRunner processes) {
+        this(processes, ALWAYS, null, null);
     }
-
-    /** Profiles that reported a spent subscription during the life of this runner. */
-    private final Set<String> exhausted = new LinkedHashSet<>();
-
-    /**
-     * Profiles whose vendor call produced no artifact during the current {@link #run}.
-     *
-     * Cleared at the start of each dispatch. A network error is not a spent subscription,
-     * so the next stage may try the same profile again; within this dispatch it must not
-     * be selected twice, or a strategy of {@code first} would loop on it.
-     * A location or eligibility refusal is the exception and lives in {@link #unavailable}.
-     */
-    private final Set<String> vendorFailedThisDispatch = new LinkedHashSet<>();
-
-    /**
-     * Profiles that returned {@code role_vendor_unavailable} during the life of this runner.
-     *
-     * A 403, {@code PERMISSION_DENIED}, or a "not eligible" / "not available in your
-     * location" refusal fails the same way on every later call. The profile is skipped
-     * up front for the rest of this process, including later stages. It is not added to
-     * {@link #exhausted}: that set means a spent subscription, and a different profile of
-     * the same vendor is still eligible. A new process starts with this set empty. A
-     * network error is not recorded here.
-     */
-    private final Set<String> unavailable = new LinkedHashSet<>();
-
-    /**
-     * A vendor-failure confirmation carried by {@code --continue}, keyed by stage.
-     *
-     * The pending question already named the successor. Rotation is not asked again:
-     * with {@code rotate} and three profiles it would dispatch someone the person
-     * never approved, and the failed call would not be there to emit {@code role_failover}.
-     */
-    private final Map<String, Map<String, Object>> confirmedVendorSwitches = new LinkedHashMap<>();
-
-    /**
-     * Profiles a continued stage must not pay again, until the first {@link #run} of that
-     * stage. Scoped to that stage, not to the process-lifetime {@link #exhausted} set: a
-     * network error is not a spent subscription, and a later stage may still select the
-     * profile. The set is every profile that already failed the stage, not only the last
-     * one. That first dispatch removes the entry, so a fix round that re-runs the stage
-     * does not keep excluding them.
-     */
-    private final Map<String, Set<String>> vendorExcludedForStage = new LinkedHashMap<>();
-
-    /**
-     * Vendor-failure substitutions a continued stage has already used, keyed by stage,
-     * until the first {@link #run} of that stage.
-     *
-     * A confirmed switch counts when that profile is dispatched, on top of this number.
-     * That first dispatch removes the entry. A fix round that re-runs the stage starts
-     * the count over; leaving it in place with {@code max_per_stage} at one makes the
-     * re-run unable to switch. A later stage does not inherit the count, and neither
-     * fact is a spent subscription.
-     */
-    private final Map<String, Integer> vendorFailoversCarried = new LinkedHashMap<>();
-
-    /** Stages whose confirmed switch has already been written, so a recheck does not write it twice. */
-    private final Set<String> confirmedSwitchRecorded = new LinkedHashSet<>();
-
-    /**
-     * Assignments a run pinned for the rest of its chain, by role and by stage name.
-     *
-     * The escalation ladder names them: after the declared number of blocking readings the
-     * loop stops asking the roster and hands the repair to the next rung's writer, and the
-     * objecting stage to that rung's reader. A pin is resolved without the roster's rotation
-     * or independence filter, because the pin is the operator's explicit instruction to read
-     * as a co-author; what it keeps is every other check — the profile must exist, fill the
-     * role, be verified, be present and not be spent — and it is labelled `peer_review`
-     * rather than independent whenever the reader's vendor wrote into the candidate.
-     */
-    private final Map<String, String> roleAssignments = new LinkedHashMap<>();
-    private final Map<String, String> stageAssignments = new LinkedHashMap<>();
-    /**
-     * Stages whose pin came from the operator rather than from the escalation ladder.
-     *
-     * The two are not the same instruction and must not share a resolution path. The ladder
-     * climbs to a named pair *because* a reading objected, and the pair is declared in the
-     * policy the independence rule itself comes from: that is a documented exception. A
-     * person typing {@code --use review=claude-review} is choosing a reader, and choosing a
-     * reader has never been permission to waive the contract's
-     * {@code require_independent_vendor}. Without this set, it silently was.
-     */
-    private final Set<String> operatorPinnedStages = new LinkedHashSet<>();
-    private RunOverride overlay = RunOverride.NONE;
-    private final Map<String, String> replacements = new LinkedHashMap<>();
-
-    public RoleRunner excluding(Set<String> profiles) {
-        exhausted.addAll(profiles);
-        return this;
-    }
-
-    /**
-     * Honour a vendor-failure switch a person already approved.
-     *
-     * Pins {@code to_profile} for that stage, and remembers every profile that already
-     * failed it, plus how many substitutions the stage has already used. Neither fact is
-     * a spent subscription. The first {@link #run} of the stage spends both memories; a
-     * later dispatch in this process, including a fix round of the same stage, starts
-     * without them. A spent subscription is not stored here.
-     */
-    public RoleRunner honourConfirmedVendorFailure(Map<String, Object> pending) {
-        if (pending == null || pending.isEmpty()) return this;
-        String stage = pending.get("stage") == null
-                ? String.valueOf(pending.get("role"))
-                : String.valueOf(pending.get("stage"));
-        confirmedVendorSwitches.put(stage, new LinkedHashMap<>(pending));
-        Object successor = pending.get("to_profile");
-        if (successor != null && !String.valueOf(successor).isBlank()) {
-            replacements.put(stage, String.valueOf(successor));
-        }
-        if (pending.get("exhausted_profiles") instanceof List<?> names) {
-            Set<String> excluded = vendorExcludedForStage.computeIfAbsent(
-                    stage, key -> new LinkedHashSet<>());
-            for (Object name : names) {
-                if (name != null) excluded.add(String.valueOf(name));
-            }
-        }
-        if (pending.get("vendor_failovers") instanceof Number number) {
-            vendorFailoversCarried.put(stage, Math.max(0, number.intValue()));
-        }
-        return this;
-    }
-
-    /** Pin {@code profile} for every later dispatch of {@code role}. */
-    public RoleRunner assignRole(String role, String profile) {
-        roleAssignments.put(role, profile);
-        return this;
-    }
-
-    /**
-     * `oseer role <role> <task> --use <profile>`: a person picks the reader for one
-     * standalone dispatch. Judged like {@link #pinForRun}: every roster filter, including
-     * independence from the writers, still applies, and the profile need not be on the
-     * role's roster list — the point is to read with someone the rotation would not pick.
-     */
-    public RoleRunner pinRoleForRun(String role, String profile) {
-        roleAssignments.put(role, profile);
-        operatorPinnedRoles.add(role);
-        return this;
-    }
-
-    private final Set<String> operatorPinnedRoles = new LinkedHashSet<>();
-
-    /**
-     * Pin {@code profile} for every later dispatch of the stage called {@code stage}.
-     *
-     * The escalation ladder's pin, and it takes the stage over: a rung reached after a
-     * reading objected replaces whatever the operator chose for that stage, so the choice
-     * is no longer theirs and must not keep being judged as theirs. Leaving the flag set
-     * would apply the independence filter to a pair the policy declared for exactly the
-     * case where the ordinary rotation has run out.
-     */
-    public RoleRunner assignStage(String stage, String profile) {
-        stageAssignments.put(stage, profile);
-        operatorPinnedStages.remove(stage);
-        return this;
-    }
-
-    /**
-     * The same pin, made by a person for one run, and judged by the roster's own filters.
-     *
-     * Everything {@link #assignStage} checks is checked here too; what is added back is the
-     * independence question the ladder is allowed to skip. A refusal names the resolver's own
-     * reason, so the operator reads `same_vendor_as_writer` and not `pinned profile cannot
-     * fill role`.
-     */
-    public RoleRunner pinForRun(String stage, String profile) {
-        stageAssignments.put(stage, profile);
-        operatorPinnedStages.add(stage);
-        return this;
-    }
-
-    /**
-     * Per-run effort and host overlays. Pins are applied separately through
-     * {@link #pinForRun}; this only rewrites the profile after it is chosen.
-     */
-    public RoleRunner overlay(RunOverride next) {
-        this.overlay = next == null ? RunOverride.NONE : next;
-        return this;
-    }
-
-    /** Who is installed, when the caller already asked; null probes the machine. */
-    private RoleResolver.Availability availability;
-
-    /**
-     * The same runner, taking {@code known} as the answer to "is this profile's program here".
-     * The settings panel previews every task on each refresh and probes each program once.
-     */
-    public RoleRunner availability(RoleResolver.Availability known) {
-        this.availability = known;
-        return this;
-    }
-
-    /** The pin that applies to a dispatch of {@code role} at {@code stage}, or null. */
-    private String pinFor(String stage, String role) {
-        String key = stage == null ? role : stage;
-        String named = usable(replacements.get(key));
-        if (named != null) return named;
-        // A quota authorisation is not a pin. Rotation still names the profile, and the
-        // spent one stays in the exhausted set so the switch is a role_failover when that
-        // call fails again. A vendor-failure confirmation is a pin, applied by
-        // honourConfirmedVendorFailure: the approved profile, not whoever rotation
-        // would pick with the failed name removed.
-        if (stage != null && stageAssignments.containsKey(stage)) {
-            named = usable(stageAssignments.get(stage));
-            if (named != null) return named;
-            // The operator pinned a profile that has already reported a spent subscription
-            // this run. Keeping the pin would re-dispatch it and never reach the backup the
-            // roster still has; dropping it lets rotation (and failover) pick the next one.
-            return null;
-        }
-        return usable(roleAssignments.get(role));
-    }
-
-    private String usable(String profile) {
-        if (profile == null || exhausted.contains(profile)
-                || unavailable.contains(profile)
-                || vendorFailedThisDispatch.contains(profile)) return null;
-        return profile;
-    }
-
-    /**
-     * A pinned profile, resolved by the same checks the roster applies minus the rotation,
-     * and labelled for what it is.
-     *
-     * @param operatorChoice whether a person named this profile for this run. When they did,
-     *                       the independence filter applies exactly as it would to a rotated
-     *                       choice: a run that would have refused a same-vendor reader still
-     *                       refuses it, and the only thing the pin decided is which of the
-     *                       admissible profiles runs. The escalation ladder passes false,
-     *                       because a rung is a pair the policy declared for precisely the
-     *                       case where the ordinary rotation has nothing left.
-     */
-    private RoleResolver.Resolution resolvePinned(String pinned, String role, UserConfig user,
-                                                  RoleResolver.Writers writers,
-                                                  boolean operatorChoice) {
-        Profile profile = user.profiles().get(pinned);
-        Map<String, String> rejected = new LinkedHashMap<>();
-        if (profile == null) rejected.put(pinned, "profile_not_found");
-        else if (!profile.role().equals(role)) rejected.put(pinned, "role_mismatch");
-        else if (profile.connectionRef() != null && (profile.apiConnection() == null
-                || !profile.apiConnection().enabled())) {
-            rejected.put(pinned, "connection_unavailable");
-        } else if (profile.harness() != null && !profile.verified()) {
-            rejected.put(pinned, "harness_coding_unproven");
-        } else if (dev.oseer.execution.EffortCapabilities.problem(profile)!=null) {
-            rejected.put(pinned,"role_effort_unsupported");
-        } else if (RoleResolver.judges(role) && !profile.readOnly()) {
-            rejected.put(pinned, RoleResolver.JUDGE_NOT_READ_ONLY);
-        } else if ("visual_qa".equals(role) && !profile.hasVerifiedVision()) {
-            rejected.put(pinned, "vision_capability_unverified");
-        } else if (!profile.verified()) rejected.put(pinned, "profile_unverified");
-        else if (exhausted.contains(pinned)) rejected.put(pinned, "quota_exhausted_this_run");
-        else if (unavailable.contains(pinned)) rejected.put(pinned, "vendor_unavailable_this_run");
-        else if (vendorFailedThisDispatch.contains(pinned)) {
-            rejected.put(pinned, "vendor_failed_this_attempt");
-        }
-        else if (!available(profile)) rejected.put(pinned, "executable_not_found");
-        if (!rejected.isEmpty()) {
-            throw new RoleResolver.Unresolvable("pinned profile cannot fill role " + role + ": "
-                    + rejected, rejected);
-        }
-        if (operatorChoice) {
-            Policy.RoleSpec spec = user.policy() == null ? null : user.policy().roles().get(role);
-            if (spec != null) {
-                String assurance = RoleResolver.assuranceOf(spec, profile, user.profiles(), writers);
-                if (assurance.startsWith("refused:")) {
-                    rejected.put(pinned, assurance.substring("refused:".length()));
-                    throw new RoleResolver.Unresolvable("pinned profile cannot fill role " + role
-                            + ": " + rejected, rejected);
-                }
-                return new RoleResolver.Resolution(profile, Map.of(), assurance);
-            }
-        }
-        String assurance;
-        if (!profile.readOnly()) assurance = RoleResolver.NONE;
-        else if (!writers.known()) assurance = RoleResolver.UNPROVEN;
-        else if (!writers.contains(profile.vendor())) assurance = RoleResolver.INDEPENDENT;
-        else assurance = "peer_review";
-        return new RoleResolver.Resolution(profile, Map.of(), assurance);
-    }
-
-    /** Whether the pin in force at {@code stage} was typed by a person for this run. */
-    private boolean pinnedByOperator(String stage, String role) {
-        String key = stage == null ? role : stage;
-        if (replacements.containsKey(key)) return true;
-        if (stage != null && stageAssignments.containsKey(stage)) {
-            return operatorPinnedStages.contains(stage);
-        }
-        return stage == null && operatorPinnedRoles.contains(role);
-    }
-
-    /**
-     * A pin the operator typed for this run. A failover replacement is not one of these:
-     * {@link #pinnedByOperator} treats a replacement as pinned so rotation cannot wander
-     * off it, and that must not be read as "the operator named this profile".
-     */
-    private boolean namedByOperator(String stage, String role) {
-        if (stage != null && operatorPinnedStages.contains(stage)) return true;
-        return stage == null && operatorPinnedRoles.contains(role);
-    }
-
-    public RoleRunner(ProcessRunner processes) { this(processes, ALWAYS, null, null); }
 
     public RoleRunner(ProcessRunner processes, DispatchGate gate) {
         this(processes, gate, null, null);
     }
 
-    /**
-     * @param pinnedDiffBase immutable commit selected by the outer run controller before any
-     *                       vendor is dispatched. Null is retained for the standalone
-     *                       {@code oseer role} command, which resolves its own one-shot base.
-     */
     public RoleRunner(ProcessRunner processes, DispatchGate gate, String pinnedDiffBase) {
         this(processes, gate, pinnedDiffBase, null);
     }
@@ -550,120 +136,156 @@ public final class RoleRunner {
         this(processes, gate, pinnedDiffBase, workflowRunId, Map.of());
     }
 
-    /**
-     * @param authorizedFailover role to profile substitutions a human has already agreed to,
-     *                           carried from a resolved `switch` decision on an earlier run.
-     *                           Each entry authorises exactly that swap and nothing else.
-     */
     public RoleRunner(ProcessRunner processes, DispatchGate gate, String pinnedDiffBase,
                       String workflowRunId, Map<String, String> authorizedFailover) {
-        this(processes, gate, pinnedDiffBase, workflowRunId, authorizedFailover,
-                dev.oseer.run.Progress.SILENT);
+        this(processes, gate, pinnedDiffBase, workflowRunId, authorizedFailover, Progress.SILENT);
     }
 
     public RoleRunner(ProcessRunner processes, DispatchGate gate, String pinnedDiffBase,
                       String workflowRunId, Map<String, String> authorizedFailover,
-                      dev.oseer.run.Progress progress) {
-        this.processes = processes;
-        this.prompts = new RolePrompt(processes);
-        this.gate = gate;
+                      Progress progress) {
+        this.processes = Preconditions.requireNonNull(processes, "processes");
+        this.prompts = new RolePrompt(this.processes);
+        this.gate = gate == null ? ALWAYS : gate;
         this.pinnedDiffBase = pinnedDiffBase;
         this.workflowRunId = workflowRunId;
-        this.authorizedFailover = Map.copyOf(authorizedFailover);
-        this.progress = progress;
+        this.progress = progress == null ? Progress.SILENT : progress;
+        this.assignments = new RoleAssignments();
+        this.failover = new RoleFailoverCoordinator(
+                authorizedFailover, this.gate, this.progress, this.assignments);
     }
 
-    /**
-     * Who should hear the profile the next resolution actually chooses.
-     *
-     * One runner is reused for every role in a loop. The loop points this at a callback that
-     * reads the beat currently wrapping the dispatch, so a fix round that runs with no beat
-     * is a no-op rather than a name invented for a stage that has already ended.
-     */
+    // ------------------------------------------------------------------ fluent configuration
+
+    public RoleRunner observing(Consumer<ExecutionActivity> sink) {
+        this.activity = sink == null ? event -> { } : sink;
+        return this;
+    }
+
+    public RoleRunner withSleeper(LongConsumer sleeper) {
+        this.sleeper = sleeper == null ? millis -> { } : sleeper;
+        return this;
+    }
+
+    public RoleRunner withExecutors(Executors.Factory executors) {
+        this.executors = executors == null ? Executors::forProfile : executors;
+        return this;
+    }
+
+    public RoleRunner atStage(String name) {
+        this.stageName = name;
+        return this;
+    }
+
+    public RoleRunner forDispatch(int dispatch) {
+        this.evidenceDispatch = Math.max(1, dispatch);
+        return this;
+    }
+
+    public RoleRunner excluding(Set<String> profiles) {
+        failover.excludeExhausted(profiles);
+        return this;
+    }
+
+    public RoleRunner honourConfirmedVendorFailure(Map<String, Object> pending) {
+        failover.honourConfirmedVendorFailure(pending);
+        return this;
+    }
+
+    public RoleRunner assignRole(String role, String profile) {
+        assignments.assignRole(role, profile);
+        return this;
+    }
+
+    public RoleRunner pinRoleForRun(String role, String profile) {
+        assignments.pinRoleForRun(role, profile);
+        return this;
+    }
+
+    public RoleRunner assignStage(String stage, String profile) {
+        assignments.assignStage(stage, profile);
+        return this;
+    }
+
+    public RoleRunner pinForRun(String stage, String profile) {
+        assignments.pinForRun(stage, profile);
+        return this;
+    }
+
+    public RoleRunner overlay(RunOverride next) {
+        assignments.setOverlay(next);
+        return this;
+    }
+
+    public RoleRunner availability(RoleResolver.Availability known) {
+        this.availability = known;
+        return this;
+    }
+
     public RoleRunner occupying(Occupied occupied) {
         this.occupied = occupied == null ? NOBODY : occupied;
         return this;
     }
 
-    /** Profiles this runner has seen run out, in the order they did. */
-    public Set<String> exhaustedProfiles() { return Set.copyOf(exhausted); }
+    // ------------------------------------------------------------------ inspection & preflight
 
-    /** Initial model selection uses the ordinary admission and local-availability rules. */
-    public List<RoleResolver.Candidate> routingCandidates(UserConfig user,String role,RoleResolver.Writers writers) {
-        return new RoleResolver().candidates(role,user.policy(),user.profiles(),writers,this::available,
-                exhausted,Set.of(),unavailable);
+    public Set<String> exhaustedProfiles() {
+        return failover.exhaustedProfiles();
     }
-    public boolean pinnedForRouting(String stage,String role){return pinFor(stage,role)!=null;}
-    public void excludeForRouting(String profile){unavailable.add(profile);}
-    public boolean excludedForRouting(String profile){return unavailable.contains(profile);}
 
-    /**
-     * Whether anybody could still fill this role, asked without dispatching or rotating.
-     *
-     * A bounded loop decides to spend on a repair before it discovers whether the repaired
-     * work can be judged, and those are the wrong way round when the roster has thinned. Two
-     * vendors and one spent subscription leaves one vendor, and a reviewer required to differ
-     * from the implementer then has nobody left — which used to be found at the review stage,
-     * after the repair had been paid for and had already moved the tree.
-     *
-     * Resolution is deliberately not cached: a probe answers whether the executable is there,
-     * the exhausted set is this runner's own, and both can be true now and false in a minute.
-     *
-     * @param avoidVendor the vendor a role must differ from, or null when it need not
-     */
+    public List<RoleResolver.Candidate> routingCandidates(UserConfig user, String role,
+                                                          RoleResolver.Writers writers) {
+        return new RoleResolver().candidates(role, user.policy(), user.profiles(), writers,
+                this::available, failover.exhaustedMutable(), Set.of(), failover.unavailableMutable());
+    }
+
+    public boolean pinnedForRouting(String stage, String role) {
+        return assignments.pinFor(stage, role, failover::isUsable) != null;
+    }
+
+    public void excludeForRouting(String profile) {
+        failover.excludeForRouting(profile);
+    }
+
+    public boolean excludedForRouting(String profile) {
+        return failover.isExcludedForRouting(profile);
+    }
+
     public boolean canFill(UserConfig user, String role, String avoidVendor, long rotation) {
         return canFill(user, role, RoleResolver.Writers.of(avoidVendor), rotation);
     }
 
-    /** @param writers who has written into the candidate; a reader must differ from all of them */
     public boolean canFill(UserConfig user, String role, RoleResolver.Writers writers, long rotation) {
         return canFill(user, null, role, writers, rotation);
     }
 
-    /**
-     * The profile a dispatch of {@code role} at {@code stage} would get, without dispatching
-     * and without advancing anything, or null when nobody could fill it.
-     *
-     * A preflight asks this for the writer so it can ask {@link #canFill} about every reader
-     * against that writer's vendor before the writer is paid. Rotation state is read, not
-     * written: a single-stage role's counter is consulted the way a dry run consults it.
-     */
     public Profile peek(Path root, UserConfig user, String stage, String role,
                         RoleResolver.Writers writers, int stagePosition) {
-        if (user.policy() == null || !user.policy().roles().containsKey(role)) return null;
+        if (user == null || user.policy() == null || !user.policy().roles().containsKey(role)) return null;
         try {
             RoleResolver.Writers known = writers == null ? RoleResolver.Writers.NONE : writers;
-            String pinned = pinFor(stage, role);
+            String pinned = assignments.pinFor(stage, role, failover::isUsable);
             Profile selected = pinned != null
-                    ? resolvePinned(pinned, role, user, known, pinnedByOperator(stage, role)).selected()
+                    ? assignments.resolvePinned(pinned, role, user, known,
+                            assignments.pinnedByOperator(stage, role), failover.exclusions(), this::available).selected()
                     : new RoleResolver().resolve(role, user.policy(), user.profiles(), known,
-                            stagePosition >= 0 ? stagePosition : nextRotation(root, role, true),
-                            this::available, exhausted, Set.of(), unavailable).selected();
-            return overlay.adapt(stage, selected, user.profiles());
+                            stagePosition >= 0 ? stagePosition : RotationStore.nextRotation(root, role, true),
+                            this::available, failover.exhaustedMutable(), Set.of(),
+                            failover.unavailableMutable()).selected();
+            return assignments.overlay().adapt(stage, selected, user.profiles());
         } catch (Exception nobody) {
+            LOG.debug("peek found no profile for stage=" + stage + " role=" + role, nobody);
             return null;
         }
     }
 
-    /**
-     * Why nobody can fill {@code role} at {@code stage}, profile by profile, or null when
-     * somebody can. The preflight reports this so an operator reads the resolver's own reason
-     * — a spent subscription, a shared vendor, an invalid peer pair — and not only the fact.
-     */
     public Map<String, String> explainFill(UserConfig user, String stage, String role,
                                            RoleResolver.Writers writers, long rotation) {
-        if (user.policy() == null || !user.policy().roles().containsKey(role)) {
+        if (user == null || user.policy() == null || !user.policy().roles().containsKey(role)) {
             return Map.of(role, "role_not_configured");
         }
         try {
-            String pinned = pinFor(stage, role);
-            if (pinned != null) {
-                resolvePinned(pinned, role, user, writers == null ? RoleResolver.Writers.NONE : writers,
-                        pinnedByOperator(stage, role));
-                return null;
-            }
-            new RoleResolver().resolve(role, user.policy(), user.profiles(), writers,
-                    Math.max(0, rotation), this::available, exhausted, Set.of(), unavailable);
+            resolveWithoutSideEffects(user, stage, role, writers, rotation);
             return null;
         } catch (RoleResolver.Unresolvable nobody) {
             return nobody.rejected();
@@ -672,39 +294,39 @@ public final class RoleRunner {
         }
     }
 
-    /**
-     * The same question for a named stage, so a stage the escalation ladder pinned is judged
-     * by its pin and not by a roster it will not consult.
-     */
     public boolean canFill(UserConfig user, String stage, String role, RoleResolver.Writers writers,
                            long rotation) {
-        if (user.policy() == null || !user.policy().roles().containsKey(role)) return false;
+        if (user == null || user.policy() == null || !user.policy().roles().containsKey(role)) return false;
         try {
-            String pinned = pinFor(stage, role);
-            if (pinned != null) {
-                resolvePinned(pinned, role, user, writers == null ? RoleResolver.Writers.NONE : writers,
-                        pinnedByOperator(stage, role));
-                return true;
-            }
-            new RoleResolver().resolve(role, user.policy(), user.profiles(), writers,
-                    Math.max(0, rotation), this::available, exhausted, Set.of(), unavailable);
+            resolveWithoutSideEffects(user, stage, role, writers, rotation);
             return true;
         } catch (RuntimeException nobody) {
+            LOG.debug("canFill returned false for stage=" + stage + " role=" + role, nobody);
             return false;
         }
     }
+
+    private void resolveWithoutSideEffects(UserConfig user, String stage, String role,
+                                           RoleResolver.Writers writers, long rotation) {
+        RoleResolver.Writers known = writers == null ? RoleResolver.Writers.NONE : writers;
+        String pinned = assignments.pinFor(stage, role, failover::isUsable);
+        if (pinned != null) {
+            assignments.resolvePinned(pinned, role, user, known,
+                    assignments.pinnedByOperator(stage, role), failover.exclusions(), this::available);
+            return;
+        }
+        new RoleResolver().resolve(role, user.policy(), user.profiles(), known,
+                Math.max(0, rotation), this::available, failover.exhaustedMutable(),
+                Set.of(), failover.unavailableMutable());
+    }
+
+    // ------------------------------------------------------------------ execution overloads
 
     public Outcome run(ConfigLoader.Loaded loaded, UserConfig user, String role, String runId,
                        String implementerVendor, Path contextFile, boolean dryRun) throws Exception {
         return run(loaded, user, role, runId, implementerVendor, contextFile, List.of(), dryRun);
     }
 
-    /**
-     * @param stagePosition where the dispatching stage sits among the stages sharing this
-     *                      role. It, and not a running total of dispatches, is what decides
-     *                      which profile a {@code rotate} role gets — see
-     *                      {@link #rotationFor}.
-     */
     public Outcome run(ConfigLoader.Loaded loaded, UserConfig user, String role, String runId,
                        String implementerVendor, Path contextFile, boolean dryRun,
                        int stagePosition) throws Exception {
@@ -712,21 +334,12 @@ public final class RoleRunner {
                 stagePosition);
     }
 
-    /**
-     * @param attachments files the role must look at rather than read about — screenshots,
-     *                    today. Their paths always reach the prompt as {{screenshots}}; a
-     *                    profile that declares {@code attachments.flag} also gets them on the
-     *                    command line, which is the only way a model actually sees an image.
-     */
     public Outcome run(ConfigLoader.Loaded loaded, UserConfig user, String role, String runId,
                        String implementerVendor, Path contextFile, List<Path> attachments,
                        boolean dryRun) throws Exception {
         return run(loaded, user, role, runId, implementerVendor, contextFile, attachments, dryRun,
                 UNSTAGED);
     }
-
-    /** A dispatch that came from no workflow stage: `oseer role`, and the visual role. */
-    public static final int UNSTAGED = -1;
 
     public Outcome run(ConfigLoader.Loaded loaded, UserConfig user, String role, String runId,
                        String implementerVendor, Path contextFile, List<Path> attachments,
@@ -735,175 +348,83 @@ public final class RoleRunner {
                 contextFile, attachments, dryRun, stagePosition);
     }
 
-    /**
-     * @param writers every vendor that may have left bytes in the candidate, with whether that
-     *                set is known at all. A reader is resolved against all of them; a writer
-     *                is not measured against itself. See {@link RoleResolver.Writers}.
-     */
     public Outcome run(ConfigLoader.Loaded loaded, UserConfig user, String role, String runId,
                        RoleResolver.Writers writers, Path contextFile, List<Path> attachments,
                        boolean dryRun, int stagePosition) throws Exception {
-        try (var execution = dryRun ? dev.oseer.execution.WorktreeLease.preview()
-                : dev.oseer.execution.WorktreeLease.acquire(loaded.root(),
+        Preconditions.requireNonNull(loaded, "loaded");
+        Preconditions.requireNonNull(user, "user");
+        Preconditions.requireNonBlank(role, "role");
+        Preconditions.requireNonBlank(runId, "runId");
+        try (WorktreeLease.Scope lease = dryRun ? WorktreeLease.preview()
+                : WorktreeLease.acquire(loaded.root(),
                         workflowRunId == null ? runId : workflowRunId)) {
+            lease.hashCode(); // Scoped execution lease held for the duration of runOwned.
             return runOwned(loaded, user, role, runId, writers, contextFile, attachments, dryRun, stagePosition);
         }
     }
 
+    // ------------------------------------------------------------------ core dispatch loop
+
     private Outcome runOwned(ConfigLoader.Loaded loaded, UserConfig user, String role, String runId,
                              RoleResolver.Writers writers, Path contextFile, List<Path> attachments,
                              boolean dryRun, int stagePosition) throws Exception {
-        if (writers == null) writers = RoleResolver.Writers.NONE;
-        if (user.policy() == null) {
-            throw new IllegalStateException("no policy at " + user.home().resolve("policy.yaml")
-                    + " — run `oseer setup` to create a starter configuration");
-        }
-        Policy.RoleSpec spec = user.policy().roles().get(role);
-        if (spec == null) {
-            throw new IllegalStateException("role '" + role + "' is not configured in "
-                    + user.home().resolve("policy.yaml") + "; configured roles: " + user.policy().roles().keySet());
-        }
+        RoleResolver.Writers effectiveWriters = writers == null ? RoleResolver.Writers.NONE : writers;
+        Policy.RoleSpec spec = requireRoleSpec(user, role);
 
         Path root = loaded.root();
         GitRepository git = new GitRepository(root, processes);
         EvidenceLedger ledger = new EvidenceLedger(root, runId, user.home());
         TaskSpec.ResolvedTask task = loaded.resolved();
-        String roleInvocationId = java.util.UUID.randomUUID().toString();
+        String roleInvocationId = UUID.randomUUID().toString();
         String mergeBase = pinnedDiffBase != null ? pinnedDiffBase : git.mergeBase(task.baseRef());
-        String serialKey = role + "\0" + runId;
-        if (!serialKey.equals(evidenceSerialKey)) {
-            evidenceSerialKey = serialKey;
-            nextEvidenceSerial = 1;
-        }
+        resetEvidenceSerialIfNeeded(role, runId);
 
-        long rotation = rotationFor(root, role, stagePosition, dryRun);
-
-        // Taken before the first vendor runs so that, if a writing role is cut off mid-edit,
-        // the successor can be told the tree is not the one the task described.
+        long rotation = RotationStore.rotationFor(root, role, stagePosition, dryRun);
         String fingerprintAtStart = git.fingerprint(mergeBase);
 
         List<Map<String, Object>> attempts = new ArrayList<>();
         double spent = 0;
         int rateLimitRetries = 0;
         List<Map<String, Object>> rateLimitPauses = new ArrayList<>();
-        // This attempt cannot switch more than the policy allows, and cannot select a
-        // profile that already failed it. A continuation of the same stage brings both
-        // facts back for this dispatch only: the first run() removes them. A fix round
-        // re-runs the stage in this same process and must start clean, or a carried
-        // count of one with max_per_stage at one would make that re-run unable to
-        // switch. A later stage never saw the entries. A spent subscription is not
-        // among them. It stays in the process-lifetime exhausted set, which this
-        // removal does not touch: the plan is still spent on the re-run.
-        vendorFailedThisDispatch.clear();
-        String stageKey = stageName == null ? role : stageName;
-        Set<String> stagedExclusion = vendorExcludedForStage.remove(stageKey);
-        if (stagedExclusion != null) vendorFailedThisDispatch.addAll(stagedExclusion);
-        int vendorFailovers = vendorFailoversCarried.getOrDefault(stageKey, 0);
-        vendorFailoversCarried.remove(stageKey);
         List<Map<String, Object>> roleFailovers = new ArrayList<>();
-        // Once an API failure opens this list, later failures must not widen it to the
-        // rotating roster (including when a named fallback is a CLI profile).
-        Map<String, Object> confirmedSwitch = confirmedVendorSwitches.get(stageKey);
-        boolean apiFallbackActive = confirmedSwitch != null
-                && !confirmedSwitchRecorded.contains(stageKey)
-                && confirmedSwitch.get("api_fallback_profiles") instanceof List<?> names
-                && !names.isEmpty();
 
+        String stageKey = stageName == null ? role : stageName;
+        RoleFailoverCoordinator.DispatchState dispatchState = failover.beginDispatch(stageKey);
         RoleFailoverPolicy failoverPolicy = new RoleFailoverPolicy(user,
-                new RoleFailoverPolicy.Stage(role, stageName, writers, overlay),
-                new RoleFailoverPolicy.Exclusions(exhausted, vendorFailedThisDispatch, unavailable),
-                this::available);
+                new RoleFailoverPolicy.Stage(role, stageName, effectiveWriters, assignments.overlay()),
+                failover.exclusions(), this::available);
 
         for (int attempt = 1; ; attempt++) {
+            String pinned = assignments.pinFor(stageName, role, failover::isUsable);
             RoleResolver.Resolution resolution;
-            String pinned = pinFor(stageName, role);
             try {
-                resolution = pinned != null
-                        ? resolvePinned(pinned, role, user, writers, pinnedByOperator(stageName, role))
-                        : new RoleResolver().resolve(role, user.policy(), user.profiles(),
-                                writers, rotation, this::available, exhausted,
-                                vendorFailedThisDispatch, unavailable);
+                resolution = resolveForAttempt(pinned, role, user, effectiveWriters, rotation);
             } catch (RoleResolver.Unresolvable failure) {
-                return unresolved(ledger, role, user, attempts, failure, spent, roleInvocationId,
-                        roleFailovers);
+                return RoleReportBuilder.unresolved(ledger, role, user, attempts, failure, spent,
+                        roleInvocationId, roleFailovers, failover.exhaustedMutable());
             } catch (RuntimeException failure) {
-                return unresolved(ledger, role, user, attempts,
-                        new RoleResolver.Unresolvable(String.valueOf(failure.getMessage()), Map.of()), spent,
-                        roleInvocationId, roleFailovers);
+                return RoleReportBuilder.unresolved(ledger, role, user, attempts,
+                        new RoleResolver.Unresolvable(String.valueOf(failure.getMessage()), Map.of()),
+                        spent, roleInvocationId, roleFailovers, failover.exhaustedMutable());
             }
 
-            // The servers a role may reach are the operator's file, resolved against the
-            // config home. A missing file is a configuration fault found before anything is
-            // spent, not a vendor that failed to answer, so no failover applies.
-            Profile chosen = overlay.adapt(stageName, resolution.selected(), user.profiles());
-            String overlayProblem = overlay.problem(stageName, resolution.selected(), user.profiles());
-            if (overlayProblem != null || exhausted.contains(chosen.name())
-                    || unavailable.contains(chosen.name())
-                    || vendorFailedThisDispatch.contains(chosen.name())) {
-                String why = overlayProblem != null ? "run_override_unavailable"
-                        : exhausted.contains(chosen.name()) ? "quota_exhausted_this_run"
-                        : unavailable.contains(chosen.name()) ? "vendor_unavailable_this_run"
-                        : "vendor_failed_this_attempt";
-                String message = overlayProblem != null ? overlayProblem
-                        : exhausted.contains(chosen.name())
-                        ? "profile exhausted: " + chosen.name()
-                        : unavailable.contains(chosen.name())
-                        ? "profile unavailable this run: " + chosen.name()
-                        : "profile failed this attempt: " + chosen.name();
-                return unresolved(ledger, role, user, attempts,
-                        new RoleResolver.Unresolvable(message, Map.of(chosen.name(), why)),
-                        spent, roleInvocationId, roleFailovers);
+            Profile chosen = assignments.overlay().adapt(stageName, resolution.selected(), user.profiles());
+            RoleResolver.Unresolvable precheckFailure = checkAdaptedProfile(role, chosen, resolution, user);
+            if (precheckFailure != null) {
+                return RoleReportBuilder.unresolved(ledger, role, user, attempts, precheckFailure,
+                        spent, roleInvocationId, roleFailovers, failover.exhaustedMutable());
             }
-            if (!available(chosen)) {
-                Map<String, String> rejected = new LinkedHashMap<>(resolution.rejected());
-                rejected.put(chosen.name(), "executable_not_found");
-                return unresolved(ledger, role, user, attempts,
-                        new RoleResolver.Unresolvable("no eligible profile for role " + role
-                                + ": " + rejected, rejected), spent, roleInvocationId, roleFailovers);
-            }
-            Path mcpFile = chosen.mcpConfig() == null ? null
-                    : user.resolve(chosen.mcpConfig());
+
+            Path mcpFile = chosen.mcpConfig() == null ? null : user.resolve(chosen.mcpConfig());
             if (mcpFile != null && !Files.isRegularFile(mcpFile)) {
-                Profile named = chosen;
-                Map<String, Object> details = new LinkedHashMap<>();
-                details.put("message", "profile '" + named.name() + "' names mcp.config "
-                        + named.mcpConfig() + ", which does not exist under the config home");
-                details.put("resolution", "write the vendor's MCP configuration there, or remove "
-                        + "mcp.config and the {{mcp_config}} argument from the profile");
-                Map<String, Object> missing = new LinkedHashMap<>();
-                missing.put("role", role);
-                missing.put("profile", named.name());
-                missing.put("vendor", named.vendor());
-                missing.put("ok", false);
-                missing.put("code", "role_mcp_config_missing");
-                missing.put("role_invocation_id", roleInvocationId);
-                ledger.append("role_mcp_config_missing", missing);
-                return new Outcome(false, "role_mcp_config_missing", role, named.name(), named.vendor(),
-                        resolution.rejected(), null, details);
+                return RoleReportBuilder.mcpConfigMissing(ledger, role, chosen, resolution, roleInvocationId);
             }
             Profile profile = mcpFile == null ? chosen
                     : chosen.withMcpConfig(mcpFile.toAbsolutePath().normalize().toString());
-            // Published from this resolution, not looked up again: a second resolve would
-            // advance rotation and could name a profile that was not dispatched.
             publish(profile);
 
-            // An implementer needs write authority from the task itself, not only from its
-            // profile. This is a contract error, not a vendor failure: no failover applies.
             if (!profile.readOnly() && !task.authority().workspaceWrite()) {
-                Map<String, Object> details = Map.of(
-                        "message", "profile '" + profile.name() + "' writes to the workspace, but the task "
-                                + "grants authority.workspace_write: false",
-                        "resolution", "either raise the task's authority deliberately, or use a read-only role");
-                Map<String, Object> denied = new LinkedHashMap<>();
-                denied.put("role", role);
-                denied.put("profile", profile.name());
-                denied.put("vendor", profile.vendor());
-                denied.put("ok", false);
-                denied.put("code", "authority_denied");
-                denied.put("role_invocation_id", roleInvocationId);
-                ledger.append("authority_denied", denied);
-                return new Outcome(false, "authority_denied", role, profile.name(), profile.vendor(),
-                        resolution.rejected(), null, details);
+                return RoleReportBuilder.authorityDenied(ledger, role, profile, resolution, roleInvocationId);
             }
 
             boolean inheritsUnfinishedWork = attempt > 1
@@ -912,8 +433,6 @@ public final class RoleRunner {
             String evidenceName = evidenceSerial <= 1 ? role : role + ".attempt-" + evidenceSerial;
             String reportStem = evidenceDispatch <= 1 ? role : role + ".attempt-" + evidenceDispatch;
 
-            // Where a role that takes its own screenshots puts them. Created only for such a
-            // role: the loop believes a picture only if it finds it here afterwards.
             Path evidenceDirectory = ledger.runDirectory().resolve("screenshots");
             if (profile.vision() != null && profile.vision().acquires()) {
                 Files.createDirectories(evidenceDirectory);
@@ -924,19 +443,7 @@ public final class RoleRunner {
             try {
                 prompt = prompts.render(loaded, user, profile, promptRequest);
             } catch (RolePrompt.ApiContextUnavailable unavailableContext) {
-                Map<String, Object> refusal = new LinkedHashMap<>();
-                refusal.put("ok", false);
-                refusal.put("code", "role_api_context_unavailable");
-                refusal.put("role", role);
-                refusal.put("profile", profile.name());
-                refusal.put("vendor", profile.vendor());
-                refusal.put("vendor_turn_started", false);
-                refusal.put("message", unavailableContext.getMessage());
-                refusal.put("api_context_limits", profile.apiContext().toMap());
-                Path path = ledger.writeReport("role-" + role + "-context-refused", refusal);
-                ledger.append("role_api_context_unavailable", refusal);
-                return new Outcome(false, "role_api_context_unavailable", role, profile.name(),
-                        profile.vendor(), resolution.rejected(), path, refusal);
+                return RoleReportBuilder.apiContextUnavailable(ledger, role, profile, resolution, unavailableContext);
             }
 
             Path promptDirectory = ledger.runDirectory().resolve("prompts");
@@ -944,236 +451,30 @@ public final class RoleRunner {
             Path promptFile = promptDirectory.resolve(evidenceName + ".md");
             Files.writeString(promptFile, prompt.text(), StandardCharsets.UTF_8);
 
-            Map<String, Object> report = new LinkedHashMap<>();
-            report.put("run_id", runId);
-            report.put("role", role);
-            report.put("task_id", task.id());
-            report.put("profile", profile.name());
-            report.put("vendor", profile.vendor());
-            report.put("model", profile.model());
-            report.put("model_requested", profile.model());
-            report.put("effort_requested", profile.effort());
-            report.put("workflow_run_id", workflowRunId == null ? runId : workflowRunId);
-            report.put("stage", stageName == null ? role : stageName);
-            report.put("read_only", profile.readOnly());
-            report.put("runner", profile.runner());
-            if (profile.harness() != null) {
-                report.put("harness", profile.harness());
-                report.put("coding_tools_verified", profile.verified());
-            }
-            // What the roster chose, beside what the overlay made of it. Recorded because a
-            // reading is a reading by a named profile on a named channel, and "the operator
-            // asked for this stage on Orca" is not visible from the dispatched profile alone.
-            Profile requested = resolution.selected();
-            if (!requested.name().equals(profile.name())) {
-                report.put("profile_overlay", Map.of(
-                        "from", requested.name(), "to", profile.name(), "reason", "host"));
-            } else if (!requested.runner().equals(profile.runner())) {
-                report.put("runner_overlay", profile.runner());
-            }
-            if (profile.effort() != null && !profile.effort().equals(requested.effort())) {
-                report.put("effort_overlay", profile.effort());
-            }
-            report.put("rotation_counter", rotation);
-            report.put("strategy", spec.strategy());
-            report.put("independence_required", spec.requireIndependentVendor());
-            // The terms this dispatch ran under, so a later run can show they still hold
-            // before believing its verdict. See RoleContract.
-            report.put("role_contract", RoleContract.of(stageName == null ? role : stageName,
-                    role, spec, profile, user));
-            report.put("measurement_context", MeasurementContext.snapshot(profile, task, user));
-            report.put("role_invocation_id", roleInvocationId);
-            // Every vendor that wrote into the candidate, not only the last implementer. The
-            // single-valued key is kept for readers of older reports and carries the first.
-            report.put("avoided_vendors", List.copyOf(new java.util.TreeSet<>(writers.vendors())));
-            report.put("avoided_vendor", writers.vendors().isEmpty() ? null
-                    : new java.util.TreeSet<>(writers.vendors()).first());
-            report.put("writer_set_known", writers.known());
-            // What this resolution may claim about the reader: independent, a declared
-            // same-vendor peer, unproven when the writers are unknown, or none for a writer.
-            report.put("independence", resolution.assurance());
-            if (pinned != null) report.put("assignment", "pinned:" + pinned);
-            if (prompt.backfilledVisualScenarios()) {
-                report.put("prompt_backfilled", List.of(RolePrompt.VISUAL_SCENARIOS));
-            }
-            report.put("rejected_profiles", resolution.rejected());
-            report.put("prompt_path", root.relativize(promptFile).toString().replace('\\', '/'));
-            report.put("prompt_sha256", GitRepository.sha256(promptFile));
-            report.put("diff_base_commit", mergeBase);
-            if (!prompt.apiContextEvidence().isEmpty()) report.put("api_context", prompt.apiContextEvidence());
-            report.put("wall_clock_minutes", profile.wallClockMinutes());
-            if ("local".equals(profile.runner()) || "api".equals(profile.runner())) {
-                report.put("dispatch_preview", dispatchPreview(profile));
-            } else if (profile.harness() != null) {
-                report.put("connection", profile.connectionRef());
-                report.put("command_preview", profile.harnessExecutable() == null
-                        ? List.of("opencode", "run", "--format", "json")
-                        : List.of(profile.harnessExecutable().toString(), "run", "--pure", "--format", "json"));
-            } else if ("orca".equals(profile.runner())) {
-                List<String> preview = new ArrayList<>(List.of("orca", "orchestration", "worker-start",
-                        "--task", "<orca-task-id>", "--worktree", "<current-worktree>"));
-                preview.addAll(dev.oseer.execution.orca.OrcaLaunch.arguments(profile));
-                report.put("command_preview", preview);
-                report.put("launch_contract", dev.oseer.execution.orca.OrcaLaunch.contract(profile));
-            } else {
-                report.put("command_preview", commandPreview(profile));
-            }
-            report.put("attachment_count", (long) (attachments == null ? 0 : attachments.size()));
-            if (profile.vision() != null) {
-                report.put("vision_capability", Map.of(
-                        "verified", profile.hasVerifiedVision(),
-                        "delivery", profile.vision().delivery()));
-            }
-            boolean opensFilesItself = profile.vision() != null
-                    && "workspace_file".equals(profile.vision().delivery());
-            if (attachments != null && !attachments.isEmpty()
-                    && profile.attachmentFlag() == null && !opensFilesItself) {
-                // Not fatal: the paths are in the prompt and an agentic vendor can open them.
-                // Recorded because "the reviewer looked at the screenshots" and "the reviewer
-                // was told where the screenshots are" are different claims. A profile that
-                // declares `vision.delivery: workspace_file` has made the second claim on
-                // purpose, so warning about it would be noise, not a finding.
-                report.put("attachments_not_passed_to_vendor",
-                        "profile '" + profile.name() + "' declares no attachments.flag and no "
-                                + "workspace_file vision, so the images reach it only as paths "
-                                + "inside the prompt");
-            }
-            report.put("vendor_attempt", (long) attempt);
-            if (!rateLimitPauses.isEmpty()) report.put("rate_limit_retry", List.copyOf(rateLimitPauses));
+            Map<String, Object> report = RoleReportBuilder.baseReport(
+                    runId, workflowRunId, stageName, role, task, user, spec, resolution, profile,
+                    pinned, effectiveWriters, rotation, roleInvocationId, prompt, root, promptFile,
+                    mergeBase, attachments, attempt, rateLimitPauses);
 
             if (dryRun) {
-                report.put("dry_run", true);
-                report.put("ok", true);
-                report.put("view_state", "dry_run");
-                dev.oseer.dashboard.RoleView.update(ledger.runDirectory(), evidenceName, report);
-                Path path = ledger.writeReport("role-" + role + "-dryrun", report);
-                ledger.append("role_dry_run", Map.of("role", role, "profile", profile.name(),
-                        "vendor", profile.vendor()));
-                return new Outcome(true, "dry_run", role, profile.name(), profile.vendor(),
-                        resolution.rejected(), path, report);
+                return RoleReportBuilder.dryRunOutcome(ledger, role, evidenceName, profile, resolution, report);
             }
 
-            // Budget is checked here — after the routing decision, before anything is spent.
-            // The home corpus is the other choke point: a measurement that cannot be saved
-            // refuses a new paid dispatch. Settlement of a worker already running is past
-            // this line and is never blocked for analytics.
-            if (!"orca".equals(profile.runner())) {
-                dev.oseer.execution.WorktreeLease.requireLocalDispatch(root);
-            }
-            if (user.home() != null) HomeCorpus.requireDispatch(user.home(), root);
-            gate.reserve(profile.maxCostUsd());
-            gate.requireDispatch();
-            java.time.Duration cap = gate.wallClockCap();
-            if (cap != null && cap.toMinutes() < profile.wallClockMinutes()) {
-                // Whole minutes, because that is the unit a profile declares; a cap under one
-                // minute is refused by the gate before it gets here. The call may therefore
-                // outlast the deadline by less than a minute, and the report says so.
-                report.put("profile_wall_clock_minutes", profile.wallClockMinutes());
-                profile = profile.withWallClockMinutes(Math.max(1, cap.toMinutes()));
-                report.put("wall_clock_minutes", profile.wallClockMinutes());
-                report.put("wall_clock_capped_by", "max_elapsed_minutes");
-            }
-            report.put("view_state", "running");
-            report.put("controller_pid", ProcessHandle.current().pid());
-            report.put("controller_started_at", ProcessHandle.current().info().startInstant()
-                    .map(java.time.Instant::toString).orElse(null));
-            dev.oseer.dashboard.RoleView.update(ledger.runDirectory(), evidenceName, report);
+            profile = admitAndCapWallClock(root, user, profile, report);
+            markRunning(ledger, evidenceName, profile, attempt, report);
+            failover.recordConfirmedSwitchIfApplicable(ledger, role, roleInvocationId, dispatchState,
+                    profile, roleFailovers);
 
-            // Said before the call, not after it: this is the line an operator reads while a
-            // vendor is busy for ten minutes, and "which model is working right now" is the
-            // question the silence was hiding.
-            progress.line("      " + profile.name() + "  " + Profile.modelLabel(profile.vendor(), profile.model())
-                    + (profile.effort() == null ? "" : " effort=" + profile.effort())
-                    + (attempt > 1 ? "  (vendor attempt " + attempt + ")" : "")
-                    + "  dispatching, up to " + profile.wallClockMinutes() + " min");
+            RoleExecutor.Result result = invokeExecutor(
+                    user, git, ledger, task, role, runId, mergeBase, root, promptFile, prompt.context(),
+                    profile, evidenceName, attempt, attachments);
 
-            if (recordConfirmedSwitch(ledger, role, roleInvocationId, stageKey, profile, roleFailovers)
-                    && RoleFailoverPolicy.countsAsVendorFailover(confirmedVendorSwitches.get(stageKey).get("cause"))) {
-                // The substitution a person approved is one use of the stage's bound.
-                // It is counted when that profile is dispatched, before its result, so a
-                // failure of the successor cannot spend another switch the policy did not allow.
-                vendorFailovers++;
-            }
-
-            Path schemaFile = profile.jsonSchema() == null ? null : user.resolve(profile.jsonSchema());
-            Set<String> connectionVariables = user.connections().values().stream()
-                    .map(dev.oseer.config.Connection::apiKeyEnv).filter(java.util.Objects::nonNull)
-                    .collect(java.util.stream.Collectors.toSet());
-            // Registration may change in the panel while a long-running loop holds its
-            // initial user snapshot. Remove both old and newly registered names.
-            if (user.home() != null) {
-                Path connectionDirectory = user.home().resolve("connections");
-                if (!Files.exists(connectionDirectory) || Files.isDirectory(connectionDirectory)) {
-                    new dev.oseer.config.ConnectionStore(user.home()).load().connections().values().stream()
-                            .map(dev.oseer.config.Connection::apiKeyEnv).filter(java.util.Objects::nonNull)
-                            .forEach(connectionVariables::add);
-                }
-            }
-            RoleExecutor executor = executors.forProfile(profile, processes.withoutEnvironment(connectionVariables), git);
-            var liveAttempt = new ExecutionActivity.Attempt(stageName, role,
-                    profile.name(), profile.vendor(), profile.model(), profile.effort(), attempt, evidenceName);
-            long liveStarted = System.nanoTime();
-            java.util.function.Consumer<ExecutionActivity.Update> live = update -> {
-                try {
-                    activity.accept(new ExecutionActivity(liveAttempt, update,
-                            (System.nanoTime() - liveStarted) / 1_000_000));
-                } catch (RuntimeException | Error ignored) { /* Projection cannot change execution. */ }
-            };
-            live.accept(ExecutionActivity.Update.of(
-                    ExecutionActivity.Kind.DISPATCHING));
-            RoleExecutor.Result result = executor.execute(new RoleExecutor.Request(
-                    runId, workflowRunId != null ? workflowRunId : runId,
-                    role, profile, task, mergeBase, root, ledger.runDirectory(), promptFile, schemaFile,
-                    prompt.context(), evidenceName, attachments == null ? List.of() : attachments), live);
-            live.accept(ExecutionActivity.Update.of(
-                    ExecutionActivity.Kind.ATTEMPT_FINISHED));
-
-            if (Boolean.FALSE.equals(result.evidence().get("process_tree_settled"))
-                    && !"role_process_unsettled".equals(result.code())) {
-                Map<String, Object> unsettled = new LinkedHashMap<>(result.evidence());
-                unsettled.put("adapter_code", result.code());
-                unsettled.put("failure", "role_process_unsettled");
-                result = new RoleExecutor.Result(false, "role_process_unsettled", result.duration(),
-                        result.rawOutput(), null, unsettled);
-            }
-            report.put("dry_run", false);
-            report.put("ok", result.ok());
-            report.put("code", result.code());
-            report.put("duration_millis", result.duration().toMillis());
-            report.putAll(result.evidence());
-            report.put("measurement_context", MeasurementContext.withReported(
-                    asMap(report.get("measurement_context")), result));
-            try {
-                report.put("candidate_fingerprint", git.sourceFingerprint(mergeBase));
-            } catch (Exception ignored) {
-                // A fingerprint that cannot be taken stays unknown rather than becoming a guess.
-            }
-            report.put("view_state", result.ok() ? "completed"
-                    : "role_human_input_required".equals(result.code()) ? "needs_you" : "failed");
-            dev.oseer.dashboard.RoleView.update(ledger.runDirectory(), evidenceName, report);
-            if (inheritsUnfinishedWork) {
-                report.put("inherited_unfinished_work", true);
-            }
-
-            if (result.artifact() != null) {
-                List<Findings.Finding> found = Findings.adjusted(
-                        Findings.of(result.artifact()), task.manualVerification(),
-                        task.acceptanceEvidence().recordsRealAcceptance());
-                if (!"visual_qa".equals(role)) {
-                    found = CitationCheck.verify(found, root);
-                } else if (attachments != null && !attachments.isEmpty()) {
-                    found = CitationCheck.verifyVisual(found, root, attachments);
-                }
-                // A self-acquiring visual role's screenshots are checked after it returns
-                // to the task loop. Only that checked list can verify its finding citations.
-                if (!found.isEmpty()) {
-                    report.put("findings", found.stream().map(Findings.Finding::toMap).toList());
-                }
-            }
+            result = enforceProcessSettlement(result);
+            populateResultReport(report, result, git, mergeBase, ledger, evidenceName,
+                    inheritsUnfinishedWork, task, role, root, attachments);
 
             Map<String, Object> attemptRow = RoleAttemptEvidence.receipt(
                     attempt, profile, result, inheritsUnfinishedWork);
-            // Still an attempt in every record; only the budget gives the call back.
             boolean charged = !Boolean.FALSE.equals(result.evidence().get("vendor_turn_started"));
             if (!charged) {
                 attemptRow.put("budget_charged", false);
@@ -1185,539 +486,285 @@ public final class RoleRunner {
             if (charged) gate.settleAttempt(report.get("cost_usd"), profile.maxCostUsd());
             else gate.release();
 
-            // A transient rate limit is the one failure worth asking the same vendor again
-            // for, and only when the policy said how often. The wait honours the seconds the
-            // vendor named when it named any, never a clock time it printed without a date.
-            // A second paid writer is forbidden while the previous adapter cannot prove
-            // its process/capture settlement, regardless of quota or failover policy.
             if (Boolean.FALSE.equals(result.evidence().get("process_tree_settled"))) {
-                dev.oseer.execution.WorktreeLease.requireRecovery("previous vendor process did not settle");
+                WorktreeLease.requireRecovery("previous vendor process did not settle");
                 report.put("failure", "role_process_unsettled");
-                report.put("vendor_attempts", attempts);
-                report.put("attempts_cost_usd", spent);
-                RoleAttemptEvidence.includeFailovers(report, roleFailovers);
-                Path path = ledger.writeReport("role-" + reportStem, report);
-                ledger.append("role_run", report);
-                return new Outcome(false, "role_process_unsettled", role, profile.name(),
-                        profile.vendor(), resolution.rejected(), path, report);
+                return RoleReportBuilder.persistRoleOutcome(ledger, reportStem, false,
+                        "role_process_unsettled", role, profile, resolution, report, attempts,
+                        spent, roleFailovers);
             }
+
             Policy.RateLimitRetry retry = user.policy().rateLimitRetry();
             if ("role_rate_limited".equals(result.code()) && rateLimitRetries < retry.maxAttempts()
                     && gate.hasRoom()) {
-                long pause = retryPauseMillis(result.evidence(), retry, rateLimitRetries + 1);
-                try {
-                    gate.requireRetryWait(pause);
-                } catch (RuntimeException declined) {
-                    // The completed attempt remains a complete role record even though a
-                    // deadline refusal must reach the loop with its original classification.
-                    report.put("rate_limit_retry_declined", Map.of(
-                            "attempt", (long) rateLimitRetries + 1,
-                            "requested_pause_millis", pause,
-                            "reason", String.valueOf(declined.getMessage())));
-                    report.put("vendor_attempts", attempts);
-                    report.put("attempts_cost_usd", spent);
-                    ledger.writeReport("role-" + reportStem, report);
-                    ledger.append("role_run", report);
-                    throw declined;
-                }
+                long pause = pauseForRateLimit(result, retry, rateLimitRetries, rateLimitPauses,
+                        report, ledger, reportStem, attempts, spent, profile);
                 rateLimitRetries++;
-                rateLimitPauses.add(Map.of("attempt", (long) rateLimitRetries,
-                        "of", retry.maxAttempts(), "paused_millis", pause));
-                report.put("rate_limit_retry", List.copyOf(rateLimitPauses));
-                progress.line("      " + profile.name() + " was rate limited; waiting "
-                        + (pause / 1000) + " s, then retrying (" + rateLimitRetries + " of "
-                        + retry.maxAttempts() + ")");
                 sleeper.accept(pause);
                 continue;
             }
-            boolean quota = "role_quota_exhausted".equals(result.code());
-            if (quota) {
-                exhausted.add(profile.name());
-                Map<String, Object> quotaEvent = new LinkedHashMap<>();
-                quotaEvent.put("role", role);
-                quotaEvent.put("profile", profile.name());
-                quotaEvent.put("vendor", profile.vendor());
-                quotaEvent.put("role_invocation_id", roleInvocationId);
-                quotaEvent.put("quota", result.evidence().getOrDefault("quota", Map.of()));
-                ledger.append("role_quota_exhausted", quotaEvent);
-                RoleFailoverPolicy.Successor quotaNext = failoverPolicy.next(profile, rotation, apiFallbackActive);
-                RoleAttemptEvidence.journalBlocked(ledger, report, quotaNext.blocked(), progress);
-                Profile candidate = quotaNext.profile();
-                if (candidate != null) {
-                    String mode = user.policy().failoverMode();
-                    boolean preAuthorized = candidate.name().equals(authorizedFailover.get(
-                            stageName == null ? role : stageName))
-                            || candidate.name().equals(authorizedFailover.get(role));
-                    if ("auto".equals(mode) || preAuthorized) {
-                        if (!gate.hasRoom()) {
-                            // A one-call bound (the planner bootstrap) cannot spend a second
-                            // vendor. Return the spent-subscription outcome rather than
-                            // throwing from the next iteration, so the first call is still
-                            // a role_run with its cost attached.
-                            report.put("failover_declined_by_budget", candidate.name());
-                            report.put("exhausted_profiles", List.copyOf(exhausted));
-                            report.put("resolution", "another profile could fill this role, but "
-                                    + "no further vendor dispatch is allowed under the budget "
-                                    + "in force");
-                            report.put("vendor_attempts", attempts);
-                            report.put("attempts_cost_usd", spent);
-                            RoleAttemptEvidence.includeFailovers(report, roleFailovers);
-                            Path path = ledger.writeReport("role-" + reportStem, report);
-                            ledger.append("role_run", report);
-                            return new Outcome(false, result.code(), role, profile.name(),
-                                    profile.vendor(), resolution.rejected(), path, report);
-                        }
-                        // Switching vendors mid-role changes who wrote the work, so it is an
-                        // event in its own right rather than a line in a report nobody reads.
-                        // It joins the same list a vendor-failure switch and a confirmed
-                        // switch join, so a continuation that already recorded A→B and then
-                        // switches B→C on quota counts both.
-                        Map<String, Object> failover = RoleAttemptEvidence.failover(role, profile, candidate,
-                                result, preAuthorized ? "human_switch_decision" : "policy_auto");
-                        if (apiFallbackActive) failover.put("api_fallback_profiles", spec.apiFallbackProfiles());
-                        failover.put("role_invocation_id", roleInvocationId);
-                        ledger.append("role_failover", failover);
-                        roleFailovers.add(failover);
-                        replacements.put(stageName == null ? role : stageName, candidate.name());
-                        String notice = profile.name() + " -> " + candidate.name();
-                        report.put("failover_notice", notice);
-                        progress.line("      failover: " + notice + " (role_quota_exhausted, "
-                                + (preAuthorized ? "confirmed" : "policy_auto") + ")");
-                        continue;
-                    }
-                    if ("confirm".equals(mode)) {
-                        Map<String, Object> pending = RoleAttemptEvidence.failover(role, profile, candidate,
-                                result, "pending_human_confirmation");
-                        if (apiFallbackActive) pending.put("api_fallback_profiles", spec.apiFallbackProfiles());
-                        pending.put("independence_after_switch",
-                                independenceNote(candidate, writers));
-                        pending.put("stage", stageName == null ? role : stageName);
-                        pending.put("exhausted_profiles", List.copyOf(exhausted));
-                        // An automatic vendor-failure switch earlier in this dispatch is not a
-                        // spent subscription, so it is not in exhausted_profiles. The
-                        // continuation still has to keep that profile out of this stage:
-                        // strategy `first` would pay it again, ahead of the profile a person
-                        // is about to approve.
-                        if (!vendorFailedThisDispatch.isEmpty()) {
-                            pending.put("vendor_failed_profiles", List.copyOf(vendorFailedThisDispatch));
-                        }
-                        // Substitutions already used on this stage. The continuation starts
-                        // from this number; the quota switch itself is not one of them.
-                        pending.put("vendor_failovers", (long) vendorFailovers);
-                        pending.put("to_model", candidate.model());
-                        pending.put("to_runner", candidate.runner());
-                        pending.put("to_effort", candidate.effort());
-                        report.put("failover_pending", pending);
-                        report.put("vendor_attempts", attempts);
-                        report.put("attempts_cost_usd", spent);
-                        RoleAttemptEvidence.includeFailovers(report, roleFailovers);
-                        report.put("resolution", "policy failover.on_quota_exhausted is 'confirm'. "
-                                + "Record the choice with `oseer approve <run-id> --decision switch`, "
-                                + "then re-run with `--continue <run-id>`; or set "
-                                + "failover.on_quota_exhausted: auto to let Overseer switch unattended.");
-                        Path pendingPath = ledger.writeReport("role-" + reportStem, report);
-                        ledger.append("role_run", report);
-                        return new Outcome(false, "role_failover_requires_confirmation", role,
-                                profile.name(), profile.vendor(), resolution.rejected(),
-                                pendingPath, report);
-                    }
-                    // mode 'stop': a candidate exists and is deliberately not used.
-                    report.put("failover_declined_by_policy", candidate.name());
-                }
-                // Last vendor standing, or a policy that forbids the switch. The report has to
-                // carry the operator's next move: this is where the run ends and nothing
-                // downstream will add it.
-                report.put("exhausted_profiles", List.copyOf(exhausted));
-                report.put("resolution", candidate != null
-                        ? "another profile could fill this role, but failover.on_quota_exhausted is 'stop'"
-                        : !quotaNext.blocked().isEmpty()
-                        ? "another profile could fill this role, but failover refused it ("
-                          + quotaNext.blocked().getFirst().rule() + ")"
-                        : "every profile able to fill this role reported a spent subscription; "
-                          + "add a profile from another vendor, or wait for the quota window "
-                          + "named in the vendor message and re-run");
+
+            var attemptCtx = new RoleFailoverCoordinator.AttemptContext(
+                    ledger, user, spec, role, stageName, reportStem, roleInvocationId, rotation,
+                    effectiveWriters, profile, resolution, result, report, attempts, spent, roleFailovers);
+
+            RoleFailoverCoordinator.Action action = new RoleFailoverCoordinator.Action.ContinueToPersist();
+            if ("role_quota_exhausted".equals(result.code())) {
+                action = failover.handleQuotaFailure(attemptCtx, dispatchState, failoverPolicy);
             } else if (RoleFailoverPolicy.canFailOver(result, profile, Thread.currentThread().isInterrupted())) {
-                // A finding is a successful call. A gate failure and a human rejection never
-                // enter this method. This branch is only a call that left nothing a later
-                // stage can believe: the vendor did not answer, or the answer was not an artifact.
-                vendorFailedThisDispatch.add(profile.name());
-                if ("role_vendor_unavailable".equals(result.code())) {
-                    // Stable for this process, unlike a dropped connection. Not quota: a
-                    // different profile of the same vendor may still run. Cleared with the
-                    // process, not with this dispatch.
-                    unavailable.add(profile.name());
-                }
-                int maxSwitches = user.policy().maxVendorFailovers();
-                String mode = user.policy().vendorFailureModeFor(role);
-                boolean bounded = vendorFailovers >= maxSwitches;
-                apiFallbackActive |= RoleFailoverPolicy.apiSideFailure(result.code(), profile);
-                RoleFailoverPolicy.Successor next = failoverPolicy.next(profile, rotation, apiFallbackActive);
-                RoleAttemptEvidence.journalBlocked(ledger, report, next.blocked(), progress);
-                Profile candidate = next.profile();
-                boolean preAuthorized = candidate != null && (candidate.name().equals(
-                        authorizedFailover.get(stageKey))
-                        || candidate.name().equals(authorizedFailover.get(role)));
-                String cause = RoleFailoverPolicy.vendorFailureCause(result.code());
-                String setting = spec.vendorFailureMode() != null
-                        ? "roles." + role + ".on_vendor_failure" : "failover.on_vendor_failure";
-                // A --use pin is the operator naming this profile. Vendor-failure auto does
-                // not leave it unless failover.on_pinned says so. A continuation that already
-                // recorded the switch is the operator's answer and still runs.
-                String pinMode = user.policy().onPinned();
-                boolean pinHolds = candidate != null && !preAuthorized && namedByOperator(stageName, role)
-                        && !"auto".equals(pinMode);
-                if (apiFallbackActive) {
-                    report.put("api_fallback_profiles", spec.apiFallbackProfiles());
-                }
-                if (pinHolds && "stop".equals(pinMode)) {
-                    var refusedSwitch = new RoleFailoverPolicy.BlockedSwitch("pinned", profile, candidate,
-                            "stage " + stageKey + " is pinned with --use; failover.on_pinned is stop, "
-                                    + "so " + profile.name() + " was not switched to " + candidate.name()
-                                    + ". Set failover.on_pinned: confirm to ask, or auto to switch unattended");
-                    Map<String, Object> pinBlock = RoleAttemptEvidence.blockedSwitch(refusedSwitch);
-                    List<Map<String, Object>> held = new ArrayList<>(
-                            next.blocked().stream().map(RoleAttemptEvidence::blockedSwitch).toList());
-                    held.add(pinBlock);
-                    ledger.append("role_failover_blocked", pinBlock);
-                    progress.line("      failover refused: " + profile.name() + " -> " + candidate.name()
-                            + " (pinned)");
-                    report.put("failover_blocked", List.copyOf(held));
-                    report.put("resolution", "stage " + stageKey + " is pinned with --use; "
-                            + profile.name() + " was not switched to " + candidate.name()
-                            + " (failover.on_pinned is stop)");
-                } else if (candidate != null && !bounded && ("auto".equals(mode) || preAuthorized) && !pinHolds) {
-                    if (!gate.hasRoom()) {
-                        report.put("failover_declined_by_budget", candidate.name());
-                        report.put("resolution", "another profile could fill this role, but "
-                                + "no further vendor dispatch is allowed under the budget "
-                                + "in force");
-                        report.put("vendor_attempts", attempts);
-                        report.put("attempts_cost_usd", spent);
-                        RoleAttemptEvidence.includeFailovers(report, roleFailovers);
-                        Path path = ledger.writeReport("role-" + reportStem, report);
-                        ledger.append("role_run", report);
-                        return new Outcome(false, result.code(), role, profile.name(),
-                                profile.vendor(), resolution.rejected(), path, report);
-                    }
-                    Map<String, Object> failover = RoleAttemptEvidence.failover(role, profile, candidate, result,
-                            preAuthorized ? "human_switch_decision" : "policy_auto", cause, setting);
-                    if (apiFallbackActive) failover.put("api_fallback_profiles", spec.apiFallbackProfiles());
-                    failover.put("role_invocation_id", roleInvocationId);
-                    ledger.append("role_failover", failover);
-                    roleFailovers.add(failover);
-                    replacements.put(stageKey, candidate.name());
-                    vendorFailovers++;
-                    String notice = profile.name() + " -> " + candidate.name();
-                    report.put("failover_notice", notice);
-                    progress.line("      failover: " + notice + " (" + cause + ", "
-                            + (preAuthorized ? "confirmed" : "policy_auto") + ")");
-                    continue;
-                } else if (candidate != null && !bounded
-                        && ("confirm".equals(mode) || (pinHolds && "confirm".equals(pinMode)))) {
-                    Map<String, Object> pending = RoleAttemptEvidence.failover(role, profile, candidate, result,
-                            "pending_human_confirmation", cause, setting);
-                    if (apiFallbackActive) pending.put("api_fallback_profiles", spec.apiFallbackProfiles());
-                    pending.put("independence_after_switch", independenceNote(candidate, writers));
-                    pending.put("stage", stageKey);
-                    // Every profile that already failed this stage, not only the last one.
-                    // Live --continue excludes the whole set, so the roster cannot cycle
-                    // back to an earlier failure. They are not added to the process-lifetime
-                    // exhausted set: a later stage in this process may still try the profile.
-                    // vendor_failovers is how many substitutions are already spent, not
-                    // counting the one this question is asking about.
-                    pending.put("exhausted_profiles", List.copyOf(vendorFailedThisDispatch));
-                    pending.put("vendor_failovers", (long) vendorFailovers);
-                    // A spent subscription is not one of those failures. It lives only in
-                    // the process-lifetime exhausted set, which dies with this process, so
-                    // a continuation would otherwise offer it again (A spends its quota,
-                    // B returns nothing, a person confirms C, C fails, A is proposed).
-                    // The continuation restores the list with excluding(). A record written
-                    // before this field existed has no list, and that means none.
-                    if (!exhausted.isEmpty()) {
-                        pending.put("quota_exhausted_profiles", List.copyOf(exhausted));
-                    }
-                    pending.put("to_model", candidate.model());
-                    pending.put("to_runner", candidate.runner());
-                    pending.put("to_effort", candidate.effort());
-                    report.put("failover_pending", pending);
-                    report.put("vendor_attempts", attempts);
-                    report.put("attempts_cost_usd", spent);
-                    RoleAttemptEvidence.includeFailovers(report, roleFailovers);
-                    report.put("resolution", pinHolds
-                            ? "stage " + stageKey + " is pinned with --use and failover.on_pinned is "
-                                    + "'confirm'. Record the choice with `oseer approve <run-id> "
-                                    + "--decision switch`, then re-run with `--continue <run-id>`; "
-                                    + "or set failover.on_pinned: auto to switch unattended."
-                            : "policy failover.on_vendor_failure is 'confirm'. "
-                                    + "Record the choice with `oseer approve <run-id> --decision switch`, "
-                                    + "then re-run with `--continue <run-id>`; or set "
-                                    + "failover.on_vendor_failure: auto to let Overseer switch unattended.");
-                    Path pendingPath = ledger.writeReport("role-" + reportStem, report);
-                    ledger.append("role_run", report);
-                    return new Outcome(false, "role_failover_requires_confirmation", role,
-                            profile.name(), profile.vendor(), resolution.rejected(),
-                            pendingPath, report);
-                } else if (candidate != null && bounded && !"stop".equals(mode) && !pinHolds) {
-                    report.put("failover_bound", candidate.name());
-                    report.put("resolution", "another profile could fill this role, but "
-                            + "failover.max_per_stage (" + maxSwitches + ") already allowed "
-                            + vendorFailovers + " substitution(s) on this attempt");
-                } else if (candidate != null) {
-                    report.put("failover_declined_by_policy", candidate.name());
-                    report.put("resolution", "another profile could fill this role, but "
-                            + setting + " is 'stop'");
-                } else if (!next.blocked().isEmpty() && candidate == null) {
-                    report.put("resolution", "automatic failover refused: "
-                            + next.blocked().getFirst().rule());
-                } else if (!next.rejected().isEmpty()) {
-                    report.put("failover_rejected", next.rejected());
-                    report.put("resolution", "no other profile can fill this role: "
-                            + next.rejected());
-                } else if (candidate == null) {
-                    report.put("resolution", apiFallbackActive
-                            ? "no eligible profile remains in roles." + role + ".api_fallback_profiles"
-                            : "no other profile can fill this role");
-                }
+                action = failover.handleVendorFailure(attemptCtx, dispatchState, failoverPolicy);
+            }
+
+            switch (action) {
+                case RoleFailoverCoordinator.Action.RetryNext ignored -> { continue; }
+                case RoleFailoverCoordinator.Action.Stop stop -> { return stop.outcome(); }
+                case RoleFailoverCoordinator.Action.ContinueToPersist ignored -> { }
             }
 
             if (result.ok() && result.artifact() != null) {
-                Path artifactDirectory = ledger.runDirectory().resolve("artifacts");
-                Files.createDirectories(artifactDirectory);
-                Path artifactFile = artifactDirectory.resolve(role + ".json");
-                Files.writeString(artifactFile, Json.writePretty(result.artifact()) + System.lineSeparator(),
-                        StandardCharsets.UTF_8);
-                report.put("artifact_path", root.relativize(artifactFile).toString().replace('\\', '/'));
-                report.put("artifact_sha256", GitRepository.sha256(artifactFile));
+                RoleReportBuilder.writeArtifact(ledger, root, role, result.artifact(), report);
             }
-
-            report.put("vendor_attempts", attempts);
-            report.put("attempts_cost_usd", spent);
-            RoleAttemptEvidence.includeFailovers(report, roleFailovers);
             if (attempts.size() > 1) {
                 report.put("failed_over_from", attempts.stream()
                         .limit(attempts.size() - 1L)
                         .map(entry -> String.valueOf(entry.get("profile"))).toList());
             }
-
-            Path path = ledger.writeReport("role-" + reportStem, report);
-            ledger.append("role_run", report);
-            return new Outcome(result.ok(), result.code(), role, profile.name(), profile.vendor(),
-                    resolution.rejected(), path, report);
+            return RoleReportBuilder.persistRoleOutcome(ledger, reportStem, result.ok(), result.code(),
+                    role, profile, resolution, report, attempts, spent, roleFailovers);
         }
     }
 
-    /** Delay before a rate-limit retry, bounded by the failover policy. */
-    public static long retryPauseMillis(Map<String, Object> evidence, Policy.RateLimitRetry retry, int attempt) {
-        return RoleFailoverPolicy.retryPauseMillis(evidence, retry, attempt);
-    }
+    // ------------------------------------------------------------------ step helpers
 
-    /**
-     * The switch a person approved, written when that profile is the one about to run.
-     *
-     * {@code authorized_by} is {@code human} and {@code policy_setting} is {@code confirm}:
-     * the policy asked, and the continuation is the answer. Rotation is not consulted.
-     *
-     * @return whether this call wrote the switch. A repeat dispatch of the stage does not
-     *         write it again. The caller decides whether the cause counts against
-     *         {@code max_per_stage}; a spent subscription does not.
-     */
-    private boolean recordConfirmedSwitch(EvidenceLedger ledger, String role, String roleInvocationId,
-                                       String stageKey, Profile chosen,
-                                       List<Map<String, Object>> roleFailovers) throws Exception {
-        Map<String, Object> pending = confirmedVendorSwitches.get(stageKey);
-        if (pending == null || confirmedSwitchRecorded.contains(stageKey)) return false;
-        if (!chosen.name().equals(String.valueOf(pending.get("to_profile")))) return false;
-        confirmedSwitchRecorded.add(stageKey);
-        Map<String, Object> event = RoleAttemptEvidence.confirmedSwitch(role, roleInvocationId, pending);
-        ledger.append("role_failover", event);
-        roleFailovers.add(event);
-        return true;
-    }
-
-    /**
-     * Two vendors and one spent subscription leaves one vendor. The resolver already refuses
-     * a reviewer sharing the implementer's vendor, so a switch cannot silently produce
-     * self-review — but the operator confirming it should be told the roster is about to get
-     * thin, before the next role fails to resolve.
-     */
-    private static String independenceNote(Profile candidate, RoleResolver.Writers writers) {
-        if (writers.vendors().isEmpty()) {
-            return "no writer has run yet in this workflow, so independence is unaffected";
+    private static Policy.RoleSpec requireRoleSpec(UserConfig user, String role) {
+        if (user.policy() == null) {
+            throw new IllegalStateException("no policy at " + user.home().resolve("policy.yaml")
+                    + " — run `oseer setup` to create a starter configuration");
         }
-        String wrote = String.join(", ", new java.util.TreeSet<>(writers.vendors()));
-        if (writers.contains(candidate.vendor())) {
-            return "the candidate shares a vendor with a writer of this candidate (" + wrote
-                    + "); a role that requires an independent vendor will refuse it";
+        Policy.RoleSpec spec = user.policy().roles().get(role);
+        if (spec == null) {
+            throw new IllegalStateException("role '" + role + "' is not configured in "
+                    + user.home().resolve("policy.yaml") + "; configured roles: "
+                    + user.policy().roles().keySet());
         }
-        return "the candidate differs from every vendor that wrote this candidate (" + wrote
-                + "), so independence is preserved";
+        return spec;
     }
 
-    /**
-     * No profile could fill the role. When the reason is that every candidate ran out, that is
-     * reported as its own code: "nothing is configured" and "everything is spent" call for
-     * opposite responses from an operator, and one of them resolves itself with time.
-     */
-    private Outcome unresolved(EvidenceLedger ledger, String role, UserConfig user,
-                               List<Map<String, Object>> attempts, RoleResolver.Unresolvable failure,
-                               double spent, String roleInvocationId,
-                               List<Map<String, Object>> roleFailovers) throws Exception {
-        // Attempts from a missing artifact must not be retold as a spent subscription.
-        // Every other non-empty attempt list keeps the old reading: the role was already
-        // failing over from quota when resolution gave out.
-        boolean sawVendorFailure = attempts.stream()
-                .anyMatch(row -> RoleFailoverPolicy.missingArtifact(String.valueOf(row.get("code"))));
-        boolean quota = !sawVendorFailure && (!attempts.isEmpty()
-                || failure.rejected().containsValue("quota_exhausted_this_run"));
-        String code = quota ? "role_quota_exhausted"
-                : sawVendorFailure ? String.valueOf(attempts.get(attempts.size() - 1).get("code"))
-                : "role_unresolved";
+    private void resetEvidenceSerialIfNeeded(String role, String runId) {
+        String serialKey = role + "\0" + runId;
+        if (!serialKey.equals(evidenceSerialKey)) {
+            evidenceSerialKey = serialKey;
+            nextEvidenceSerial = 1;
+        }
+    }
 
-        Map<String, Object> details = new LinkedHashMap<>();
-        details.put("message", String.valueOf(failure.getMessage()));
-        details.put("known_profiles", List.copyOf(user.profiles().keySet()));
-        details.put("profile_problems", user.problems());
-        details.put("rejected_profiles", failure.rejected());
-        if (!attempts.isEmpty()) {
-            details.put("vendor_attempts", attempts);
-            details.put("attempts_cost_usd", spent);
-            RoleAttemptEvidence.includeFailovers(details, roleFailovers);
-            if (quota) {
-                details.put("exhausted_profiles", List.copyOf(exhausted));
-                details.put("resolution", "every profile able to fill this role reported a spent "
-                        + "subscription; add a profile from another vendor, or wait for the quota "
-                        + "window named in the vendor message and re-run");
-            } else {
-                details.put("resolution", String.valueOf(failure.getMessage()));
+    private RoleResolver.Resolution resolveForAttempt(String pinned, String role, UserConfig user,
+                                                      RoleResolver.Writers writers, long rotation) {
+        return pinned != null
+                ? assignments.resolvePinned(pinned, role, user, writers,
+                        assignments.pinnedByOperator(stageName, role), failover.exclusions(), this::available)
+                : new RoleResolver().resolve(role, user.policy(), user.profiles(), writers, rotation,
+                        this::available, failover.exhaustedMutable(),
+                        failover.vendorFailedMutable(), failover.unavailableMutable());
+    }
+
+    private RoleResolver.Unresolvable checkAdaptedProfile(String role, Profile chosen,
+                                                          RoleResolver.Resolution resolution,
+                                                          UserConfig user) {
+        String overlayProblem = assignments.overlay().problem(
+                stageName, resolution.selected(), user.profiles());
+        if (overlayProblem != null
+                || failover.exhaustedMutable().contains(chosen.name())
+                || failover.unavailableMutable().contains(chosen.name())
+                || failover.vendorFailedMutable().contains(chosen.name())) {
+            String why = overlayProblem != null ? "run_override_unavailable"
+                    : failover.exhaustedMutable().contains(chosen.name()) ? "quota_exhausted_this_run"
+                    : failover.unavailableMutable().contains(chosen.name()) ? "vendor_unavailable_this_run"
+                    : "vendor_failed_this_attempt";
+            String message = overlayProblem != null ? overlayProblem
+                    : failover.exhaustedMutable().contains(chosen.name())
+                    ? "profile exhausted: " + chosen.name()
+                    : failover.unavailableMutable().contains(chosen.name())
+                    ? "profile unavailable this run: " + chosen.name()
+                    : "profile failed this attempt: " + chosen.name();
+            return new RoleResolver.Unresolvable(message, Map.of(chosen.name(), why));
+        }
+        if (!available(chosen)) {
+            Map<String, String> rejected = new LinkedHashMap<>(resolution.rejected());
+            rejected.put(chosen.name(), "executable_not_found");
+            return new RoleResolver.Unresolvable("no eligible profile for role " + role
+                    + ": " + rejected, rejected);
+        }
+        return null;
+    }
+
+    private Profile admitAndCapWallClock(Path root, UserConfig user, Profile profile,
+                                         Map<String, Object> report) throws Exception {
+        if (!"orca".equals(profile.runner())) {
+            WorktreeLease.requireLocalDispatch(root);
+        }
+        if (user.home() != null) HomeCorpus.requireDispatch(user.home(), root);
+        gate.reserve(profile.maxCostUsd());
+        gate.requireDispatch();
+        Duration cap = gate.wallClockCap();
+        if (cap != null && cap.toMinutes() < profile.wallClockMinutes()) {
+            report.put("profile_wall_clock_minutes", profile.wallClockMinutes());
+            Profile capped = profile.withWallClockMinutes(Math.max(1, cap.toMinutes()));
+            report.put("wall_clock_minutes", capped.wallClockMinutes());
+            report.put("wall_clock_capped_by", "max_elapsed_minutes");
+            return capped;
+        }
+        return profile;
+    }
+
+    private void markRunning(EvidenceLedger ledger, String evidenceName, Profile profile,
+                             int attempt, Map<String, Object> report) throws Exception {
+        report.put("view_state", "running");
+        report.put("controller_pid", ProcessHandle.current().pid());
+        report.put("controller_started_at", ProcessHandle.current().info().startInstant()
+                .map(Instant::toString).orElse(null));
+        RoleView.update(ledger.runDirectory(), evidenceName, report);
+        progress.line("      " + profile.name() + "  " + Profile.modelLabel(profile.vendor(), profile.model())
+                + (profile.effort() == null ? "" : " effort=" + profile.effort())
+                + (attempt > 1 ? "  (vendor attempt " + attempt + ")" : "")
+                + "  dispatching, up to " + profile.wallClockMinutes() + " min");
+    }
+
+    private RoleExecutor.Result invokeExecutor(UserConfig user, GitRepository git, EvidenceLedger ledger,
+                                               TaskSpec.ResolvedTask task, String role, String runId,
+                                               String mergeBase, Path root, Path promptFile, String context,
+                                               Profile profile, String evidenceName, int attempt,
+                                               List<Path> attachments) throws Exception {
+        Path schemaFile = profile.jsonSchema() == null ? null : user.resolve(profile.jsonSchema());
+        Set<String> connectionVariables = ExecutableProbe.registeredConnectionVariables(user);
+        RoleExecutor executor = executors.forProfile(
+                profile, processes.withoutEnvironment(connectionVariables), git);
+        var liveAttempt = new ExecutionActivity.Attempt(stageName, role,
+                profile.name(), profile.vendor(), profile.model(), profile.effort(), attempt, evidenceName);
+        long liveStarted = System.nanoTime();
+        Consumer<ExecutionActivity.Update> live = update -> {
+            try {
+                activity.accept(new ExecutionActivity(liveAttempt, update,
+                        (System.nanoTime() - liveStarted) / 1_000_000));
+            } catch (RuntimeException failure) {
+                LOG.debug("ExecutionActivity sink failed (projection ignored)", failure);
+            } catch (Error error) {
+                Preconditions.rethrowIfFatal(error);
+                LOG.debug("ExecutionActivity sink raised non-fatal error (projection ignored)", error);
+            }
+        };
+        live.accept(ExecutionActivity.Update.of(ExecutionActivity.Kind.DISPATCHING));
+        RoleExecutor.Result result = executor.execute(new RoleExecutor.Request(
+                runId, workflowRunId != null ? workflowRunId : runId,
+                role, profile, task, mergeBase, root, ledger.runDirectory(), promptFile, schemaFile,
+                context, evidenceName, attachments == null ? List.of() : attachments), live);
+        live.accept(ExecutionActivity.Update.of(ExecutionActivity.Kind.ATTEMPT_FINISHED));
+        return result;
+    }
+
+    private static RoleExecutor.Result enforceProcessSettlement(RoleExecutor.Result result) {
+        if (Boolean.FALSE.equals(result.evidence().get("process_tree_settled"))
+                && !"role_process_unsettled".equals(result.code())) {
+            Map<String, Object> unsettled = new LinkedHashMap<>(result.evidence());
+            unsettled.put("adapter_code", result.code());
+            unsettled.put("failure", "role_process_unsettled");
+            return new RoleExecutor.Result(false, "role_process_unsettled", result.duration(),
+                    result.rawOutput(), null, unsettled);
+        }
+        return result;
+    }
+
+    private static void populateResultReport(Map<String, Object> report, RoleExecutor.Result result,
+                                             GitRepository git, String mergeBase, EvidenceLedger ledger,
+                                             String evidenceName, boolean inheritsUnfinishedWork,
+                                             TaskSpec.ResolvedTask task, String role, Path root,
+                                             List<Path> attachments) throws Exception {
+        report.put("dry_run", false);
+        report.put("ok", result.ok());
+        report.put("code", result.code());
+        report.put("duration_millis", result.duration().toMillis());
+        report.putAll(result.evidence());
+        report.put("measurement_context", MeasurementContext.withReported(
+                Maps.copyMap(report.get("measurement_context")), result));
+        try {
+            report.put("candidate_fingerprint", git.sourceFingerprint(mergeBase));
+        } catch (Exception unreadable) {
+            Preconditions.restoreInterrupt(unreadable);
+            LOG.debug("Could not compute candidate fingerprint after role " + role, unreadable);
+        }
+        report.put("view_state", result.ok() ? "completed"
+                : "role_human_input_required".equals(result.code()) ? "needs_you" : "failed");
+        RoleView.update(ledger.runDirectory(), evidenceName, report);
+        if (inheritsUnfinishedWork) {
+            report.put("inherited_unfinished_work", true);
+        }
+        if (result.artifact() != null) {
+            List<Findings.Finding> found = Findings.adjusted(
+                    Findings.of(result.artifact()), task.manualVerification(),
+                    task.acceptanceEvidence().recordsRealAcceptance());
+            if (!"visual_qa".equals(role)) {
+                found = CitationCheck.verify(found, root);
+            } else if (attachments != null && !attachments.isEmpty()) {
+                found = CitationCheck.verifyVisual(found, root, attachments);
+            }
+            if (!found.isEmpty()) {
+                report.put("findings", found.stream().map(Findings.Finding::toMap).toList());
             }
         }
-        Map<String, Object> unresolved = new LinkedHashMap<>();
-        unresolved.put("role", role);
-        unresolved.put("role_invocation_id", roleInvocationId);
-        unresolved.put("message", String.valueOf(failure.getMessage()));
-        ledger.append(code, unresolved);
-        return new Outcome(false, code, role, null, null, failure.rejected(), null, details);
     }
 
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> asMap(Object value) {
-        return value instanceof Map<?, ?> map ? (Map<String, Object>) map : new LinkedHashMap<>();
-    }
-
-    private static List<String> commandPreview(Profile profile) {
-        return java.util.stream.Stream.concat(java.util.stream.Stream.of(profile.command()),
-                profile.args().stream().map(arg -> arg.replace("{{effort}}", profile.effort() == null ? "" : profile.effort())
-                        .replace("{{model}}", profile.model() == null ? "" : profile.model()))).toList();
-    }
-
-    /**
-     * What actually leaves this process for a runner that starts none.
-     *
-     * `command_preview` names an argv, and a local profile has no argv to name. Publishing
-     * `["ollama"]` as the dispatch for an HTTP POST would put a process that was never
-     * started into the report of every local role, dry runs included — the same class of
-     * claim the adapter itself was added to stop making.
-     */
-    private static Map<String, Object> dispatchPreview(Profile profile) {
-        Map<String, Object> preview = new LinkedHashMap<>();
-        preview.put("method", "POST");
-        preview.put("endpoint", profile.endpoint());
-        preview.put("model", profile.model());
-        if ("api".equals(profile.runner())) {
-            preview.put("connection", profile.connectionRef());
-            preview.put("model_vendor", profile.modelVendor());
-            preview.put("max_output_tokens", (long) profile.maxOutputTokens());
-            preview.put("auth", new dev.oseer.execution.CredentialResolver().status(profile.apiConnection()));
-            preview.put("execution", "text_completion_only");
+    private long pauseForRateLimit(RoleExecutor.Result result, Policy.RateLimitRetry retry,
+                                   int currentRetries, List<Map<String, Object>> rateLimitPauses,
+                                   Map<String, Object> report, EvidenceLedger ledger,
+                                   String reportStem, List<Map<String, Object>> attempts,
+                                   double spent, Profile profile) throws Exception {
+        long pause = retryPauseMillis(result.evidence(), retry, currentRetries + 1);
+        try {
+            gate.requireRetryWait(pause);
+        } catch (RuntimeException declined) {
+            report.put("rate_limit_retry_declined", Map.of(
+                    "attempt", (long) currentRetries + 1,
+                    "requested_pause_millis", pause,
+                    "reason", String.valueOf(declined.getMessage())));
+            report.put("vendor_attempts", attempts);
+            report.put("attempts_cost_usd", spent);
+            ledger.writeReport("role-" + reportStem, report);
+            ledger.append("role_run", report);
+            throw declined;
         }
-        return preview;
+        int nextRetry = currentRetries + 1;
+        rateLimitPauses.add(Map.of("attempt", (long) nextRetry,
+                "of", retry.maxAttempts(), "paused_millis", pause));
+        report.put("rate_limit_retry", List.copyOf(rateLimitPauses));
+        progress.line("      " + profile.name() + " was rate limited; waiting "
+                + (pause / 1000) + " s, then retrying (" + nextRetry + " of "
+                + retry.maxAttempts() + ")");
+        return pause;
     }
 
-    /**
-     * The beat and the card learn the name here, from the resolution that is about to
-     * dispatch. A failure to tell anyone is dropped: this is a retelling, not evidence.
-     */
     private void publish(Profile profile) {
         if (profile == null) return;
         try {
             occupied.by(profile.name(), profile.vendor());
-        } catch (RuntimeException | Error notOurProblem) {
-            // Naming the vendor is not a reason to stop the run.
+        } catch (RuntimeException notOurProblem) {
+            LOG.debug("Occupied callback failed for profile " + profile.name(), notOurProblem);
+        } catch (Error error) {
+            Preconditions.rethrowIfFatal(error);
+            LOG.debug("Occupied callback raised non-fatal error for profile " + profile.name(), error);
         }
     }
 
-    /** A vendor whose executable is absent is skipped, never attempted mid-loop. */
     private boolean available(Profile profile) {
         return availability != null ? availability.available(profile) : executableFound(processes, profile);
     }
 
-    /**
-     * Whether the program a profile needs is on this machine — the resolver's availability
-     * question, public so the panel asks it the same way.
-     */
+    // ------------------------------------------------------------------ public static utilities
+
+    public static long retryPauseMillis(Map<String, Object> evidence, Policy.RateLimitRetry retry, int attempt) {
+        return RoleFailoverPolicy.retryPauseMillis(evidence, retry, attempt);
+    }
+
     public static boolean executableFound(ProcessRunner processes, Profile profile) {
-        // A local profile has no process to find: the model is already listening on HTTP.
-        // Probing `command` would skip every local profile whose command is a label.
-        if ("api".equals(profile.runner())) {
-            if (profile.apiConnection() == null || !profile.apiConnection().enabled()) return false;
-            String state = String.valueOf(new dev.oseer.execution.CredentialResolver()
-                    .status(profile.apiConnection()).get("state"));
-            return "ready".equals(state) || "not_required".equals(state);
-        }
-        if ("local".equals(profile.runner())) return true;
-        if (profile.harness() != null) {
-            if (profile.harnessExecutable() == null || !Files.isExecutable(profile.harnessExecutable())
-                    || profile.apiConnection() == null || !profile.apiConnection().enabled()) return false;
-            String state = String.valueOf(new dev.oseer.execution.CredentialResolver()
-                    .status(profile.apiConnection()).get("state"));
-            return "ready".equals(state) || "not_required".equals(state);
-        }
-        if (profile.command() == null) return false;
-        String command = "orca".equals(profile.runner()) ? "orca" : profile.command();
-        if (command.contains("/") || command.contains("\\")) return Files.isExecutable(Path.of(command));
-        boolean windows = System.getProperty("os.name", "").toLowerCase().contains("win");
-        List<String> probe = windows ? List.of("where.exe", command) : List.of("sh", "-c", "command -v " + command);
-        try {
-            ProcessRunner.Result result = processes.run(probe, Path.of("."), Duration.ofSeconds(10));
-            return result.ok() && !result.stdout().isBlank();
-        } catch (Exception failure) {
-            return false;
-        }
-    }
-
-    /**
-     * Which position in the role's profile list this dispatch takes.
-     *
-     * A role dispatched by several workflow stages takes its position from the stage, and
-     * nothing is persisted. This is what makes "Opus reads first, GPT reads last" a property
-     * of `policy.yaml` that holds on every run. The counter it replaces advanced once per
-     * dispatch and was shared by every run in the project, so a run that died before its
-     * reviewer, a fix round, or a `oseer role` invocation all shifted the pairing: measured
-     * live, two failed runs left the third run's first review with the profile the operator
-     * had put second, and the order only righted itself by accident after a fix round.
-     *
-     * A role with a single stage keeps the persisted counter, because for that shape rotation
-     * across runs is the whole feature: two implementers alternating run to run.
-     */
-    private long rotationFor(Path root, String role, int stagePosition, boolean dryRun)
-            throws Exception {
-        if (stagePosition >= 0) return stagePosition;
-        return nextRotation(root, role, dryRun);
-    }
-
-    /** Rotation state lives with the project's run evidence, so it is local and disposable. */
-    private long nextRotation(Path root, String role, boolean dryRun) throws Exception {
-        Path file = root.resolve(".oseer/runs/rotation.json");
-        Map<String, Object> state = new LinkedHashMap<>();
-        if (Files.isRegularFile(file)) {
-            Map<String, Object> parsed = Json.findLastObject(Files.readString(file));
-            if (parsed != null) state.putAll(parsed);
-        }
-        long current = state.get(role) instanceof Number number ? number.longValue() : 0L;
-        if (dryRun) return current;
-        state.put(role, current + 1);
-        Files.createDirectories(file.getParent());
-        Files.writeString(file, Json.writePretty(state) + System.lineSeparator(), StandardCharsets.UTF_8);
-        return current;
+        return ExecutableProbe.isAvailable(processes, profile);
     }
 }
