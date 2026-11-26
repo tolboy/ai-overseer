@@ -233,26 +233,19 @@ final class RunFailurePolicy {
      * asking one to try spends a role run on the operator's configuration and then
      * fails the same way.
      */
-    static boolean canRepair(Workflow.Stage stage, Object outcome) {
-        if (outcome instanceof VisualQaRunner.Outcome visual) {
-            return "visual_qa_failed".equals(visual.code());
-        }
-        if (outcome instanceof GateRunner.Outcome gate) {
-            return !OPERATOR_MUST_RESOLVE.contains(gate.code());
-        }
-        if (outcome instanceof RoleRunner.Outcome role) {
-            if (roleFailureRequiresOperator(role.code())) return false;
-            if (!isInfrastructureFailure(role.code())) return true;
-            // A call that timed out, was rate limited or ran out of plan has nothing in it
-            // for anyone to repair, even on a stage an operator declared `on_fail: fix`:
-            // the repair would be a paid call to a writer about a reviewer's endpoint. An
-            // unreadable answer is the one exception, and only when the role that gave it
-            // is the role that would repair it — a writer can be shown its own malformed
-            // artifact and asked again.
-            return "vendor_protocol_failed".equals(INFRASTRUCTURE_REASONS.get(role.code()))
-                    && stage.fixWith().equals(stage.role());
-        }
-        return true;
+    static boolean canRepair(Workflow.Stage stage, StageOutcome outcome) {
+        return switch (outcome) {
+            case StageOutcome.Reused ignored -> false;
+            case StageOutcome.Visual visual -> "visual_qa_failed".equals(visual.outcome().code());
+            case StageOutcome.Gate gate -> !OPERATOR_MUST_RESOLVE.contains(gate.outcome().code());
+            case StageOutcome.Role role -> {
+                String code = role.outcome().code();
+                if (roleFailureRequiresOperator(code)) yield false;
+                if (!isInfrastructureFailure(code)) yield true;
+                yield "vendor_protocol_failed".equals(INFRASTRUCTURE_REASONS.get(code))
+                        && stage.fixWith().equals(stage.role());
+            }
+        };
     }
 
     /**

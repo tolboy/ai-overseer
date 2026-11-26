@@ -71,7 +71,7 @@ final class StageProgress {
         }
     }
 
-    void finished(Workflow.Stage stage, Object outcome, long millis) {
+    void finished(Workflow.Stage stage, StageOutcome outcome, long millis) {
         narrate(stage, outcome, millis);
         post(stage, outcome, millis);
     }
@@ -128,36 +128,37 @@ final class StageProgress {
      * The card, after a stage. One line, replacing the last one — a board says where the
      * work is, and a person who wants the history has the terminal and the ledger.
      */
-    private void post(Workflow.Stage stage, Object outcome, long millis) {
+    private void post(Workflow.Stage stage, StageOutcome outcome, long millis) {
         if (dryRun) return;
         StringBuilder note = new StringBuilder(position(stage))
                 .append(' ').append(stage.name()).append(" · ");
-        if (outcome == null) {
-            workspace.stageEnded(true, note.append("no dispatch").toString());
-            return;
-        }
-        boolean ok = outcome instanceof RoleRunner.Outcome role ? role.ok()
-                : outcome instanceof GateRunner.Outcome gate ? gate.ok()
-                : !(outcome instanceof VisualQaRunner.Outcome visual) || visual.ok();
-        if (outcome instanceof RoleRunner.Outcome role) {
-            note.append(role.ok() ? "ok" : "failed " + role.code());
-            Map<String, Object> details = role.details() == null ? Map.of() : role.details();
-            if (details.get("vendor") != null) note.append(" · ").append(details.get("vendor"));
-            if (details.get("cost_usd") instanceof Number) {
-                note.append(" · ").append(Progress.money(details.get("cost_usd")));
+        switch (outcome) {
+            case StageOutcome.Reused ignored -> {
+                workspace.stageEnded(true, note.append("no dispatch").toString());
+                return;
             }
-            if (details.get("verdict") != null) note.append(" · ").append(details.get("verdict"));
-        } else if (outcome instanceof GateRunner.Outcome gate) {
-            note.append(gate.ok() ? "ok" : "failed " + gate.code());
-        } else if (outcome instanceof VisualQaRunner.Outcome visual) {
-            note.append(visual.ok() ? "ok" : "failed " + visual.code());
-        } else {
-            workspace.stageEnded(ok, note.append("done").toString());
-            return;
+            case StageOutcome.Role wrapped -> {
+                RoleRunner.Outcome role = wrapped.outcome();
+                note.append(role.ok() ? "ok" : "failed " + role.code());
+                Map<String, Object> details = role.details() == null ? Map.of() : role.details();
+                if (details.get("vendor") != null) note.append(" · ").append(details.get("vendor"));
+                if (details.get("cost_usd") instanceof Number) {
+                    note.append(" · ").append(Progress.money(details.get("cost_usd")));
+                }
+                if (details.get("verdict") != null) note.append(" · ").append(details.get("verdict"));
+            }
+            case StageOutcome.Gate wrapped -> {
+                GateRunner.Outcome gate = wrapped.outcome();
+                note.append(gate.ok() ? "ok" : "failed " + gate.code());
+            }
+            case StageOutcome.Visual wrapped -> {
+                VisualQaRunner.Outcome visual = wrapped.outcome();
+                note.append(visual.ok() ? "ok" : "failed " + visual.code());
+            }
         }
         String line = note.append(" · ").append(Progress.elapsed(millis)).toString();
         workspace.note(line);
-        workspace.stageEnded(ok, line);
+        workspace.stageEnded(outcome.ok(), line);
     }
 
     private String position(Workflow.Stage stage) {
@@ -206,74 +207,63 @@ final class StageProgress {
     }
 
     /** How it went, in the same two-line shape for every kind of stage. */
-    private void narrate(Workflow.Stage stage, Object outcome, long millis) {
-        if (outcome == null) return;
+    private void narrate(Workflow.Stage stage, StageOutcome outcome, long millis) {
         StringBuilder line = new StringBuilder("      ");
-        if (outcome instanceof RoleRunner.Outcome role) {
-            line.append(role.ok() ? "ok" : "FAILED ").append("  ").append(Progress.elapsed(millis));
-            Map<String, Object> details = role.details() == null ? Map.of() : role.details();
-            if (details.get("tokens") instanceof Map<?, ?> tokens) {
-                line.append("   tokens ").append(tokens.get("input")).append("/").append(tokens.get("output"));
-            }
-            // `cost_usd` first, and `?` when it is absent. `attempts_cost_usd` is a sum,
-            // and a sum of nothing is 0.0 — printing that would tell the operator a call
-            // was free when what happened is that nobody priced it, which is the exact
-            // confusion the report's `?` exists to prevent. The sum is only better when
-            // it is actually carrying something: a role that failed over paid twice.
-            Object cost = details.get("cost_usd");
-            if (cost == null && details.get("attempts_cost_usd") instanceof Number summed
-                    && summed.doubleValue() > 0) {
-                cost = summed;
-            }
-            line.append("   cost ").append(Progress.money(cost));
-            if (details.get("verdict") != null) line.append("   verdict ").append(details.get("verdict"));
-            if (!role.ok()) line.append("   ").append(role.code());
-            if (!role.ok() && details.get("message") != null) {
-                line.append("\n      ").append(details.get("message"));
-            }
-            // An API reader that was sent the diff without whole files is reading less
-            // than it was configured to; the operator hears it here, not from the artifact.
-            if (details.get("api_context") instanceof Map<?, ?> context
-                    && "diff".equals(context.get("mode"))) {
-                line.append("\n      api context: diff only");
-                if (context.get("fallback_reasons") instanceof List<?> reasons && !reasons.isEmpty()) {
-                    line.append(" — whole files left out: ").append(String.join("; ",
-                            reasons.stream().map(String::valueOf).toList()));
+        switch (outcome) {
+            case StageOutcome.Reused ignored -> { return; }
+            case StageOutcome.Role wrapped -> {
+                RoleRunner.Outcome role = wrapped.outcome();
+                line.append(role.ok() ? "ok" : "FAILED ").append("  ").append(Progress.elapsed(millis));
+                Map<String, Object> details = role.details() == null ? Map.of() : role.details();
+                if (details.get("tokens") instanceof Map<?, ?> tokens) {
+                    line.append("   tokens ").append(tokens.get("input")).append("/").append(tokens.get("output"));
+                }
+                Object cost = details.get("cost_usd");
+                if (cost == null && details.get("attempts_cost_usd") instanceof Number summed
+                        && summed.doubleValue() > 0) {
+                    cost = summed;
+                }
+                line.append("   cost ").append(Progress.money(cost));
+                if (details.get("verdict") != null) line.append("   verdict ").append(details.get("verdict"));
+                if (!role.ok()) line.append("   ").append(role.code());
+                if (!role.ok() && details.get("message") != null) {
+                    line.append("\n      ").append(details.get("message"));
+                }
+                if (details.get("api_context") instanceof Map<?, ?> context
+                        && "diff".equals(context.get("mode"))) {
+                    line.append("\n      api context: diff only");
+                    if (context.get("fallback_reasons") instanceof List<?> reasons && !reasons.isEmpty()) {
+                        line.append(" — whole files left out: ").append(String.join("; ",
+                                reasons.stream().map(String::valueOf).toList()));
+                    }
                 }
             }
-        } else if (outcome instanceof GateRunner.Outcome gate) {
-            line.append(gate.ok() ? "ok" : "FAILED ").append("  ").append(Progress.elapsed(millis));
-            if (!gate.ok()) line.append("   ").append(gate.code());
-            if (!gate.ok() && gate.data() != null && gate.data().get("violations") instanceof List<?> outside
-                    && !outside.isEmpty()) {
-                line.append("\n      outside scope ").append(gate.data().get("scope_paths")).append(": ")
-                        .append(RunNarration.namedPaths(outside.stream().map(String::valueOf).toList()));
+            case StageOutcome.Gate wrapped -> {
+                GateRunner.Outcome gate = wrapped.outcome();
+                line.append(gate.ok() ? "ok" : "FAILED ").append("  ").append(Progress.elapsed(millis));
+                if (!gate.ok()) line.append("   ").append(gate.code());
+                if (!gate.ok() && gate.data() != null && gate.data().get("violations") instanceof List<?> outside
+                        && !outside.isEmpty()) {
+                    line.append("\n      outside scope ").append(gate.data().get("scope_paths")).append(": ")
+                            .append(RunNarration.namedPaths(outside.stream().map(String::valueOf).toList()));
+                }
             }
-        } else if (outcome instanceof VisualQaRunner.Outcome visual) {
-            line.append(visual.ok() ? "ok" : "FAILED ").append("  ").append(Progress.elapsed(millis));
-            Object images = visual.data() == null ? null : visual.data().get("image_evidence");
-            if (images instanceof List<?> shots) line.append("   ").append(shots.size()).append(" screenshot(s)");
-            if (!visual.ok()) {
-                line.append("   ").append(visual.code());
-                Object message = visual.data() == null ? null : visual.data().get("message");
-                if (message != null) line.append("\n      ").append(message);
+            case StageOutcome.Visual wrapped -> {
+                VisualQaRunner.Outcome visual = wrapped.outcome();
+                line.append(visual.ok() ? "ok" : "FAILED ").append("  ").append(Progress.elapsed(millis));
+                Object images = visual.data() == null ? null : visual.data().get("image_evidence");
+                if (images instanceof List<?> shots) line.append("   ").append(shots.size()).append(" screenshot(s)");
+                if (!visual.ok()) {
+                    line.append("   ").append(visual.code());
+                    Object message = visual.data() == null ? null : visual.data().get("message");
+                    if (message != null) line.append("\n      ").append(message);
+                }
             }
-        } else {
-            return;
         }
-        // A preview keeps walking after a stage it knows would fail, to show who the later
-        // stages resolve to. Those later lines are then about a chain no real run reaches,
-        // and they can disagree with the cast printed above (which assumed the failing
-        // writer wrote). Say so on the line instead of printing a bare "ok".
-        boolean failedNow = outcome instanceof RoleRunner.Outcome r ? !r.ok()
-                : outcome instanceof GateRunner.Outcome g ? !g.ok()
-                : !((VisualQaRunner.Outcome) outcome).ok();
         if (dryRun && previewStop != null) {
             line.append("\n      preview only: a real run stops earlier, at ").append(previewStop);
-        } else if (dryRun && failedNow) {
-            previewStop = stage.name() + " (" + (outcome instanceof RoleRunner.Outcome r ? r.code()
-                    : outcome instanceof GateRunner.Outcome g ? g.code()
-                    : ((VisualQaRunner.Outcome) outcome).code()) + ")";
+        } else if (dryRun && outcome.failed()) {
+            previewStop = stage.name() + " (" + outcome.code() + ")";
         }
         progress.line(line.toString());
     }
