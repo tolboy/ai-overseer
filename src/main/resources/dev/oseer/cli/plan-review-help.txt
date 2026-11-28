@@ -1,0 +1,32 @@
+usage: oseer plan-review <export | import | status> [options]
+
+Manual blind cross-vendor review for a single Markdown plan (PLAN-01).
+Never calls models automatically, never modifies the source plan, and never lands changes.
+
+  oseer plan-review export --plan FILE [options]
+    Snapshot exact UTF-8 bytes of FILE, compute revisionHash and contextHash,
+    save pinned rubric/schema/assignment, and render a self-contained blind
+    Round-1 prompt with a ready-to-fill JSON binding block.
+
+    --plan FILE             path to the UTF-8 Markdown plan to review (required)
+    --project DIR           project root holding .oseer/runs (default: .)
+    --run-id ID             explicit run id (must not already exist)
+    --scope NAME            target scope label (default: plan)
+    --goal TEXT             short goal summary for the blind prompt
+    --goal-file FILE        read the goal summary from a UTF-8 file
+    --author-claim TEXT     optional declared author metadata (excluded from blind prompt)
+    --evidence-ref ID       additional allowed evidenceRefs id (repeatable; PLAN-DOC always allowed)
+    --max-rounds 1|2        declared max rounds for evaluation (default: 1)
+
+  oseer plan-review import --run-id ID --response FILE [options]
+    Validate raw UTF-8 response bytes strictly (duplicate keys, RFC 8259 numbers,
+    saved schema/rubric, exact assignment/hashes, allowlisted evidenceRefs), publish
+    an immutable receipt atomically, detect conflicts, and render decision-brief.{md,json}.
+
+    --run-id ID             exported plan-review run id (required)
+    --response FILE         path to the reviewer's raw JSON response (required)
+    --project DIR           project root holding .oseer/runs (default: .)
+    --reviewer-claim TEXT   optional declared reviewer metadata (unverified claim)
+
+  oseer plan-review status --run-id ID [--project DIR]
+    Verify saved export integrity and print the current evaluation status and brief paths.

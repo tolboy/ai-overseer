@@ -13,6 +13,10 @@ final class CliHelp {
         printResource("run-help.txt");
     }
 
+    static void printPlanReview() {
+        printResource("plan-review-help.txt");
+    }
+
     private static void printResource(String filename) {
         System.out.println(BundledResources.readText("/dev/oseer/cli/" + filename).stripTrailing());
     }

@@ -44,5 +44,29 @@ public final class JsonTest implements Suite {
         String pretty = Json.writePretty(Json.parse("{\"a\":[1,2],\"b\":{}}"));
         check.contains("pretty printing indents with tabs", pretty, "\n\t\"a\"");
         check.eq("pretty output re-parses", Json.parse("{\"a\":[1,2],\"b\":{}}"), Json.parse(pretty));
+
+        // Strict RFC 8259 mode for untrusted external payloads (legacy Json.parse stays compatible).
+        check.eq("strict parses valid object and numbers",
+                Map.of("i", 0L, "neg", -42L, "f", 0.5, "e", 1.25e-3),
+                Json.parseObjectStrict("{\"i\":0,\"neg\":-42,\"f\":0.5,\"e\":1.25e-3}"));
+        check.rejects("strict rejects duplicate key", "duplicate object key",
+                () -> Json.parseObjectStrict("{\"verdict\":\"ACCEPT\",\"verdict\":\"REJECT\"}"));
+        check.rejects("strict rejects leading zero number", "leading zero",
+                () -> Json.parseStrict("01"));
+        check.rejects("strict rejects negative leading zero", "leading zero",
+                () -> Json.parseStrict("-01"));
+        check.rejects("strict rejects trailing dot number", "fractional digits",
+                () -> Json.parseStrict("1."));
+        check.rejects("strict rejects infinite overflow number", "non-finite",
+                () -> Json.parseStrict("1e309"));
+        check.rejects("strict rejects empty exponent", "exponent digits",
+                () -> Json.parseStrict("1e+"));
+        check.rejects("strict rejects leading plus", "expected a value",
+                () -> Json.parseStrict("+1"));
+        check.rejects("strict rejects invalid UTF-8 bytes", "invalid UTF-8",
+                () -> Json.parseStrictUtf8(new byte[]{(byte) 0xFF, (byte) 0xFE}));
+        // Legacy parser remains unchanged for existing callers.
+        check.eq("legacy parse still accepts last duplicate key", "REJECT",
+                Json.parseObject("{\"verdict\":\"ACCEPT\",\"verdict\":\"REJECT\"}").get("verdict"));
     }
 }

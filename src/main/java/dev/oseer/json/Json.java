@@ -3,6 +3,10 @@ package dev.oseer.json;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.io.Writer;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,7 +36,36 @@ public final class Json {
     // ---------------------------------------------------------------- parsing
 
     public static Object parse(String text) {
-        Parser parser = new Parser(text);
+        return parse(text, false);
+    }
+
+    /**
+     * Strict RFC 8259 JSON parse for untrusted external payloads: rejects duplicate object keys,
+     * leading-zero or trailing-dot numbers, non-finite numbers (such as {@code 1e309}), and any
+     * trailing tokens after the single root value.
+     */
+    public static Object parseStrict(String text) {
+        if (text == null) throw new JsonException("JSON input is null");
+        return parse(text, true);
+    }
+
+    /** Decode exact UTF-8 bytes (rejecting malformed sequences) and parse strictly. */
+    public static Object parseStrictUtf8(byte[] bytes) {
+        if (bytes == null) throw new JsonException("JSON input bytes are null");
+        try {
+            String text = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes))
+                    .toString();
+            return parseStrict(text);
+        } catch (CharacterCodingException invalidUtf8) {
+            throw new JsonException("invalid UTF-8 input: " + invalidUtf8.getMessage());
+        }
+    }
+
+    private static Object parse(String text, boolean strict) {
+        Parser parser = new Parser(text, strict);
         parser.skipWhitespace();
         Object value = parser.readValue();
         parser.skipWhitespace();
@@ -46,6 +79,26 @@ public final class Json {
     @SuppressWarnings("unchecked")
     public static Map<String, Object> parseObject(String text) {
         Object value = parse(text);
+        if (!(value instanceof Map)) {
+            throw new JsonException("expected a JSON object, got " + typeName(value));
+        }
+        return (Map<String, Object>) value;
+    }
+
+    /** Strictly parse a single JSON object (rejecting duplicate keys and non-RFC-8259 numbers). */
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> parseObjectStrict(String text) {
+        Object value = parseStrict(text);
+        if (!(value instanceof Map)) {
+            throw new JsonException("expected a JSON object, got " + typeName(value));
+        }
+        return (Map<String, Object>) value;
+    }
+
+    /** Decode exact UTF-8 bytes and strictly parse a single JSON object. */
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> parseObjectStrictUtf8(byte[] bytes) {
+        Object value = parseStrictUtf8(bytes);
         if (!(value instanceof Map)) {
             throw new JsonException("expected a JSON object, got " + typeName(value));
         }
@@ -91,9 +144,13 @@ public final class Json {
 
     private static final class Parser {
         private final String text;
+        private final boolean strict;
         private int position;
 
-        Parser(String text) { this.text = text; }
+        Parser(String text, boolean strict) {
+            this.text = text;
+            this.strict = strict;
+        }
 
         boolean atEnd() { return position >= text.length(); }
 
@@ -126,8 +183,12 @@ public final class Json {
             if (peek() == '}') { position++; return result; }
             while (true) {
                 skipWhitespace();
+                int keyOffset = position;
                 if (peek() != '"') throw new JsonException("object key must be a string at offset " + position);
                 String key = readString();
+                if (strict && result.containsKey(key)) {
+                    throw new JsonException("duplicate object key '" + key + "' at offset " + keyOffset);
+                }
                 skipWhitespace();
                 expect(':');
                 skipWhitespace();
@@ -195,6 +256,7 @@ public final class Json {
         }
 
         Object readNumber() {
+            if (strict) return readStrictNumber();
             int start = position;
             if (peek() == '-') position++;
             boolean floating = false;
@@ -212,6 +274,62 @@ public final class Json {
             } catch (NumberFormatException e) {
                 throw new JsonException("bad number '" + raw + "'");
             }
+        }
+
+        private Object readStrictNumber() {
+            int start = position;
+            if (peek() == '-') position++;
+            if (atEnd()) throw new JsonException("bad number at offset " + start);
+            char first = text.charAt(position);
+            if (first == '0') {
+                position++;
+                if (!atEnd() && isDigit(text.charAt(position))) {
+                    throw new JsonException("leading zero in number at offset " + start);
+                }
+            } else if (first >= '1' && first <= '9') {
+                while (!atEnd() && isDigit(text.charAt(position))) position++;
+            } else {
+                throw new JsonException("expected a value at offset " + start);
+            }
+            boolean floating = false;
+            if (!atEnd() && text.charAt(position) == '.') {
+                floating = true;
+                position++;
+                int fracStart = position;
+                while (!atEnd() && isDigit(text.charAt(position))) position++;
+                if (position == fracStart) {
+                    throw new JsonException("missing fractional digits in number at offset " + start);
+                }
+            }
+            if (!atEnd() && (text.charAt(position) == 'e' || text.charAt(position) == 'E')) {
+                floating = true;
+                position++;
+                if (!atEnd() && (text.charAt(position) == '+' || text.charAt(position) == '-')) {
+                    position++;
+                }
+                int expStart = position;
+                while (!atEnd() && isDigit(text.charAt(position))) position++;
+                if (position == expStart) {
+                    throw new JsonException("missing exponent digits in number at offset " + start);
+                }
+            }
+            String raw = text.substring(start, position);
+            try {
+                if (floating) {
+                    double parsed = Double.parseDouble(raw);
+                    if (!Double.isFinite(parsed)) {
+                        throw new JsonException("non-finite number '" + raw + "' at offset " + start);
+                    }
+                    return parsed;
+                }
+                return Long.valueOf(raw);
+            } catch (NumberFormatException e) {
+                throw new JsonException("bad number '" + raw + "' at offset " + start);
+            }
+        }
+
+        private static boolean isDigit(char c) {
+            return c >= '0' && c <= '9';
         }
 
         Object readLiteral(String literal, Object value) {

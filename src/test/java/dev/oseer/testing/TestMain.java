@@ -114,6 +114,7 @@ public final class TestMain {
                 new dev.oseer.CorpusReaderTest(),
                 new dev.oseer.PilotConfigTest(),
                 new dev.oseer.PilotPrepareTest(),
+                new dev.oseer.PlanReviewManualTest(),
                 new dev.oseer.ApprovalStoreTest(),
                 new dev.oseer.StatusCommandTest(),
                 new dev.oseer.InitializerTest(),

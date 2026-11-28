@@ -66,6 +66,14 @@
                                          overwrites DIR, never edits the target checkout
                                          or global home, never runs checks or vendors.
                                          Does not close all of P2 or implement P3/P4.
+                oseer plan-review export --plan FILE [--run-id ID] [--scope NAME] [--goal TEXT]
+                                         snapshot one Markdown plan (PLAN-01) immutably with
+                                         pinned rubric/schema and a self-contained blind prompt
+                oseer plan-review import --run-id ID --response FILE [--reviewer-claim TEXT]
+                                         strictly validate raw JSON reply against the saved run,
+                                         record immutable receipt/conflict, render decision-brief
+                oseer plan-review status --run-id ID
+                                         verify saved export integrity and report current status
                 oseer validate <task>       validate and resolve the project task contract
                 oseer recover [--confirm-stopped]
                                          inspect stopped vendor receipts and release a crash fence;

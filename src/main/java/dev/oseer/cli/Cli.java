@@ -51,6 +51,7 @@ public final class Cli {
                 entry("pr", ProjectCommands::pullRequest),
                 entry("publish", ProjectCommands::pullRequest),
                 entry("pilot", ProjectCommands::pilot),
+                entry("plan-review", PlanReviewCommand::run),
                 entry("probe", ProfileCommands::probe));
     }
 

@@ -7,6 +7,7 @@ import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.AccessDeniedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -46,31 +47,61 @@ public final class JsonFile {
 
     /** Replace {@code target} with {@code value}, or leave the previous content untouched. */
     public static void writeAtomically(Path target, Map<String, Object> value) throws IOException {
+        writeBytesAtomically(target, (Json.writePretty(value) + System.lineSeparator()).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Atomically write exact UTF-8 bytes, replacing {@code target} if present. */
+    public static void writeBytesAtomically(Path target, byte[] bytes) throws IOException {
+        writeTempAndMove(target, bytes, true);
+    }
+
+    /**
+     * Atomically publish exact bytes to {@code target} only if {@code target} does not yet exist.
+     * Callers must hold an exclusive lock guarding {@code target}; writing through a flushed
+     * temporary file avoids leaving a truncated file behind on mid-write crash.
+     */
+    public static void writeOnceBytesAtomically(Path target, byte[] bytes) throws IOException {
+        if (Files.exists(target)) {
+            throw new FileAlreadyExistsException(target.toString());
+        }
+        writeTempAndMove(target, bytes, false);
+    }
+
+    private static void writeTempAndMove(Path target, byte[] bytes, boolean replaceExisting) throws IOException {
         Files.createDirectories(target.getParent());
         Path temporary = Files.createTempFile(target.getParent(), ".json-", ".tmp");
         try {
-            Files.writeString(temporary, Json.writePretty(value) + System.lineSeparator(),
-                    StandardCharsets.UTF_8, StandardOpenOption.TRUNCATE_EXISTING);
+            Files.write(temporary, bytes, StandardOpenOption.TRUNCATE_EXISTING);
             try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.WRITE)) {
                 channel.force(true);
             }
-            replace(temporary, target);
+            moveAtomically(temporary, target, replaceExisting);
         } finally {
             Files.deleteIfExists(temporary);
         }
     }
 
-    private static void replace(Path temporary, Path target) throws IOException {
+    private static void moveAtomically(Path temporary, Path target, boolean replaceExisting) throws IOException {
         // Windows denies atomic replacement while a reader omits FILE_SHARE_DELETE.
         // A short-lived reader must not abort a live vendor's process receipt. Keep the
         // old file and atomicity throughout; permanent denial still fails closed.
         long deadline = System.nanoTime() + java.time.Duration.ofMillis(500).toNanos();
         while (true) {
             try {
-                Files.move(temporary, target,
-                        StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                if (replaceExisting) {
+                    Files.move(temporary, target,
+                            StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } else {
+                    if (Files.exists(target)) {
+                        throw new FileAlreadyExistsException(target.toString());
+                    }
+                    Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE);
+                }
                 return;
             } catch (AccessDeniedException denied) {
+                if (!replaceExisting && Files.exists(target)) {
+                    throw new FileAlreadyExistsException(target.toString());
+                }
                 if (System.nanoTime() >= deadline) throw denied;
                 try { Thread.sleep(25); }
                 catch (InterruptedException cancelled) {

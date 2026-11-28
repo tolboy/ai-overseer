@@ -1,0 +1,106 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "assignmentId",
+    "decisionId",
+    "revisionHash",
+    "rubricHash",
+    "contextHash",
+    "verdict",
+    "reason",
+    "severity",
+    "evidenceRefs"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "assignmentId": {
+      "type": "string",
+      "maxLength": 160
+    },
+    "decisionId": {
+      "type": "string",
+      "maxLength": 80
+    },
+    "revisionHash": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "rubricHash": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "contextHash": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "verdict": {
+      "enum": [
+        "ACCEPT",
+        "AMEND",
+        "REJECT",
+        "NEEDS_SPIKE",
+        "ABSTAIN"
+      ]
+    },
+    "reason": {
+      "type": "string",
+      "maxLength": 4000
+    },
+    "severity": {
+      "enum": [
+        "NONE",
+        "LOW",
+        "MEDIUM",
+        "HIGH",
+        "CRITICAL"
+      ]
+    },
+    "evidenceRefs": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "string",
+        "maxLength": 180
+      }
+    },
+    "amendment": {
+      "type": "string",
+      "maxLength": 6000
+    },
+    "objection": {
+      "type": "string",
+      "maxLength": 4000
+    },
+    "abstention": {
+      "type": "string",
+      "maxLength": 2000
+    },
+    "experiment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hypothesis",
+        "procedure",
+        "criterion"
+      ],
+      "properties": {
+        "hypothesis": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "procedure": {
+          "type": "string",
+          "maxLength": 2500
+        },
+        "criterion": {
+          "type": "string",
+          "maxLength": 1500
+        }
+      }
+    }
+  }
+}
