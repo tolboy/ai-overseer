@@ -35,6 +35,7 @@ public final class PlanReviewBundle {
     public static final String INTENT_FILE = "intent.json";
     public static final String AUTHOR_INTENT_FILE = "intent-author.json";
     public static final String AUTHOR_RECEIPT_FILE = "author-response.json";
+    public static final String AUTHOR_MODEL_FILE = "author-model.json";
     public static final String AUTHOR_PROMPT_FILE = "author-prompt.md";
     public static final String AUTHOR_ASSIGNMENT_FILE = "author-assignment.json";
     public static final String PLAN_DIFF_FILE = "input/plan.diff";

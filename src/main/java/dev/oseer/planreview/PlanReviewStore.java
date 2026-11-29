@@ -436,6 +436,8 @@ public final class PlanReviewStore {
             report.put("reason", evaluation.reason());
             report.put("conflict", evaluation.conflict());
             report.put("receipt_count", (long) receipts.size());
+            if (receipts.size() == 1) copyModelReport(report, receipts.getFirst());
+            if (activeRound == 2) copyAuthorModelReport(report, roundDir);
             report.put("revision_hash", loaded.expectedAssignment().revisionHash());
             report.put("context_hash", loaded.expectedAssignment().contextHash());
             report.put("evaluation", evaluation.toMap());
@@ -443,6 +445,38 @@ public final class PlanReviewStore {
             report.put("brief_json", roundDir.resolve("decision-brief.json").toString());
             return new OperationResult(true, "ok", null, report);
         });
+    }
+
+    static void copyModelReport(Map<String, Object> report, Map<String, Object> receipt) {
+        Map.of("requestedModel", "model_requested", "sessionModel", "model_session",
+                "sessionModelSource", "model_session_source", "modelReported", "model_reported",
+                "provenanceStatus", "provenance_status", "assurance", "assurance")
+                .forEach((field, label) -> {
+                    if (receipt.get(field) instanceof String value) report.put(label, value);
+                });
+    }
+
+    static void copyAuthorModelReport(Map<String, Object> report, Path roundDir) throws IOException {
+        Map<String, Object> fields = new LinkedHashMap<>();
+        copyModelReport(fields, publishedAuthorModel(roundDir));
+        fields.forEach((name, value) -> report.put("author_" + name, value));
+    }
+
+    public static Map<String, Object> publishedAuthorModel(Path roundDir) throws IOException {
+        Path model = roundDir.resolve(PlanReviewBundle.AUTHOR_MODEL_FILE);
+        Path ready = roundDir.resolve(PlanReviewBundle.READY_FILE);
+        if (!Files.isRegularFile(model, LinkOption.NOFOLLOW_LINKS)
+                || !Files.isRegularFile(ready, LinkOption.NOFOLLOW_LINKS)) return Map.of();
+        try {
+            Map<String, Object> published = Json.parseObjectStrictUtf8(Files.readAllBytes(ready));
+            if (!(published.get("files") instanceof Map<?, ?> files)
+                    || !(files.get(PlanReviewBundle.AUTHOR_MODEL_FILE) instanceof String expected)) return Map.of();
+            byte[] bytes = Files.readAllBytes(model);
+            return expected.equals(PlanReviewBundle.sha256Hex(bytes))
+                    ? Json.parseObjectStrictUtf8(bytes) : Map.of();
+        } catch (Json.JsonException unavailable) {
+            return Map.of();
+        }
     }
 
     static boolean hasUnsettledAuthorIntent(Path roundDir) {
@@ -486,7 +520,8 @@ public final class PlanReviewStore {
         List<String> requiredFiles = new ArrayList<>(List.of(
                 "input/plan.md", "rubric.json", "schema.json", "context-manifest.json",
                 "assignment.json", "origin.json", "prompt.md"));
-        for (String optional : List.of(PlanReviewBundle.AUTHOR_RECEIPT_FILE, PlanReviewBundle.PLAN_DIFF_FILE)) {
+        for (String optional : List.of(PlanReviewBundle.AUTHOR_RECEIPT_FILE,
+                PlanReviewBundle.AUTHOR_MODEL_FILE, PlanReviewBundle.PLAN_DIFF_FILE)) {
             if (expectedFiles.containsKey(optional)) requiredFiles.add(optional);
         }
         Map<String, byte[]> verifiedBytes = new LinkedHashMap<>();

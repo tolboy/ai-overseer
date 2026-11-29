@@ -4,6 +4,7 @@ import dev.oseer.config.Profile;
 import dev.oseer.config.UserSetup;
 import dev.oseer.json.Json;
 import dev.oseer.json.JsonFile;
+import dev.oseer.planreview.PlanReviewAdmission;
 import dev.oseer.planreview.PlanReviewBundle;
 import dev.oseer.planreview.PlanReviewCliAdapter;
 import dev.oseer.planreview.PlanReviewEvaluator;
@@ -54,6 +55,8 @@ public final class PlanReviewAutoTest implements Suite {
             accessBoundaryAndUnsafeProfileChecks(check, sandbox);
             singleFlightIntentHoldAndConcurrency(check, sandbox);
             modelProvenanceStrictVsPermissive(check, sandbox);
+            agyStreamProvenance(check, sandbox);
+            admissionBindsLauncher(check, sandbox);
             round2ReviseAndRebutAndPinning(check, sandbox);
             cliRunAndStatusEndToEnd(check, sandbox);
         } finally {
@@ -497,6 +500,85 @@ public final class PlanReviewAutoTest implements Suite {
         check.that("same vendor never launched", !Files.exists(sameCounter));
     }
 
+    private void agyStreamProvenance(Check check, Path sandbox) throws Exception {
+        Path project = Files.createDirectory(sandbox.resolve("agy-stream"));
+        Path plan = Files.writeString(project.resolve("plan.md"), "# Plan\n\nAgy stream test.\n");
+        Profile agy = stubProfile("agy-stream", "plan_reviewer", "google", "gemini-4-neon-high",
+                "subscription", "agy-accept", null, null, 0, "gemini-4-neon-high", false, true);
+        PlanReviewStore.OperationResult result = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                project, null, "agy-permissive", plan, "", "plan", List.of(), 1,
+                agy, null, "openai", false, false, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.eq("agy stream evaluates its terminal response", "NO_BLOCKERS", result.report().get("status"));
+        check.eq("records model from matching agy init", "gemini-4-neon-high", result.report().get("model_session"));
+        check.eq("identifies agy init evidence", "agy_init", result.report().get("model_session_source"));
+        check.eq("agy init alone leaves provenance unproven", "unproven", result.report().get("assurance"));
+        check.eq("agy init alone does not establish completion model", null, result.report().get("model_reported"));
+        check.eq("status loads model from the stored receipt", "gemini-4-neon-high",
+                PlanReviewStore.status(project, "agy-permissive").report().get("model_session"));
+
+        PlanReviewStore.OperationResult strict = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                project, null, "agy-strict", plan, "", "plan", List.of(), 1,
+                agy, null, "openai", false, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.eq("agy init does not bypass strict provenance", "strict_provenance_unproven", strict.code());
+
+        Profile mismatched = stubProfile("agy-mismatch", "plan_reviewer", "google", "gemini-4-neon-high",
+                "subscription", "agy-accept", null, null, 0, "gemini-other", false, true);
+        PlanReviewStore.OperationResult mismatch = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                project, null, "agy-mismatch", plan, "", "plan", List.of(), 1,
+                mismatched, null, "openai", false, false, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.eq("different agy session model is identified", "session_model_mismatch",
+                mismatch.report().get("provenance_status"));
+
+        for (String mode : List.of("agy-mixed", "agy-truncated")) {
+            Profile malformed = stubProfile(mode, "plan_reviewer", "google", "gemini-4-neon-high",
+                    "subscription", mode, null, null, 0, "gemini-4-neon-high", false, true);
+            PlanReviewStore.OperationResult invalid = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                    project, null, mode, plan, "", "plan", List.of(), 1,
+                    malformed, null, "openai", false, false, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+            check.eq(mode + " is not a valid verdict", "cli_response_invalid_decode", invalid.code());
+        }
+    }
+
+    private void admissionBindsLauncher(Check check, Path sandbox) throws IOException {
+        Path home = Files.createDirectory(sandbox.resolve("admission-home"));
+        boolean windows = dev.oseer.core.Platform.isWindows();
+        Path launcher = home.resolve(windows ? "missing.cmd" : "missing");
+        Profile profile = Profile.parse("""
+                version: 1
+                profile: check-launcher
+                role: plan_reviewer
+                vendor: codex
+                runner: direct
+                read_only: true
+                command: %s
+                args: ["--version"]
+                """.formatted(yaml(launcher.toString())), "admission profile");
+        try {
+            PlanReviewAdmission.admit(profile, home);
+            check.that("admit rejects missing executable", false);
+        } catch (IllegalArgumentException expected) {
+            check.contains("admit rejects missing executable", expected.getMessage(), "executable not found");
+        }
+        check.that("no stamp was published for missing executable",
+                !Files.exists(PlanReviewAdmission.stampFile(home, profile.name())));
+
+        Files.writeString(launcher, windows ? "@echo test" : "#!/bin/sh\necho test\n");
+        if (!windows && !launcher.toFile().setExecutable(true)) throw new IOException("could not make test executable");
+        PlanReviewAdmission.admit(profile, home);
+        check.eq("admission pins the real executable", launcher.toRealPath(),
+                PlanReviewAdmission.require(profile, home).executable());
+        Map<String, Object> stamp = Json.parseObjectStrictUtf8(Files.readAllBytes(
+                PlanReviewAdmission.stampFile(home, profile.name())));
+        check.eq("admission makes no sandbox claim", false, stamp.get("osSandboxVerified"));
+        Files.writeString(launcher, windows ? "@echo replaced" : "#!/bin/sh\necho replaced\n");
+        try {
+            PlanReviewAdmission.require(profile, home);
+            check.that("launcher byte change invalidates the stamp", false);
+        } catch (IllegalArgumentException expected) {
+            check.contains("launcher byte change invalidates the stamp", expected.getMessage(), "changed since admission");
+        }
+    }
+
     // ------------------------------------------------------------------ 6. Optional bounded R2 (REVISE & REBUT)
 
     @SuppressWarnings("unchecked")
@@ -522,6 +604,10 @@ public final class PlanReviewAutoTest implements Suite {
         check.eq("R2 REVISE reaches NO_BLOCKERS", "NO_BLOCKERS", reviseRes.report().get("status"));
         check.eq("reviewer ran exactly twice (R1 + R2)", 2, readCount(revCounter1));
         check.eq("author ran exactly once (R2)", 1, readCount(authCounter1));
+        check.eq("round 2 includes the author's separate completion model", "gpt-5",
+                reviseRes.report().get("author_model_reported"));
+        check.eq("status reports the sealed author model", "gpt-5",
+                PlanReviewStore.status(project, "r2-revise-1").report().get("author_model_reported"));
 
         Path r1AssignPath = project.resolve(".oseer/runs/r2-revise-1/plan-review/round-1/assignment.json");
         Path r2AssignPath = project.resolve(".oseer/runs/r2-revise-1/plan-review/round-2/assignment.json");
@@ -551,6 +637,12 @@ public final class PlanReviewAutoTest implements Suite {
         check.eq("recovered R2 reaches its original verdict", "NO_BLOCKERS", recovered.report().get("status"));
         check.eq("recovery does not call the author again", 1, readCount(authCounter1));
         check.eq("recovery keeps the existing second reviewer receipt", 2, readCount(revCounter1));
+        Path authorModel = r2Folder.resolve(PlanReviewBundle.AUTHOR_MODEL_FILE);
+        byte[] savedAuthorModel = Files.readAllBytes(authorModel);
+        Files.writeString(authorModel, "{}");
+        check.eq("status rejects modified author model evidence", "export_corrupted",
+                PlanReviewStore.status(project, "r2-revise-1").code());
+        Files.write(authorModel, savedAuthorModel);
         Files.writeString(r2DiffPath, "modified diff", StandardCharsets.UTF_8);
         check.eq("status rejects a modified round-2 diff", "export_corrupted",
                 PlanReviewStore.status(project, "r2-revise-1").code());
@@ -704,6 +796,10 @@ public final class PlanReviewAutoTest implements Suite {
         }
         if (unsafeFlag) {
             args.add("--dangerously-skip-permissions");
+        }
+        if (stubMode.startsWith("agy-")) {
+            args.add("--output-format");
+            args.add("stream-json");
         }
         if (passModelFlag) {
             args.add("--model");
@@ -892,7 +988,7 @@ public final class PlanReviewAutoTest implements Suite {
 
         boolean r2 = callNum >= 2;
         switch (mode) {
-            case "accept" -> {
+            case "accept", "agy-accept", "agy-mixed", "agy-truncated" -> {
                 review.put("verdict", "ACCEPT");
                 review.put("severity", "NONE");
                 review.put("reason", "Plan is sound and self-consistent.");
@@ -923,6 +1019,16 @@ public final class PlanReviewAutoTest implements Suite {
                 }
             }
             default -> throw new IllegalArgumentException("unknown stub mode: " + mode);
+        }
+        if (mode.startsWith("agy-")) {
+            System.out.println(Json.write(Map.of("event", "init", "conversation_id", "test-session",
+                    "init", Map.of("model", modelReported))));
+            if (!"agy-truncated".equals(mode)) {
+                System.out.println(Json.write(Map.of("event", "result", "result", Map.of(
+                        "conversation_id", "agy-mixed".equals(mode) ? "another-session" : "test-session",
+                        "status", "SUCCESS", "response", Json.write(review)))));
+            }
+            return;
         }
         printEnvelope(review, modelReported);
     }

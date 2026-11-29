@@ -175,14 +175,8 @@ final class PlanReviewCommand {
         boolean allowRepoRead = hasFlag(args, "--allow-repo-read");
         boolean strictProvenance = !hasFlag(args, "--permissive-provenance");
         boolean requireSubscription = hasFlag(args, "--require-subscription");
-        String reviewerAdmission = PlanReviewAdmission.refusal(reviewer, user.home());
-        if (reviewerAdmission != null) {
-            throw new IllegalArgumentException(reviewerAdmission);
-        }
-        if (author != null) {
-            String authorAdmission = PlanReviewAdmission.refusal(author, user.home());
-            if (authorAdmission != null) throw new IllegalArgumentException(authorAdmission);
-        }
+        Path reviewerLauncher = PlanReviewAdmission.require(reviewer, user.home()).executable();
+        Path authorLauncher = author == null ? null : PlanReviewAdmission.require(author, user.home()).executable();
 
         Set<String> extraScrub = new LinkedHashSet<>();
         if (user.connections() != null) {
@@ -211,7 +205,9 @@ final class PlanReviewCommand {
                         requireSubscription,
                         extraScrub,
                         new ProcessRunner(),
-                        Instant.now()));
+                        Instant.now(),
+                        reviewerLauncher,
+                        authorLauncher));
         return CliOutput.report(result.report());
     }
 
@@ -231,11 +227,13 @@ final class PlanReviewCommand {
                 : UserConfig.load(Path.of(homeArg));
         Profile profile = user.profiles().get(name);
         if (profile == null) throw new IllegalArgumentException("unknown profile '" + name + "'");
-        PlanReviewAdmission.admit(profile, user.home());
+        PlanReviewAdmission.Admission admission = PlanReviewAdmission.admit(profile, user.home());
         return CliOutput.report(Map.of(
                 "ok", true,
                 "code", "admitted",
                 "profile", name,
+                "admission_scope", admission.scope(),
+                "os_sandbox_verified", false,
                 "stamp", PlanReviewAdmission.stampFile(user.home(), name).toString()));
     }
 

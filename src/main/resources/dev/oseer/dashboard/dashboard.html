@@ -258,7 +258,10 @@ async function refresh(){try{const response=await fetch('/api/state',{cache:'no-
     AMEND:'pr-warn',HOLD:'pr-warn',RECONCILE_R2:'pr-warn',SPIKE_REQUIRED:'pr-warn',NEEDS_SPIKE:'pr-warn',
     REJECT:'pr-stop',DISAGREEMENT_REMAINS:'pr-stop',INCOMPLETE_REVIEW:'pr-stop'};
   const provenance={launch_model_flag:'{{t:planreview.requested_model}}',
-    missing_model_reported:'{{t:planreview.unconfirmed_model}}'};
+    missing_model_reported:'{{t:planreview.unconfirmed_model}}',
+    session_model_only:'{{t:planreview.session_model_only}}',
+    model_mismatch:'{{t:planreview.model_mismatch}}',
+    session_model_mismatch:'{{t:planreview.model_mismatch}}'};
   const make=(tag,value,cls)=>{
     const element=document.createElement(tag);
     if(value!=null)element.textContent=value;
@@ -316,7 +319,7 @@ async function refresh(){try{const response=await fetch('/api/state',{cache:'no-
     item.dataset.role=stage.role;
     statusChip(badge,stage.verdict||stage.action||'AWAITING_REVIEW',stage.severity);
     heading.append(make('h4',title),badge);item.append(heading);
-    const model=stage.modelReported||stage.requestedModel||stage.declaredModel;
+    const model=stage.modelReported||stage.sessionModel||stage.requestedModel||stage.declaredModel;
     const who=[model,stage.profile].filter(Boolean).join(' · ');
     const proof=provenance[stage.provenanceStatus]||(stage.modelReported?'{{t:planreview.reported_model}}':'');
     if(who||proof){

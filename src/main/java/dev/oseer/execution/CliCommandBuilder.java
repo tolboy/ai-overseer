@@ -56,6 +56,13 @@ public final class CliCommandBuilder {
     public static BuiltCommand buildStandalone(StandaloneRequest request) throws Exception {
         Preconditions.requireNonNull(request, "request");
         Preconditions.requireNonNull(request.profile(), "profile");
+        return buildStandalone(request, null, request.profile().args());
+    }
+
+    public static BuiltCommand buildStandalone(StandaloneRequest request, Path admittedLauncher,
+                                               List<String> arguments) throws Exception {
+        Preconditions.requireNonNull(request, "request");
+        Preconditions.requireNonNull(request.profile(), "profile");
         Preconditions.requireNonNull(request.workingDirectory(), "workingDirectory");
         Preconditions.requireNonNull(request.promptFile(), "promptFile");
         Path workDir = request.workingDirectory().toAbsolutePath().normalize();
@@ -64,20 +71,20 @@ public final class CliCommandBuilder {
                 ? workDir : request.evidenceDirectory().toAbsolutePath().normalize();
         return buildCore(request.profile(), workDir, request.promptFile(), request.schemaFile(),
                 repoRoot, evidenceDir, request.runId() == null ? "" : request.runId(),
-                request.taskId() == null ? "" : request.taskId(), List.of());
+                request.taskId() == null ? "" : request.taskId(), List.of(), admittedLauncher, arguments);
     }
 
     static BuiltCommand build(RoleExecutor.Request request, Path runDirectory) throws Exception {
         return buildCore(request.profile(), request.projectRoot(), request.promptFile(), request.schemaFile(),
                 request.projectRoot(), runDirectory.resolve("screenshots"),
                 request.runId(), request.task().id(),
-                request.attachments() == null ? List.of() : request.attachments());
+                request.attachments() == null ? List.of() : request.attachments(), null, request.profile().args());
     }
 
     private static BuiltCommand buildCore(
             Profile profile, Path workingDirectory, Path promptFile, Path schemaFile,
             Path repoRoot, Path evidenceDirectory, String runId, String taskId,
-            List<Path> attachments) throws Exception {
+            List<Path> attachments, Path admittedLauncher, List<String> arguments) throws Exception {
         String schemaJson = "";
         if (schemaFile != null && Files.isRegularFile(schemaFile)) {
             schemaJson = Json.write(Json.parse(Files.readString(schemaFile)));
@@ -95,8 +102,10 @@ public final class CliCommandBuilder {
         argumentValues.put("evidence_dir", evidenceDirectory.toAbsolutePath().normalize().toString());
 
         List<String> command = new ArrayList<>();
-        command.add(resolveExecutable(profile.command(), workingDirectory, Duration.ofSeconds(10)));
-        for (String argument : profile.args()) {
+        command.add(admittedLauncher == null
+                ? resolveExecutable(profile.command(), workingDirectory, Duration.ofSeconds(10))
+                : admittedLauncher.toString());
+        for (String argument : arguments) {
             command.add(PromptRenderer.render(argument, argumentValues, "profile " + profile.name() + " args"));
         }
 

@@ -84,7 +84,7 @@
                   --require-subscription
                                          require CLI subscription profiles and scrub API-key variables
                 oseer plan-review admit --profile NAME
-                                         record the local profile argument check for auto plan-review
+                                         validate the profile and pin its launcher without testing OS isolation
                 oseer plan-review decide --run-id ID --action abandon
                                          archive an unsettled HOLD so a later run may launch
                 oseer validate <task>       validate and resolve the project task contract

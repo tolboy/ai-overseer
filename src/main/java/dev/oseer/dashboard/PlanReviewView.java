@@ -23,7 +23,7 @@ final class PlanReviewView {
     private static final int MAX_TEXT = 80_000;
     private static final List<String> STATUS_FILES = List.of(
             PlanReviewBundle.READY_FILE, PlanReviewBundle.INTENT_FILE, PlanReviewBundle.AUTHOR_INTENT_FILE,
-            PlanReviewBundle.AUTHOR_RECEIPT_FILE, PlanReviewBundle.PUBLISH_FILE,
+            PlanReviewBundle.AUTHOR_RECEIPT_FILE, PlanReviewBundle.AUTHOR_MODEL_FILE, PlanReviewBundle.PUBLISH_FILE,
             "receipt.json", "rubric.json", "schema.json", "context-manifest.json", "assignment.json", "origin.json",
             "prompt.md", "input/plan.md", "quarantine");
 
@@ -71,7 +71,7 @@ final class PlanReviewView {
         List<Map<String, Object>> timeline = new ArrayList<>();
         addReviewer(timeline, first, 1, reachedSecond || hasOneReceipt(status));
         if (reachedSecond) {
-            addAuthor(timeline, second);
+            addAuthor(timeline, second, status.ok() && regular(second.resolve(PlanReviewBundle.READY_FILE)));
             addReviewer(timeline, second, 2, hasOneReceipt(status));
         }
         body.put("timeline", timeline);
@@ -134,14 +134,15 @@ final class PlanReviewView {
         if (accepted && regular(round.resolve("receipt.json"))) {
             Map<String, Object> receipt = readObject(round.resolve("receipt.json"));
             if (PlanReviewStore.isSealedReceipt(round, receipt) && receipt.get("payload") instanceof Map<?, ?> payload) {
-                copy(stage, receipt, "profile", "declaredModel", "modelReported", "requestedModel", "provenanceStatus");
+                copy(stage, receipt, "profile", "declaredModel", "requestedModel", "sessionModel",
+                        "sessionModelSource", "modelReported", "provenanceStatus");
                 copy(stage, payload, "verdict", "severity", "reason", "amendment", "objection", "abstention");
             }
         }
         timeline.add(stage);
     }
 
-    private static void addAuthor(List<Map<String, Object>> timeline, Path round) throws IOException {
+    private static void addAuthor(List<Map<String, Object>> timeline, Path round, boolean published) throws IOException {
         Map<String, Object> intent = readObject(round.resolve(PlanReviewBundle.AUTHOR_INTENT_FILE));
         Map<String, Object> response = readObject(round.resolve(PlanReviewBundle.AUTHOR_RECEIPT_FILE));
         if (intent.isEmpty() && response.isEmpty()) return;
@@ -150,6 +151,10 @@ final class PlanReviewView {
         stage.put("round", 2);
         copy(stage, intent, "profile", "declaredModel", "startedAt");
         copy(stage, response, "action");
+        if (published) {
+            copy(stage, PlanReviewStore.publishedAuthorModel(round),
+                    "requestedModel", "sessionModel", "sessionModelSource", "modelReported", "provenanceStatus");
+        }
         if (response.get("responses") instanceof List<?> responses) {
             List<Map<String, Object>> findings = new ArrayList<>();
             for (Object value : responses) {

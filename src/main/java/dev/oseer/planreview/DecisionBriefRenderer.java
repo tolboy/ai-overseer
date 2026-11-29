@@ -111,6 +111,15 @@ public final class DecisionBriefRenderer {
         md.append("## ").append(heading).append("\n\n");
         md.append("- **Transport / Assurance:** `").append(receipt.get("transport")).append("` / `")
                 .append(receipt.get("assurance")).append("`\n");
+        if (receipt.get("requestedModel") instanceof String requested) {
+            md.append("- **Requested Model:** ").append(requested).append('\n');
+        }
+        if (receipt.get("sessionModel") instanceof String session) {
+            md.append("- **CLI Session Model:** ").append(session).append('\n');
+        }
+        if (receipt.get("modelReported") instanceof String reported) {
+            md.append("- **Model Reported at Completion:** ").append(reported).append('\n');
+        }
         if (receipt.get("reviewerClaim") != null) {
             md.append("- **Declared Reviewer (unverified claim):** `").append(receipt.get("reviewerClaim")).append("`\n");
         }

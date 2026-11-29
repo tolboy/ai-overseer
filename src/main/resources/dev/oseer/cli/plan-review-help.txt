@@ -31,7 +31,11 @@ CLI adapter (no retries, no failover, unsettled intent -> HOLD) and never lands 
 
   oseer plan-review run (--plan FILE | --run-id ID) --reviewer-profile NAME [options]
     Execute bounded single-flight automated CLI review (<= 1 launch in R1, <= 3 in R1+R2).
-    Scrubs provider API keys when profile declares auth_mode: subscription.
+    Scrubs provider API keys when profile declares auth_mode: subscription. For agy
+    profiles that request JSON, plan-review uses stream-json and records the model from
+    the matching init event separately from any model reported at completion. Codex exec
+    JSONL does not currently report the completion model. A CLI session model does not
+    satisfy strict provenance.
 
     --plan FILE               new UTF-8 Markdown plan to export and review
     --run-id ID               run id (new or already exported)
@@ -50,9 +54,10 @@ CLI adapter (no retries, no failover, unsettled intent -> HOLD) and never lands 
     Verify saved export integrity and print the current evaluation status and brief paths.
 
   oseer plan-review admit --profile NAME [--home DIR]
-    Record that this profile's arguments were checked on this OS and do not declare
-    --dangerously-skip-permissions, --allow-all-permissions, or --yolo. run refuses a
-    profile without a matching stamp. Changing args requires a new admit.
+    Validate the local profile and resolve its launcher. A stamp binds the profile,
+    launcher path and bytes (direct CLI), and OS. This check does not run the CLI
+    or verify OS sandbox permissions. After a profile or launcher change, or when
+    upgrading a stamp from the previous format, run admit again.
 
   oseer plan-review decide --run-id ID --action abandon [--project DIR] [--store-dir DIR]
     Operator decision for an unsettled HOLD. Archives intent.json so a later run may
