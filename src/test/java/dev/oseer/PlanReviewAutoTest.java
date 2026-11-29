@@ -1,0 +1,805 @@
+package dev.oseer;
+
+import dev.oseer.config.Profile;
+import dev.oseer.config.UserSetup;
+import dev.oseer.json.Json;
+import dev.oseer.json.JsonFile;
+import dev.oseer.planreview.PlanReviewBundle;
+import dev.oseer.planreview.PlanReviewCliAdapter;
+import dev.oseer.planreview.PlanReviewEvaluator;
+import dev.oseer.planreview.PlanReviewStore;
+import dev.oseer.process.ProcessRunner;
+import dev.oseer.testing.Check;
+import dev.oseer.testing.Suite;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Comprehensive offline suite for PR #3 ({@code PlanReviewCliAdapter}, {@code Profile.auth_mode},
+ * single-flight {@code intent -> HOLD}, subscription API-key scrubbing, access boundaries,
+ * model provenance, and optional bounded Round-2 reconciliation).
+ */
+public final class PlanReviewAutoTest implements Suite {
+
+    private static final boolean WINDOWS =
+            System.getProperty("os.name", "").toLowerCase().contains("win");
+    private static final Instant FIXED_TIME = Instant.parse("2026-11-28T20:00:00Z");
+
+    @Override public String name() { return "plan-review-auto"; }
+
+    @Override public void run(Check check) throws Exception {
+        authModeParsingChecks(check);
+        Path sandbox = Files.createTempDirectory("oseer-plan-review-auto-");
+        try {
+            subscriptionEnvScrubbingAndLegacyTransition(check, sandbox);
+            accessBoundaryAndUnsafeProfileChecks(check, sandbox);
+            singleFlightIntentHoldAndConcurrency(check, sandbox);
+            modelProvenanceStrictVsPermissive(check, sandbox);
+            round2ReviseAndRebutAndPinning(check, sandbox);
+            cliRunAndStatusEndToEnd(check, sandbox);
+        } finally {
+            deleteTree(sandbox);
+        }
+    }
+
+    // ------------------------------------------------------------------ 1. Profile.auth_mode
+
+    private void authModeParsingChecks(Check check) {
+        Profile sub = Profile.parse("""
+                version: 1
+                profile: codex-sub
+                role: plan_reviewer
+                vendor: openai
+                model: gpt-5
+                command: codex
+                runner: direct
+                auth_mode: subscription
+                read_only: true
+                verification:
+                  verified_on: "2026-11-28"
+                """, "codex-sub.yaml");
+        check.eq("auth_mode subscription parsed", "subscription", sub.authMode());
+        check.eq("isSubscriptionAuth true", true, sub.isSubscriptionAuth());
+        check.eq("effectiveAuthMode subscription", "subscription", sub.effectiveAuthMode());
+        check.eq("authMode preserved across withStallSeconds", "subscription", sub.withStallSeconds(60).authMode());
+        check.eq("authMode preserved across withWallClockMinutes", "subscription", sub.withWallClockMinutes(5).authMode());
+
+        Profile apiEnv = Profile.parse("""
+                version: 1
+                profile: cli-key
+                role: plan_reviewer
+                vendor: google
+                model: gemini-2.5-pro
+                command: gemini
+                runner: direct
+                auth_mode: api_env
+                read_only: true
+                verification:
+                  verified_on: "2026-11-28"
+                """, "cli-key.yaml");
+        check.eq("auth_mode api_env parsed", "api_env", apiEnv.authMode());
+        check.eq("isSubscriptionAuth false for api_env", false, apiEnv.isSubscriptionAuth());
+
+        Profile legacy = Profile.parse("""
+                version: 1
+                profile: legacy-direct
+                role: plan_reviewer
+                vendor: google
+                model: gemini-2.5-pro
+                command: gemini
+                runner: direct
+                read_only: true
+                verification:
+                  verified_on: "2026-11-28"
+                """, "legacy-direct.yaml");
+        check.eq("legacy direct profile omits auth_mode smoothly", null, legacy.authMode());
+        check.eq("legacy direct profile isSubscriptionAuth false", false, legacy.isSubscriptionAuth());
+
+        Profile apiConn = Profile.parse("""
+                version: 1
+                profile: api-rev
+                role: reviewer
+                model_vendor: google
+                model: google/gemini-2.5-pro
+                runner: api
+                connection: openrouter
+                auth_mode: connection
+                read_only: true
+                """, "api-rev.yaml");
+        check.eq("auth_mode connection valid on runner api", "connection", apiConn.authMode());
+
+        check.rejects("invalid auth_mode value rejected", "auth_mode must be one of", () -> Profile.parse("""
+                version: 1
+                profile: bad-auth
+                role: plan_reviewer
+                vendor: google
+                command: gemini
+                runner: direct
+                auth_mode: oauth_token_steal
+                """, "bad.yaml"));
+        check.rejects("auth_mode subscription rejected on runner api", "auth_mode: subscription", () -> Profile.parse("""
+                version: 1
+                profile: bad-api
+                role: reviewer
+                model_vendor: google
+                model: google/gemini-2.5-pro
+                runner: api
+                connection: openrouter
+                auth_mode: subscription
+                read_only: true
+                """, "bad-api.yaml"));
+        check.rejects("auth_mode connection rejected on runner direct", "auth_mode: connection", () -> Profile.parse("""
+                version: 1
+                profile: bad-direct
+                role: plan_reviewer
+                vendor: google
+                command: gemini
+                runner: direct
+                auth_mode: connection
+                """, "bad-direct.yaml"));
+    }
+
+    // ------------------------------------------------------------------ 2. Subscription env scrubbing
+
+    private void subscriptionEnvScrubbingAndLegacyTransition(Check check, Path sandbox) throws Exception {
+        Path project = sandbox.resolve("env-proj");
+        Files.createDirectories(project);
+        Path plan = project.resolve("plan.md");
+        Files.writeString(plan, "# Plan\n\nStep 1: migrate storage.\n", StandardCharsets.UTF_8);
+
+        Path envDumpSub = sandbox.resolve("env-sub.json");
+        Profile subProfile = stubProfile("sub-google", "plan_reviewer", "google", "gemini-2.5-pro",
+                "subscription", "accept", envDumpSub, null, 0, "gemini-2.5-pro", false);
+
+        ProcessRunner polluted = new ProcessRunner().withEnvironment(Map.of(
+                "OPENAI_API_KEY", "sk-openai-secret",
+                "ANTHROPIC_API_KEY", "sk-anthropic-secret",
+                "GEMINI_API_KEY", "gk-secret",
+                "GOOGLE_API_KEY", "g-secret",
+                "XAI_API_KEY", "xai-secret",
+                "CUSTOM_CONN_KEY", "conn-secret",
+                "OSEER_KEEP_ME", "preserved"));
+
+        PlanReviewStore.OperationResult subRes = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                project, null, "env-sub-1", plan, "Review storage migration", "plan", List.of(), 1,
+                subProfile, null, "openai", false, true, true, Set.of("CUSTOM_CONN_KEY"), polluted, FIXED_TIME));
+        check.that("subscription auto review succeeds", subRes.ok());
+        check.eq("status NO_BLOCKERS", "NO_BLOCKERS", subRes.report().get("status"));
+        check.eq("assurance independent", "independent", subRes.report().get("assurance"));
+
+        Map<String, Object> seenSub = Json.parseObjectStrictUtf8(Files.readAllBytes(envDumpSub));
+        for (String key : List.of("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
+                "GOOGLE_API_KEY", "XAI_API_KEY", "CUSTOM_CONN_KEY")) {
+            check.eq("subscription scrubbed " + key, false, seenSub.get(key));
+        }
+        check.eq("non-secret env var preserved", true, seenSub.get("OSEER_KEEP_ME"));
+
+        // Smooth transition: auth_mode: api_env (and legacy null) keeps system API keys intact.
+        Path envDumpKey = sandbox.resolve("env-key.json");
+        Profile keyProfile = stubProfile("key-google", "plan_reviewer", "google", "gemini-2.5-pro",
+                "api_env", "accept", envDumpKey, null, 0, "gemini-2.5-pro", false);
+        PlanReviewStore.OperationResult keyRes = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                project, null, "env-key-1", plan, "Review storage migration", "plan", List.of(), 1,
+                keyProfile, null, "openai", false, true, false, Set.of(), polluted, FIXED_TIME));
+        check.that("api_env auto review succeeds", keyRes.ok());
+        Map<String, Object> seenKey = Json.parseObjectStrictUtf8(Files.readAllBytes(envDumpKey));
+        check.eq("api_env keeps GEMINI_API_KEY", true, seenKey.get("GEMINI_API_KEY"));
+
+        // --require-subscription refuses profiles without auth_mode: subscription before launch.
+        PlanReviewStore.OperationResult refused = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                project, null, "env-req-sub", plan, "goal", "plan", List.of(), 1,
+                keyProfile, null, "openai", false, true, true, Set.of(), polluted, FIXED_TIME));
+        check.that("requireSubscription refuses api_env", !refused.ok());
+        check.eq("code auth_mode_not_subscription", "auth_mode_not_subscription", refused.code());
+    }
+
+    // ------------------------------------------------------------------ 3. Access boundary & unsafe profile
+
+    private void accessBoundaryAndUnsafeProfileChecks(Check check, Path sandbox) throws Exception {
+        Path checkout = sandbox.resolve("repo-checkout");
+        Files.createDirectories(checkout);
+        Path plan = checkout.resolve("plan.md");
+        Files.writeString(plan, "# Plan\n\nCheck boundary.\n", StandardCharsets.UTF_8);
+
+        // Stock unsafe permission flag (e.g. --dangerously-skip-permissions) refused before launch.
+        Path unsafeCounter = sandbox.resolve("unsafe.count");
+        Profile unsafeProfile = stubProfile("agy-unsafe", "plan_reviewer", "google", "gemini-3.8-flash-high",
+                "subscription", "accept", null, unsafeCounter, 0, "gemini-3.8-flash-high", true);
+        PlanReviewStore.OperationResult unsafeRes = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                checkout, null, "unsafe-1", plan, "goal", "plan", List.of(), 1,
+                unsafeProfile, null, "openai", false, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.that("profile with --dangerously-skip-permissions refused", !unsafeRes.ok());
+        check.eq("code profile_unsafe_permissions", "profile_unsafe_permissions", unsafeRes.code());
+        check.that("unsafe profile never launched", !Files.exists(unsafeCounter));
+
+        // isolated-plan (default): checkout path NEVER passed in cwd or {{repo_root}}.
+        Path isoDump = sandbox.resolve("iso-dump.json");
+        Profile isoProfile = stubProfile("iso-google", "plan_reviewer", "google", "gemini-2.5-pro",
+                "subscription", "accept", isoDump, null, 0, "gemini-2.5-pro", false);
+        PlanReviewStore.OperationResult isoRes = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                checkout, null, "iso-1", plan, "goal", "plan", List.of(), 1,
+                isoProfile, null, "openai", false, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.that("isolated-plan succeeds", isoRes.ok());
+        Map<String, Object> isoSeen = Json.parseObjectStrictUtf8(Files.readAllBytes(isoDump));
+        String cwdSeen = String.valueOf(isoSeen.get("cwd"));
+        String repoArgSeen = String.valueOf(isoSeen.get("repo_root_arg"));
+        check.that("isolated-plan cwd is isolated workdir, not checkout",
+                cwdSeen.endsWith("workdir") && !Path.of(cwdSeen).equals(checkout.toAbsolutePath().normalize()));
+        check.that("isolated-plan {{repo_root}} is isolated workdir, never checkout root",
+                repoArgSeen.endsWith("workdir") && !Path.of(repoArgSeen).equals(checkout.toAbsolutePath().normalize()));
+
+        // --allow-repo-read with storeRoot null or inside checkout -> refused.
+        PlanReviewStore.OperationResult insideNull = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                checkout, null, "repo-bad-1", plan, "goal", "plan", List.of(), 1,
+                isoProfile, null, "openai", true, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.eq("--allow-repo-read without external store-dir refused",
+                "receipts_inside_checkout", insideNull.code());
+
+        PlanReviewStore.OperationResult insideChild = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                checkout, checkout.resolve(".oseer/runs"), "repo-bad-2", plan, "goal", "plan", List.of(), 1,
+                isoProfile, null, "openai", true, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.eq("--allow-repo-read with store-dir inside checkout refused",
+                "receipts_inside_checkout", insideChild.code());
+
+        // --allow-repo-read with external storeRoot -> succeeds and keeps receipts outside checkout.
+        Path externalStore = sandbox.resolve("external-receipts");
+        Path repoReadDump = sandbox.resolve("repo-read-dump.json");
+        Profile repoReadProfile = stubProfile("rr-google", "plan_reviewer", "google", "gemini-2.5-pro",
+                "subscription", "accept", repoReadDump, null, 0, "gemini-2.5-pro", false);
+        PlanReviewStore.OperationResult repoOk = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                checkout, externalStore, "repo-ok-1", plan, "goal", "plan", List.of(), 1,
+                repoReadProfile, null, "openai", true, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.that("--allow-repo-read with external storeRoot succeeds", repoOk.ok());
+        Map<String, Object> rrSeen = Json.parseObjectStrictUtf8(Files.readAllBytes(repoReadDump));
+        check.eq("--allow-repo-read passes checkout as repo_root",
+                checkout.toAbsolutePath().normalize().toString(), rrSeen.get("repo_root_arg"));
+        check.that("receipt stored outside checkout",
+                Files.isRegularFile(externalStore.resolve("repo-ok-1/plan-review/round-1/receipt.json")));
+    }
+
+    // ------------------------------------------------------------------ 4. Single-flight intent -> HOLD & concurrency
+
+    private void singleFlightIntentHoldAndConcurrency(Check check, Path sandbox) throws Exception {
+        Path project = sandbox.resolve("sf-proj");
+        Files.createDirectories(project);
+        Path plan = project.resolve("plan.md");
+        Files.writeString(plan, "# Plan\n\nSingle flight test.\n", StandardCharsets.UTF_8);
+
+        // 4a. Crash before/after launch: pre-existing intent.json without receipt -> HOLD, 0 launches.
+        PlanReviewStore.OperationResult exported = PlanReviewStore.exportManual(new PlanReviewStore.ExportRequest(
+                project, "crash-hold-1", plan, "goal", "plan", "openai", List.of(), 1, FIXED_TIME));
+        check.that("export for crash-hold succeeds", exported.ok());
+        Path r1Dir = project.resolve(".oseer/runs/crash-hold-1/plan-review/round-1");
+        JsonFile.writeOnceBytesAtomically(r1Dir.resolve(PlanReviewBundle.INTENT_FILE),
+                PlanReviewBundle.canonicalJsonBytes(Map.of("runId", "crash-hold-1", "round", 1L, "slot", "reviewer")));
+
+        Path crashCounter = sandbox.resolve("crash.count");
+        Profile okProfile = stubProfile("ok-google", "plan_reviewer", "google", "gemini-2.5-pro",
+                "subscription", "accept", null, crashCounter, 0, "gemini-2.5-pro", false);
+        PlanReviewStore.OperationResult held = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                project, null, "crash-hold-1", null, "goal", "plan", List.of(), 1,
+                okProfile, null, "openai", false, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.that("unsettled intent returns non-ok", !held.ok());
+        check.eq("unsettled intent status is HOLD", "HOLD", held.report().get("status"));
+        check.eq("code dispatch_intent_unsettled", "dispatch_intent_unsettled", held.code());
+        check.that("zero process launched on unsettled intent", !Files.exists(crashCounter));
+
+        PlanReviewStore.OperationResult statusHeld = PlanReviewStore.status(project, "crash-hold-1");
+        check.eq("status command also reports HOLD", "HOLD", statusHeld.report().get("status"));
+
+        // 4b. Non-zero exit -> HOLD, 1 launch (zero retry), subsequent run stays HOLD (0 launches).
+        Path failCounter = sandbox.resolve("fail-exit.count");
+        Profile failProfile = stubProfile("fail-google", "plan_reviewer", "google", "gemini-2.5-pro",
+                "subscription", "exit-fail", null, failCounter, 0, "gemini-2.5-pro", false);
+        PlanReviewStore.OperationResult failRes = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                project, null, "exit-fail-1", plan, "goal", "plan", List.of(), 1,
+                failProfile, null, "openai", false, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.that("non-zero exit holds", !failRes.ok());
+        check.eq("non-zero exit status HOLD", "HOLD", failRes.report().get("status"));
+        check.eq("non-zero exit code cli_dispatch_hold", "cli_dispatch_hold", failRes.code());
+        check.eq("non-zero exit launched exactly once (no retry)", 1, readCount(failCounter));
+
+        PlanReviewStore.OperationResult retryAttempt = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                project, null, "exit-fail-1", null, "goal", "plan", List.of(), 1,
+                okProfile, null, "openai", false, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.eq("re-running after HOLD still stays HOLD", "HOLD", retryAttempt.report().get("status"));
+        check.eq("still launched only once total", 1, readCount(failCounter));
+
+        // 4c. Malformed / duplicate-key JSON on stdout -> HOLD without retry.
+        Path dupCounter = sandbox.resolve("dup-key.count");
+        Profile dupProfile = stubProfile("dup-google", "plan_reviewer", "google", "gemini-2.5-pro",
+                "subscription", "dup-key", null, dupCounter, 0, "gemini-2.5-pro", false);
+        PlanReviewStore.OperationResult dupRes = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                project, null, "dup-key-1", plan, "goal", "plan", List.of(), 1,
+                dupProfile, null, "openai", false, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.that("duplicate-key JSON holds", !dupRes.ok());
+        check.eq("duplicate-key JSON status HOLD", "HOLD", dupRes.report().get("status"));
+        check.eq("duplicate-key JSON code cli_response_invalid_decode", "cli_response_invalid_decode", dupRes.code());
+        check.eq("duplicate-key launched once", 1, readCount(dupCounter));
+
+        // 4d. Two concurrent runs on the same exported runId -> exactly 1 process launch total!
+        PlanReviewStore.exportManual(new PlanReviewStore.ExportRequest(
+                project, "race-1", plan, "goal", "plan", "openai", List.of(), 1, FIXED_TIME));
+        Path raceCounter = sandbox.resolve("race.count");
+        Profile slowProfile = stubProfile("slow-google", "plan_reviewer", "google", "gemini-2.5-pro",
+                "subscription", "accept", null, raceCounter, 600, "gemini-2.5-pro", false);
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Callable<PlanReviewStore.OperationResult> task = () -> PlanReviewCliAdapter.run(
+                    new PlanReviewCliAdapter.RunRequest(
+                            project, null, "race-1", null, "goal", "plan", List.of(), 1,
+                            slowProfile, null, "openai", false, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+            Future<PlanReviewStore.OperationResult> f1 = pool.submit(task);
+            Future<PlanReviewStore.OperationResult> f2 = pool.submit(task);
+            PlanReviewStore.OperationResult r1 = f1.get();
+            PlanReviewStore.OperationResult r2 = f2.get();
+            check.eq("concurrent runs execute at most 1 process", 1, readCount(raceCounter));
+            boolean oneWon = (r1.ok() && !r2.ok()) || (!r1.ok() && r2.ok());
+            check.that("exactly one concurrent caller wins and the other stops", oneWon);
+            PlanReviewStore.OperationResult loser = r1.ok() ? r2 : r1;
+            check.eq("losing concurrent caller sees HOLD", "HOLD", loser.report().get("status"));
+            check.eq("losing concurrent caller code dispatch_intent_unsettled",
+                    "dispatch_intent_unsettled", loser.code());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    // ------------------------------------------------------------------ 5. Model provenance
+
+    private void modelProvenanceStrictVsPermissive(Check check, Path sandbox) throws Exception {
+        Path project = sandbox.resolve("prov-proj");
+        Files.createDirectories(project);
+        Path plan = project.resolve("plan.md");
+        Files.writeString(plan, "# Plan\n\nProvenance test.\n", StandardCharsets.UTF_8);
+
+        // 5a. Missing model_reported (like agy) -> HOLD in strict mode; unproven in permissive mode.
+        Profile noModelProfile = stubProfile("agy-nomodel", "plan_reviewer", "google", "gemini-3.8-flash-high",
+                "subscription", "accept", null, null, 0, null, false);
+        PlanReviewStore.OperationResult strictMissing = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                project, null, "prov-strict-missing", plan, "goal", "plan", List.of(), 1,
+                noModelProfile, null, "openai", false, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.that("strict mode stops when model_reported is absent", !strictMissing.ok());
+        check.eq("strict missing model_reported status HOLD", "HOLD", strictMissing.report().get("status"));
+        check.eq("code strict_provenance_unproven", "strict_provenance_unproven", strictMissing.code());
+
+        PlanReviewStore.OperationResult permMissing = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                project, null, "prov-perm-missing", plan, "goal", "plan", List.of(), 1,
+                noModelProfile, null, "openai", false, false, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.that("permissive mode accepts missing model_reported", permMissing.ok());
+        check.eq("permissive missing model_reported labelled unproven",
+                "unproven", permMissing.report().get("assurance"));
+        check.eq("provenance_status missing_model_reported",
+                "missing_model_reported", permMissing.report().get("provenance_status"));
+
+        // 5b. Mismatched model_reported -> HOLD in strict mode; unproven in permissive mode.
+        Profile mismatchProfile = stubProfile("google-mismatch", "plan_reviewer", "google", "gemini-2.5-pro",
+                "subscription", "accept", null, null, 0, "gpt-5", false);
+        PlanReviewStore.OperationResult strictMismatch = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                project, null, "prov-strict-mismatch", plan, "goal", "plan", List.of(), 1,
+                mismatchProfile, null, "openai", false, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.that("strict mode stops on model_reported mismatch", !strictMismatch.ok());
+        check.eq("mismatch status HOLD", "HOLD", strictMismatch.report().get("status"));
+        check.eq("mismatch code strict_provenance_unproven", "strict_provenance_unproven", strictMismatch.code());
+
+        // 5c. Same canonical vendor as author under strict mode -> refused BEFORE intent/launch.
+        Path sameCounter = sandbox.resolve("same-vendor.count");
+        Profile openaiRev = stubProfile("openai-rev", "plan_reviewer", "codex", "gpt-5",
+                "subscription", "accept", null, sameCounter, 0, "gpt-5", false);
+        PlanReviewStore.OperationResult sameRefused = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                project, null, "prov-same-vendor", plan, "goal", "plan", List.of(), 1,
+                openaiRev, null, "openai", false, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.that("strict mode refuses same canonical vendor before launch", !sameRefused.ok());
+        check.eq("code independent_review_unavailable", "independent_review_unavailable", sameRefused.code());
+        check.that("same vendor never launched", !Files.exists(sameCounter));
+    }
+
+    // ------------------------------------------------------------------ 6. Optional bounded R2 (REVISE & REBUT)
+
+    @SuppressWarnings("unchecked")
+    private void round2ReviseAndRebutAndPinning(Check check, Path sandbox) throws Exception {
+        Path project = sandbox.resolve("r2-proj");
+        Files.createDirectories(project);
+        Path plan = project.resolve("plan.md");
+        Files.writeString(plan, "# Plan\n\n- Step 1: deploy without backup.\n", StandardCharsets.UTF_8);
+
+        // 6a. R2 REVISE: R1 REJECT -> R2 author REVISE -> controller diff -> R2 reviewer ACCEPT -> NO_BLOCKERS (3 launches).
+        Path revCounter1 = sandbox.resolve("r2-revise-rev.count");
+        Path authCounter1 = sandbox.resolve("r2-revise-auth.count");
+        Profile r2Reviewer = stubProfile("rev-google", "plan_reviewer", "google", "gemini-2.5-pro",
+                "subscription", "reject-then-accept", null, revCounter1, 0, "gemini-2.5-pro", false);
+        Profile r2AuthorRevise = stubProfile("auth-openai", "planner", "openai", "gpt-5",
+                "subscription", "author-revise", null, authCounter1, 0, "gpt-5", false);
+
+        PlanReviewStore.OperationResult reviseRes = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                project, null, "r2-revise-1", plan, "Safe deployment", "plan", List.of(), 2,
+                r2Reviewer, r2AuthorRevise, "openai", false, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.that("R2 REVISE succeeds", reviseRes.ok());
+        check.eq("R2 REVISE terminates at round 2", 2L, reviseRes.report().get("round"));
+        check.eq("R2 REVISE reaches NO_BLOCKERS", "NO_BLOCKERS", reviseRes.report().get("status"));
+        check.eq("reviewer ran exactly twice (R1 + R2)", 2, readCount(revCounter1));
+        check.eq("author ran exactly once (R2)", 1, readCount(authCounter1));
+
+        Path r1AssignPath = project.resolve(".oseer/runs/r2-revise-1/plan-review/round-1/assignment.json");
+        Path r2AssignPath = project.resolve(".oseer/runs/r2-revise-1/plan-review/round-2/assignment.json");
+        Path r2DiffPath = project.resolve(".oseer/runs/r2-revise-1/plan-review/round-2/input/plan.diff");
+        check.that("controller wrote plan.diff for REVISE", Files.isRegularFile(r2DiffPath));
+        String diffText = Files.readString(r2DiffPath, StandardCharsets.UTF_8);
+        check.contains("diff shows removed line", diffText, "-");
+        check.contains("diff shows added backup line", diffText, "+- Step 1: take backup before deploy.");
+
+        Map<String, Object> r1Assign = Json.parseObjectStrictUtf8(Files.readAllBytes(r1AssignPath));
+        Map<String, Object> r2Assign = Json.parseObjectStrictUtf8(Files.readAllBytes(r2AssignPath));
+        check.that("REVISE changes revisionHash",
+                !r1Assign.get("revisionHash").equals(r2Assign.get("revisionHash")));
+        check.that("REVISE changes contextHash",
+                !r1Assign.get("contextHash").equals(r2Assign.get("contextHash")));
+        check.that("REVISE changes assignmentId",
+                !r1Assign.get("assignmentId").equals(r2Assign.get("assignmentId")));
+
+        // 6b. R2 REBUT: R1 AMEND+HIGH -> R2 author REBUT -> same revisionHash, new contextHash/assignmentId,
+        // R2 reviewer REJECT -> terminates cleanly in DISAGREEMENT_REMAINS (NO R3!).
+        Path revCounter2 = sandbox.resolve("r2-rebut-rev.count");
+        Path authCounter2 = sandbox.resolve("r2-rebut-auth.count");
+        Profile r2RebutReviewer = stubProfile("rev-google-2", "plan_reviewer", "google", "gemini-2.5-pro",
+                "subscription", "amend-then-reject", null, revCounter2, 0, "gemini-2.5-pro", false);
+        Profile r2AuthorRebut = stubProfile("auth-openai-2", "planner", "openai", "gpt-5",
+                "subscription", "author-rebut", null, authCounter2, 0, "gpt-5", false);
+
+        PlanReviewStore.OperationResult rebutRes = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                project, null, "r2-rebut-1", plan, "Safe deployment", "plan", List.of(), 2,
+                r2RebutReviewer, r2AuthorRebut, "openai", false, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.that("R2 REBUT completes cleanly", rebutRes.ok());
+        check.eq("R2 REBUT finishes at round 2", 2L, rebutRes.report().get("round"));
+        check.eq("R2 REBUT blocking ends in DISAGREEMENT_REMAINS (never R3)",
+                "DISAGREEMENT_REMAINS", rebutRes.report().get("status"));
+        check.eq("reviewer ran exactly twice", 2, readCount(revCounter2));
+        check.eq("author ran exactly once", 1, readCount(authCounter2));
+        check.that("REBUT creates no plan.diff",
+                !Files.exists(project.resolve(".oseer/runs/r2-rebut-1/plan-review/round-2/input/plan.diff")));
+
+        Map<String, Object> rebutR1 = Json.parseObjectStrictUtf8(Files.readAllBytes(
+                project.resolve(".oseer/runs/r2-rebut-1/plan-review/round-1/assignment.json")));
+        Map<String, Object> rebutR2 = Json.parseObjectStrictUtf8(Files.readAllBytes(
+                project.resolve(".oseer/runs/r2-rebut-1/plan-review/round-2/assignment.json")));
+        check.eq("REBUT preserves identical revisionHash", rebutR1.get("revisionHash"), rebutR2.get("revisionHash"));
+        check.that("REBUT computes new contextHash", !rebutR1.get("contextHash").equals(rebutR2.get("contextHash")));
+        check.that("REBUT computes new assignmentId", !rebutR1.get("assignmentId").equals(rebutR2.get("assignmentId")));
+
+        // 6c. R1 reviewer pinning on R2: resuming into R2 with a different reviewer profile is refused.
+        Path pinCounter = sandbox.resolve("pin-rev.count");
+        Profile r1Pinned = stubProfile("rev-pinned-a", "plan_reviewer", "google", "gemini-2.5-pro",
+                "subscription", "reject-then-accept", null, pinCounter, 0, "gemini-2.5-pro", false);
+        Profile r2Swapped = stubProfile("rev-swapped-b", "plan_reviewer", "anthropic", "claude-opus-4-6",
+                "subscription", "accept", null, null, 0, "claude-opus-4-6", false);
+        PlanReviewStore.OperationResult r1Only = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                project, null, "r2-pin-1", plan, "goal", "plan", List.of(), 2,
+                r1Pinned, null, "openai", false, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.that("R1 alone finishes with DISAGREEMENT_REMAINS when R2 not funded", r1Only.ok());
+        // Now attempt to continue R2 with a different reviewer profile (funding R2 with authorProfile):
+        PlanReviewStore.OperationResult swapAttempt = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                project, null, "r2-pin-1", null, "goal", "plan", List.of(), 2,
+                r2Swapped, r2AuthorRevise, "openai", false, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.that("swapping reviewer for R2 is refused", !swapAttempt.ok());
+        check.eq("code r2_reviewer_mismatch", "r2_reviewer_mismatch", swapAttempt.code());
+    }
+
+    // ------------------------------------------------------------------ 7. CLI end-to-end
+
+    private void cliRunAndStatusEndToEnd(Check check, Path sandbox) throws Exception {
+        Path home = sandbox.resolve("cli-home");
+        new UserSetup().run(home);
+        Path project = sandbox.resolve("cli-project");
+        Files.createDirectories(project);
+        Path externalStore = sandbox.resolve("cli-store");
+        Path plan = project.resolve("plan.md");
+        Files.writeString(plan, "# CLI Auto Plan\n\n- Deliver feature X.\n", StandardCharsets.UTF_8);
+
+        Files.writeString(home.resolve("profiles/cli-rev.yaml"), """
+                version: 1
+                profile: cli-rev
+                role: plan_reviewer
+                vendor: google
+                model: gemini-2.5-pro
+                command: %s
+                runner: direct
+                auth_mode: subscription
+                read_only: true
+                args: ["-cp", %s, "dev.oseer.PlanReviewAutoTest", "accept", "--prompt-file", "{{prompt_file}}", "--repo-root", "{{repo_root}}", "--model-reported", "gemini-2.5-pro"]
+                verification:
+                  verified_on: "2026-11-28"
+                """.formatted(yaml(javaExecutable()), yaml(absoluteClassPath())), StandardCharsets.UTF_8);
+
+        CliResult runRes = invokeCli(
+                "plan-review", "run",
+                "--plan", plan.toString(),
+                "--project", project.toString(),
+                "--store-dir", externalStore.toString(),
+                "--home", home.toString(),
+                "--run-id", "cli-auto-1",
+                "--reviewer-profile", "cli-rev",
+                "--author-vendor", "openai",
+                "--require-subscription");
+        check.eq("CLI plan-review run exits 0", 0, runRes.exitCode);
+        Map<String, Object> runJson = Json.parseObjectStrict(runRes.stdout);
+        check.eq("CLI plan-review run status NO_BLOCKERS", "NO_BLOCKERS", runJson.get("status"));
+        check.eq("CLI plan-review run assurance independent", "independent", runJson.get("assurance"));
+
+        CliResult statusRes = invokeCli(
+                "plan-review", "status",
+                "--run-id", "cli-auto-1",
+                "--project", project.toString(),
+                "--store-dir", externalStore.toString());
+        check.eq("CLI plan-review status exits 0", 0, statusRes.exitCode);
+        Map<String, Object> statusJson = Json.parseObjectStrict(statusRes.stdout);
+        check.eq("CLI plan-review status reports NO_BLOCKERS", "NO_BLOCKERS", statusJson.get("status"));
+    }
+
+    // ------------------------------------------------------------------ Helpers
+
+    private Profile stubProfile(String name, String role, String vendor, String model, String authMode,
+                                String stubMode, Path envDump, Path counter, long sleepMs,
+                                String modelReported, boolean unsafeFlag) {
+        List<String> args = new ArrayList<>();
+        args.add("-cp");
+        args.add(absoluteClassPath());
+        args.add("dev.oseer.PlanReviewAutoTest");
+        args.add(stubMode);
+        args.add("--prompt-file");
+        args.add("{{prompt_file}}");
+        args.add("--repo-root");
+        args.add("{{repo_root}}");
+        if (envDump != null) {
+            args.add("--env-dump");
+            args.add(envDump.toString());
+        }
+        if (counter != null) {
+            args.add("--counter");
+            args.add(counter.toString());
+        }
+        if (sleepMs > 0) {
+            args.add("--sleep-ms");
+            args.add(Long.toString(sleepMs));
+        }
+        if (modelReported != null) {
+            args.add("--model-reported");
+            args.add(modelReported);
+        }
+        if (unsafeFlag) {
+            args.add("--dangerously-skip-permissions");
+        }
+        StringBuilder yamlArgs = new StringBuilder("[");
+        for (int i = 0; i < args.size(); i++) {
+            if (i > 0) yamlArgs.append(", ");
+            yamlArgs.append(yaml(args.get(i)));
+        }
+        yamlArgs.append("]");
+        String authLine = authMode == null ? "" : "auth_mode: " + authMode + "\n";
+        return Profile.parse("""
+                version: 1
+                profile: %s
+                role: %s
+                vendor: %s
+                model: %s
+                command: %s
+                runner: direct
+                %sread_only: true
+                args: %s
+                limits: { wall_clock_minutes: 2 }
+                verification:
+                  verified_on: "2026-11-28"
+                """.formatted(name, role, vendor, model, yaml(javaExecutable()), authLine, yamlArgs),
+                name + ".yaml");
+    }
+
+    private static int readCount(Path counter) throws IOException {
+        if (!Files.isRegularFile(counter)) return 0;
+        return Integer.parseInt(Files.readString(counter, StandardCharsets.UTF_8).strip());
+    }
+
+    private record CliResult(int exitCode, String stdout) {}
+
+    private static CliResult invokeCli(String... args) throws Exception {
+        PrintStream originalOut = System.out;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        try (PrintStream ps = new PrintStream(captured, true, StandardCharsets.UTF_8)) {
+            System.setOut(ps);
+            int code = new dev.oseer.cli.Cli().run(args);
+            return new CliResult(code, captured.toString(StandardCharsets.UTF_8));
+        } finally {
+            System.setOut(originalOut);
+        }
+    }
+
+    private static String yaml(String value) {
+        return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    }
+
+    private static String absoluteClassPath() {
+        String separator = java.io.File.pathSeparator;
+        String[] entries = System.getProperty("java.class.path")
+                .split(Pattern.quote(separator));
+        StringBuilder builder = new StringBuilder();
+        for (String entry : entries) {
+            if (entry.isBlank()) continue;
+            if (builder.length() > 0) builder.append(separator);
+            builder.append(Path.of(entry).toAbsolutePath().normalize());
+        }
+        return builder.toString();
+    }
+
+    private static String javaExecutable() {
+        return Path.of(System.getProperty("java.home"), "bin", WINDOWS ? "java.exe" : "java").toString();
+    }
+
+    private static void deleteTree(Path root) throws Exception {
+        if (!Files.exists(root)) return;
+        try (var paths = Files.walk(root)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                if (WINDOWS) {
+                    try { Files.setAttribute(path, "dos:readonly", false); } catch (Exception ignored) {}
+                }
+                try { Files.deleteIfExists(path); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Synthetic CLI subprocess entrypoint
+
+    public static void main(String[] args) throws Exception {
+        String mode = args.length > 0 ? args[0] : "accept";
+        String promptFile = flag(args, "--prompt-file");
+        String repoRootArg = flag(args, "--repo-root");
+        String envDump = flag(args, "--env-dump");
+        String counterPath = flag(args, "--counter");
+        String sleepArg = flag(args, "--sleep-ms");
+        String modelReported = flag(args, "--model-reported");
+
+        int callNum = 1;
+        if (counterPath != null) {
+            Path counter = Path.of(counterPath);
+            callNum = Files.isRegularFile(counter)
+                    ? Integer.parseInt(Files.readString(counter, StandardCharsets.UTF_8).strip()) + 1 : 1;
+            Files.writeString(counter, Integer.toString(callNum), StandardCharsets.UTF_8);
+        }
+        if (envDump != null) {
+            Map<String, Object> dump = new LinkedHashMap<>();
+            for (String key : List.of("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
+                    "GOOGLE_API_KEY", "XAI_API_KEY", "CUSTOM_CONN_KEY", "OSEER_KEEP_ME")) {
+                dump.put(key, System.getenv(key) != null);
+            }
+            dump.put("cwd", Path.of("").toAbsolutePath().normalize().toString());
+            dump.put("repo_root_arg", repoRootArg == null ? "" : repoRootArg);
+            Files.writeString(Path.of(envDump), Json.writePretty(dump), StandardCharsets.UTF_8);
+        }
+        if (sleepArg != null) {
+            Thread.sleep(Long.parseLong(sleepArg));
+        }
+
+        if ("exit-fail".equals(mode)) {
+            System.err.println("simulated vendor CLI crash");
+            System.exit(1);
+        }
+        if ("dup-key".equals(mode)) {
+            System.out.println("{\"schemaVersion\":1,\"verdict\":\"ACCEPT\",\"verdict\":\"REJECT\"}");
+            return;
+        }
+
+        String prompt = promptFile == null ? "" : Files.readString(Path.of(promptFile), StandardCharsets.UTF_8);
+        Map<String, Object> template = extractLastJsonBlock(prompt);
+
+        if ("author-revise".equals(mode) || "author-rebut".equals(mode)) {
+            Map<String, Object> resp = new LinkedHashMap<>();
+            resp.put("schemaVersion", 1L);
+            resp.put("assignmentId", template.get("assignmentId"));
+            resp.put("decisionId", template.get("decisionId"));
+            resp.put("baseRevisionHash", template.get("baseRevisionHash"));
+            if ("author-revise".equals(mode)) {
+                resp.put("action", "REVISE");
+                resp.put("responses", List.of(Map.of(
+                        "findingId", "PLAN-01",
+                        "disposition", "ACCEPTED",
+                        "rationale", "Added pre-deployment backup step as requested.")));
+                resp.put("revisedPlanMarkdown", "# Plan\n\n- Step 1: take backup before deploy.\n");
+            } else {
+                resp.put("action", "REBUT");
+                resp.put("responses", List.of(Map.of(
+                        "findingId", "PLAN-01",
+                        "disposition", "REBUTTED",
+                        "rationale", "Stateless service requires no backup step.")));
+            }
+            printEnvelope(resp, modelReported);
+            return;
+        }
+
+        Map<String, Object> review = new LinkedHashMap<>();
+        review.put("schemaVersion", 1L);
+        review.put("assignmentId", template.get("assignmentId"));
+        review.put("decisionId", template.get("decisionId"));
+        review.put("revisionHash", template.get("revisionHash"));
+        review.put("rubricHash", template.get("rubricHash"));
+        review.put("contextHash", template.get("contextHash"));
+        review.put("evidenceRefs", List.of("PLAN-DOC"));
+
+        boolean r2 = callNum >= 2;
+        switch (mode) {
+            case "accept" -> {
+                review.put("verdict", "ACCEPT");
+                review.put("severity", "NONE");
+                review.put("reason", "Plan is sound and self-consistent.");
+            }
+            case "reject-then-accept" -> {
+                if (!r2) {
+                    review.put("verdict", "REJECT");
+                    review.put("severity", "HIGH");
+                    review.put("reason", "Missing pre-deployment backup step.");
+                    review.put("objection", "Deploying without a backup risks irreversible data loss.");
+                } else {
+                    review.put("verdict", "ACCEPT");
+                    review.put("severity", "NONE");
+                    review.put("reason", "Backup step added in Round 2.");
+                }
+            }
+            case "amend-then-reject" -> {
+                if (!r2) {
+                    review.put("verdict", "AMEND");
+                    review.put("severity", "HIGH");
+                    review.put("reason", "Backup step is required.");
+                    review.put("amendment", "Add a verified backup step before deployment.");
+                } else {
+                    review.put("verdict", "REJECT");
+                    review.put("severity", "HIGH");
+                    review.put("reason", "Rebuttal does not mitigate migration risk.");
+                    review.put("objection", "Database schema is stateful despite rebuttal.");
+                }
+            }
+            default -> throw new IllegalArgumentException("unknown stub mode: " + mode);
+        }
+        printEnvelope(review, modelReported);
+    }
+
+    private static void printEnvelope(Map<String, Object> payload, String modelReported) {
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        if (modelReported != null) {
+            envelope.put("model_reported", modelReported);
+        }
+        envelope.put("structuredOutput", payload);
+        System.out.println(Json.write(envelope));
+    }
+
+    private static Map<String, Object> extractLastJsonBlock(String markdown) {
+        Matcher matcher = Pattern.compile("```json\\R([\\s\\S]*?)\\R```").matcher(markdown);
+        String last = null;
+        while (matcher.find()) {
+            last = matcher.group(1);
+        }
+        if (last == null) throw new IllegalStateException("no ```json block found in prompt");
+        return Json.parseObjectStrict(last);
+    }
+
+    private static String flag(String[] args, String name) {
+        for (int i = 1; i + 1 < args.length; i++) {
+            if (name.equals(args[i])) return args[i + 1];
+        }
+        return null;
+    }
+}

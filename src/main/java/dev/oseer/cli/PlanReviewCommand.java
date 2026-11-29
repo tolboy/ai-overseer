@@ -1,13 +1,19 @@
 package dev.oseer.cli;
 
+import dev.oseer.config.Connection;
+import dev.oseer.config.Profile;
+import dev.oseer.config.UserConfig;
 import dev.oseer.planreview.PlanReviewBundle;
+import dev.oseer.planreview.PlanReviewCliAdapter;
 import dev.oseer.planreview.PlanReviewStore;
+import dev.oseer.process.ProcessRunner;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
@@ -15,8 +21,9 @@ import java.util.TreeSet;
 import static dev.oseer.cli.CliOptions.defaultRunId;
 
 /**
- * CLI entrypoint for {@code oseer plan-review export | import | status}.
- * Handles single-Markdown manual blind review export, strict raw-JSON import, and brief rendering.
+ * CLI entrypoint for {@code oseer plan-review export | import | status | run}.
+ * Handles single-Markdown manual blind review export/import, status inspection, and thin
+ * single-flight CLI auto-review with optional bounded Round-2 reconciliation.
  */
 final class PlanReviewCommand {
 
@@ -26,7 +33,13 @@ final class PlanReviewCommand {
     private static final Set<String> IMPORT_VALUE_FLAGS = Set.of(
             "--run-id", "--response", "--project", "--reviewer-claim");
     private static final Set<String> STATUS_VALUE_FLAGS = Set.of(
-            "--run-id", "--project");
+            "--run-id", "--project", "--store-dir");
+    private static final Set<String> RUN_VALUE_FLAGS = Set.of(
+            "--plan", "--project", "--store-dir", "--run-id", "--goal", "--goal-file", "--scope",
+            "--evidence-ref", "--max-rounds", "--reviewer-profile", "--author-profile",
+            "--author-vendor", "--home");
+    private static final Set<String> RUN_BOOL_FLAGS = Set.of(
+            "--allow-repo-read", "--permissive-provenance", "--require-subscription");
 
     private PlanReviewCommand() {}
 
@@ -40,8 +53,9 @@ final class PlanReviewCommand {
             case "export" -> exportCommand(args);
             case "import" -> importCommand(args);
             case "status" -> statusCommand(args);
+            case "run" -> runCommand(args);
             default -> throw new IllegalArgumentException(
-                    "plan-review expects export, import or status; got '" + subcommand + "'");
+                    "plan-review expects export, import, status or run; got '" + subcommand + "'");
         };
     }
 
@@ -98,13 +112,91 @@ final class PlanReviewCommand {
             CliHelp.printPlanReview();
             return 0;
         }
-        validateFlags(args, STATUS_VALUE_FLAGS, "plan-review status");
+        validateFlags(args, STATUS_VALUE_FLAGS, Set.of(), "plan-review status");
         String runId = option(args, "--run-id", null);
         if (runId == null || runId.isBlank()) {
             throw new IllegalArgumentException("plan-review status requires --run-id <id>");
         }
         Path project = Path.of(option(args, "--project", "."));
-        PlanReviewStore.OperationResult result = PlanReviewStore.status(project, runId);
+        String storeDirArg = option(args, "--store-dir", null);
+        Path storeRoot = storeDirArg == null || storeDirArg.isBlank() ? null : Path.of(storeDirArg);
+        PlanReviewStore.OperationResult result = PlanReviewStore.status(project, storeRoot, runId);
+        return CliOutput.report(result.report());
+    }
+
+    private static int runCommand(String[] args) throws Exception {
+        if (containsHelp(args)) {
+            CliHelp.printPlanReview();
+            return 0;
+        }
+        validateFlags(args, RUN_VALUE_FLAGS, RUN_BOOL_FLAGS, "plan-review run");
+        String planArg = option(args, "--plan", null);
+        String runIdArg = option(args, "--run-id", null);
+        if ((planArg == null || planArg.isBlank()) && (runIdArg == null || runIdArg.isBlank())) {
+            throw new IllegalArgumentException("plan-review run requires --plan <file.md> or an existing --run-id <id>");
+        }
+        String reviewerName = option(args, "--reviewer-profile", null);
+        if (reviewerName == null || reviewerName.isBlank()) {
+            throw new IllegalArgumentException("plan-review run requires --reviewer-profile <name>");
+        }
+        String authorName = option(args, "--author-profile", null);
+        String authorVendor = option(args, "--author-vendor", null);
+        String homeArg = option(args, "--home", null);
+        UserConfig user = homeArg == null || homeArg.isBlank()
+                ? UserConfig.load()
+                : UserConfig.load(Path.of(homeArg));
+        Profile reviewer = user.profiles().get(reviewerName);
+        if (reviewer == null) {
+            throw new IllegalArgumentException("unknown --reviewer-profile '" + reviewerName + "'");
+        }
+        Profile author = null;
+        if (authorName != null && !authorName.isBlank()) {
+            author = user.profiles().get(authorName);
+            if (author == null) {
+                throw new IllegalArgumentException("unknown --author-profile '" + authorName + "'");
+            }
+        }
+
+        Path project = Path.of(option(args, "--project", "."));
+        String storeDirArg = option(args, "--store-dir", null);
+        Path storeRoot = storeDirArg == null || storeDirArg.isBlank() ? null : Path.of(storeDirArg);
+        String runId = runIdArg == null || runIdArg.isBlank() ? defaultRunId() : runIdArg;
+        String scope = option(args, "--scope", PlanReviewBundle.DEFAULT_TARGET_SCOPE);
+        String goal = resolveGoal(args);
+        int maxRounds = parseMaxRounds(option(args, "--max-rounds", "1"));
+        List<String> extraRefs = repeatedOption(args, "--evidence-ref");
+        boolean allowRepoRead = hasFlag(args, "--allow-repo-read");
+        boolean strictProvenance = !hasFlag(args, "--permissive-provenance");
+        boolean requireSubscription = hasFlag(args, "--require-subscription");
+
+        Set<String> extraScrub = new LinkedHashSet<>();
+        if (user.connections() != null) {
+            for (Connection conn : user.connections().values()) {
+                if (conn != null && conn.apiKeyEnv() != null && !conn.apiKeyEnv().isBlank()) {
+                    extraScrub.add(conn.apiKeyEnv());
+                }
+            }
+        }
+
+        PlanReviewStore.OperationResult result = PlanReviewCliAdapter.run(
+                new PlanReviewCliAdapter.RunRequest(
+                        project,
+                        storeRoot,
+                        runId,
+                        planArg == null || planArg.isBlank() ? null : Path.of(planArg),
+                        goal,
+                        scope,
+                        extraRefs,
+                        maxRounds,
+                        reviewer,
+                        author,
+                        authorVendor,
+                        allowRepoRead,
+                        strictProvenance,
+                        requireSubscription,
+                        extraScrub,
+                        new ProcessRunner(),
+                        Instant.now()));
         return CliOutput.report(result.report());
     }
 
@@ -116,17 +208,35 @@ final class PlanReviewCommand {
     }
 
     private static void validateFlags(String[] args, Set<String> allowedValueFlags, String commandLabel) {
+        validateFlags(args, allowedValueFlags, Set.of(), commandLabel);
+    }
+
+    private static void validateFlags(String[] args, Set<String> allowedValueFlags,
+                                      Set<String> allowedBoolFlags, String commandLabel) {
         for (int index = 2; index < args.length; index++) {
             String token = args[index];
+            if (allowedBoolFlags.contains(token)) {
+                continue;
+            }
             if (!allowedValueFlags.contains(token)) {
+                Set<String> all = new TreeSet<>(allowedValueFlags);
+                all.addAll(allowedBoolFlags);
                 throw new IllegalArgumentException(commandLabel + " does not accept '" + token
-                        + "'; allowed flags: " + new TreeSet<>(allowedValueFlags));
+                        + "'; allowed flags: " + all);
             }
             if (index + 1 >= args.length) {
                 throw new IllegalArgumentException(commandLabel + ": " + token + " requires a value");
             }
             index++;
         }
+    }
+
+    private static boolean hasFlag(String[] args, String flag) {
+        for (int index = 2; index < args.length; index++) {
+            if (args[index].equals(flag)) return true;
+            if (RUN_VALUE_FLAGS.contains(args[index])) index++;
+        }
+        return false;
     }
 
     private static String resolveGoal(String[] args) throws IOException {
@@ -161,16 +271,26 @@ final class PlanReviewCommand {
 
     private static String option(String[] args, String flag, String fallback) {
         String value = fallback;
-        for (int index = 2; index + 1 < args.length; index += 2) {
-            if (args[index].equals(flag)) value = args[index + 1];
+        for (int index = 2; index < args.length; index++) {
+            String token = args[index];
+            if (RUN_BOOL_FLAGS.contains(token)) continue;
+            if (index + 1 < args.length) {
+                if (token.equals(flag)) value = args[index + 1];
+                index++;
+            }
         }
         return value;
     }
 
     private static List<String> repeatedOption(String[] args, String flag) {
         List<String> values = new ArrayList<>();
-        for (int index = 2; index + 1 < args.length; index += 2) {
-            if (args[index].equals(flag)) values.add(args[index + 1]);
+        for (int index = 2; index < args.length; index++) {
+            String token = args[index];
+            if (RUN_BOOL_FLAGS.contains(token)) continue;
+            if (index + 1 < args.length) {
+                if (token.equals(flag)) values.add(args[index + 1]);
+                index++;
+            }
         }
         return values;
     }

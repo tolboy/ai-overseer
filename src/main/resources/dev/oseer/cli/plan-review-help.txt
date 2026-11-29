@@ -1,7 +1,8 @@
-usage: oseer plan-review <export | import | status> [options]
+usage: oseer plan-review <export | import | status | run> [options]
 
-Manual blind cross-vendor review for a single Markdown plan (PLAN-01).
-Never calls models automatically, never modifies the source plan, and never lands changes.
+Blind cross-vendor review for a single Markdown plan (PLAN-01).
+Manual export/import never calls models automatically; `run` uses a thin single-flight
+CLI adapter (no retries, no failover, unsettled intent -> HOLD) and never lands changes.
 
   oseer plan-review export --plan FILE [options]
     Snapshot exact UTF-8 bytes of FILE, compute revisionHash and contextHash,
@@ -28,5 +29,22 @@ Never calls models automatically, never modifies the source plan, and never land
     --project DIR           project root holding .oseer/runs (default: .)
     --reviewer-claim TEXT   optional declared reviewer metadata (unverified claim)
 
-  oseer plan-review status --run-id ID [--project DIR]
+  oseer plan-review run (--plan FILE | --run-id ID) --reviewer-profile NAME [options]
+    Execute bounded single-flight automated CLI review (<= 1 launch in R1, <= 3 in R1+R2).
+    Scrubs provider API keys when profile declares auth_mode: subscription.
+
+    --plan FILE               new UTF-8 Markdown plan to export and review
+    --run-id ID               run id (new or already exported)
+    --reviewer-profile NAME   verified read-only direct CLI profile for review (required)
+    --author-profile NAME     optional verified direct CLI profile for Round-2 reconciliation
+    --author-vendor VENDOR    optional declared author vendor for cross-vendor check
+    --max-rounds 1|2          1 for R1 only (default), 2 for optional bounded R2
+    --project DIR             project root (default: .)
+    --store-dir DIR           custom storage root (required outside checkout with --allow-repo-read)
+    --home DIR                override ~/.oseer config home
+    --allow-repo-read         allow reviewer to read checkout (requires --store-dir outside checkout)
+    --permissive-provenance   accept unproven/missing model_reported instead of holding
+    --require-subscription    refuse profiles that do not declare auth_mode: subscription
+
+  oseer plan-review status --run-id ID [--project DIR] [--store-dir DIR]
     Verify saved export integrity and print the current evaluation status and brief paths.

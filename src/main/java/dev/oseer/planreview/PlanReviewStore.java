@@ -61,6 +61,18 @@ public final class PlanReviewStore {
 
     /** Export using explicit structural schema bytes (used by tests verifying saved-schema pinning). */
     public static OperationResult exportManual(ExportRequest request, byte[] schemaBytes) throws IOException {
+        return exportInto(request, null, "manual", schemaBytes);
+    }
+
+    static Path resolveRunDir(Path projectRoot, Path storeRoot, String runId) {
+        if (storeRoot != null) {
+            return storeRoot.toAbsolutePath().normalize().resolve(runId);
+        }
+        return projectRoot.toAbsolutePath().normalize().resolve(".oseer").resolve("runs").resolve(runId);
+    }
+
+    static OperationResult exportInto(ExportRequest request, Path storeRoot, String mode,
+                                      byte[] schemaBytes) throws IOException {
         if (schemaBytes == null || schemaBytes.length == 0) {
             throw new IllegalArgumentException("schema bytes must not be empty");
         }
@@ -85,8 +97,7 @@ public final class PlanReviewStore {
             return fail("plan_file_empty", "plan file contains only whitespace: " + request.planFile(), request.runId());
         }
 
-        Path projectRoot = request.projectRoot().toAbsolutePath().normalize();
-        Path runDir = projectRoot.resolve(".oseer").resolve("runs").resolve(request.runId());
+        Path runDir = resolveRunDir(request.projectRoot(), storeRoot, request.runId());
         Path planReviewDir = runDir.resolve("plan-review");
         Path lockAnchor = planReviewDir.resolve("manifest.json");
         Instant timestamp = request.now() == null ? Instant.now() : request.now();
@@ -96,6 +107,7 @@ public final class PlanReviewStore {
         String goal = request.goal() == null ? "" : request.goal().strip();
         List<String> inventory = PlanReviewBundle.normalizeInventory(request.extraEvidenceRefs());
         String planFilename = request.planFile().getFileName().toString();
+        String expectedTransport = mode == null || mode.isBlank() ? "manual" : mode;
 
         return JsonFile.underExclusiveLock(lockAnchor, PlanReviewBundle.LOCK_NAME, () -> {
             Path roundDir = planReviewDir.resolve("round-1");
@@ -115,7 +127,7 @@ public final class PlanReviewStore {
             runManifest.put("runId", request.runId());
             runManifest.put("currentRound", 1L);
             runManifest.put("maxRounds", (long) request.maxRounds());
-            runManifest.put("mode", "manual");
+            runManifest.put("mode", expectedTransport);
             runManifest.put("createdAt", timestamp.toString());
             try {
                 JsonFile.writeOnceBytesAtomically(lockAnchor, PlanReviewBundle.canonicalJsonBytes(runManifest));
@@ -142,7 +154,7 @@ public final class PlanReviewStore {
             String assignmentId = PlanReviewBundle.opaqueAssignmentId(request.runId(), 1, contextHash);
             Map<String, Object> assignment = PlanReviewBundle.buildAssignment(
                     request.runId(), 1, assignmentId, PlanReviewBundle.DECISION_ID,
-                    revisionHash, rubricHash, contextHash, targetScope, "manual", inventory);
+                    revisionHash, rubricHash, contextHash, targetScope, expectedTransport, inventory);
             byte[] assignmentBytes = PlanReviewBundle.canonicalJsonBytes(assignment);
             String assignmentHash = PlanReviewBundle.sha256Hex(assignmentBytes);
 
@@ -346,30 +358,57 @@ public final class PlanReviewStore {
     }
 
     public static OperationResult status(Path projectRoot, String runId) throws IOException {
+        return status(projectRoot, null, runId);
+    }
+
+    public static OperationResult status(Path projectRoot, Path storeRoot, String runId) throws IOException {
         PlanReviewBundle.requireValidRunId(runId);
-        Path normalizedRoot = projectRoot.toAbsolutePath().normalize();
-        Path planReviewDir = normalizedRoot.resolve(".oseer").resolve("runs").resolve(runId).resolve("plan-review");
+        Path planReviewDir = resolveRunDir(projectRoot, storeRoot, runId).resolve("plan-review");
         Path lockAnchor = planReviewDir.resolve("manifest.json");
         if (!Files.exists(planReviewDir)) {
             return fail("run_not_found", "plan-review run not found: " + runId, runId);
         }
         return JsonFile.underExclusiveLock(lockAnchor, PlanReviewBundle.LOCK_NAME, () -> {
-            Path roundDir = planReviewDir.resolve("round-1");
+            Path round2Dir = planReviewDir.resolve("round-2");
+            boolean hasRound2 = Files.isDirectory(round2Dir);
+            int activeRound = hasRound2 ? 2 : 1;
+            Path roundDir = hasRound2 ? round2Dir : planReviewDir.resolve("round-1");
+
+            // Round-2 author dispatch may be unsettled before round-2/export-ready.json exists.
+            if (hasRound2 && !Files.isRegularFile(roundDir.resolve(PlanReviewBundle.READY_FILE))
+                    && hasUnsettledAuthorIntent(roundDir)) {
+                List<Map<String, Object>> diag = loadDiagnostics(roundDir);
+                PlanReviewEvaluator.Evaluation holdEval = PlanReviewEvaluator.evaluate(
+                        new PlanReviewEvaluator.Input(true, true, List.of(), diag.size(), 2, 2, false));
+                Map<String, Object> report = new LinkedHashMap<>();
+                report.put("ok", true);
+                report.put("code", "ok");
+                report.put("run_id", runId);
+                report.put("round", 2L);
+                report.put("status", holdEval.status().name());
+                report.put("reason", "author_intent_without_terminal_response");
+                report.put("conflict", false);
+                report.put("receipt_count", 0L);
+                report.put("evaluation", holdEval.toMap());
+                return new OperationResult(true, "ok", null, report);
+            }
+
             LoadedExport loaded = loadVerifiedExport(roundDir, runId);
             if (!loaded.ok()) {
                 return fail(loaded.errorCode(), loaded.errorMessage(), runId);
             }
             List<Map<String, Object>> receipts = loadAcceptedReceipts(roundDir);
             List<Map<String, Object>> diagnostics = loadDiagnostics(roundDir);
+            boolean pendingIntent = hasUnsettledReviewerIntent(roundDir) || hasUnsettledAuthorIntent(roundDir);
             PlanReviewEvaluator.Evaluation evaluation = PlanReviewEvaluator.evaluate(
-                    new PlanReviewEvaluator.Input(true, false, receipts, diagnostics.size(),
-                            1, loaded.maxRounds(), false));
+                    new PlanReviewEvaluator.Input(true, pendingIntent, receipts, diagnostics.size(),
+                            activeRound, loaded.maxRounds(), false));
 
             Map<String, Object> report = new LinkedHashMap<>();
             report.put("ok", true);
             report.put("code", "ok");
             report.put("run_id", runId);
-            report.put("round", 1L);
+            report.put("round", (long) activeRound);
             report.put("status", evaluation.status().name());
             report.put("reason", evaluation.reason());
             report.put("conflict", evaluation.conflict());
@@ -383,7 +422,17 @@ public final class PlanReviewStore {
         });
     }
 
-    private record LoadedExport(
+    static boolean hasUnsettledReviewerIntent(Path roundDir) {
+        return Files.isRegularFile(roundDir.resolve(PlanReviewBundle.INTENT_FILE))
+                && !Files.isRegularFile(roundDir.resolve("receipt.json"));
+    }
+
+    static boolean hasUnsettledAuthorIntent(Path roundDir) {
+        return Files.isRegularFile(roundDir.resolve(PlanReviewBundle.AUTHOR_INTENT_FILE))
+                && !Files.isRegularFile(roundDir.resolve(PlanReviewBundle.AUTHOR_RECEIPT_FILE));
+    }
+
+    record LoadedExport(
             boolean ok,
             String errorCode,
             String errorMessage,
@@ -395,7 +444,7 @@ public final class PlanReviewStore {
             int maxRounds) {}
 
     @SuppressWarnings("unchecked")
-    private static LoadedExport loadVerifiedExport(Path roundDir, String runId) throws IOException {
+    static LoadedExport loadVerifiedExport(Path roundDir, String runId) throws IOException {
         Path readyPath = roundDir.resolve(PlanReviewBundle.READY_FILE);
         if (!Files.isRegularFile(readyPath)) {
             return new LoadedExport(false, "export_incomplete",
@@ -500,7 +549,7 @@ public final class PlanReviewStore {
         return receipt;
     }
 
-    private static List<Map<String, Object>> loadAcceptedReceipts(Path roundDir) throws IOException {
+    static List<Map<String, Object>> loadAcceptedReceipts(Path roundDir) throws IOException {
         List<Map<String, Object>> receipts = new ArrayList<>();
         Path primary = roundDir.resolve("receipt.json");
         if (Files.isRegularFile(primary)) {
@@ -520,7 +569,7 @@ public final class PlanReviewStore {
         return receipts;
     }
 
-    private static List<Map<String, Object>> loadDiagnostics(Path roundDir) throws IOException {
+    static List<Map<String, Object>> loadDiagnostics(Path roundDir) throws IOException {
         List<Map<String, Object>> diagnostics = new ArrayList<>();
         Path diagDir = roundDir.resolve("diagnostics");
         if (!Files.isDirectory(diagDir)) return diagnostics;
@@ -535,16 +584,16 @@ public final class PlanReviewStore {
         return diagnostics;
     }
 
-    private static void saveDiagnostic(Path roundDir, int sequence, Map<String, Object> diagnostic) throws IOException {
+    static void saveDiagnostic(Path roundDir, int sequence, Map<String, Object> diagnostic) throws IOException {
         Path diagDir = roundDir.resolve("diagnostics");
         Files.createDirectories(diagDir);
         String filename = String.format("import-%04d.json", sequence);
         JsonFile.writeOnceBytesAtomically(diagDir.resolve(filename), PlanReviewBundle.canonicalJsonBytes(diagnostic));
     }
 
-    private record BriefPaths(Path json, Path markdown) {}
+    record BriefPaths(Path json, Path markdown) {}
 
-    private static BriefPaths writeBriefs(
+    static BriefPaths writeBriefs(
             Path roundDir, String runId, int round,
             Map<String, Object> contextManifest, Map<String, Object> assignment,
             Map<String, Object> origin, PlanReviewEvaluator.Evaluation evaluation,
@@ -559,7 +608,7 @@ public final class PlanReviewStore {
         return new BriefPaths(jsonPath, mdPath);
     }
 
-    private static OperationResult fail(String code, String message, String runId) {
+    static OperationResult fail(String code, String message, String runId) {
         Map<String, Object> report = new LinkedHashMap<>();
         report.put("ok", false);
         report.put("code", code);

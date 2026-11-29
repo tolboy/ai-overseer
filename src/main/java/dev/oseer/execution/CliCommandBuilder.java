@@ -22,11 +22,22 @@ import java.util.Map;
  * Expands vendor CLI command templates, resolves Windows executables safely, attaches
  * image/evidence paths, and validates argument deliverability before process launch.
  */
-final class CliCommandBuilder {
+public final class CliCommandBuilder {
 
     private static final OseerLog LOG = OseerLog.of(CliCommandBuilder.class);
 
-    record BuiltCommand(
+    /** Minimal standalone CLI launch inputs decoupled from {@link RoleExecutor.Request}. */
+    public record StandaloneRequest(
+            Profile profile,
+            Path workingDirectory,
+            Path promptFile,
+            Path schemaFile,
+            Path repoRoot,
+            Path evidenceDirectory,
+            String runId,
+            String taskId) {}
+
+    public record BuiltCommand(
             List<String> command,
             List<String> attached,
             List<String> attachmentsOffered,
@@ -34,49 +45,72 @@ final class CliCommandBuilder {
             String stdinText,
             Map<String, Object> deliverabilityCheck) {
 
-        boolean deliverable() {
+        public boolean deliverable() {
             return !Boolean.FALSE.equals(deliverabilityCheck.get("deliverable"));
         }
     }
 
     private CliCommandBuilder() {}
 
+    /** Build a standalone CLI invocation without tying the caller to a task checkout or RoleRunner. */
+    public static BuiltCommand buildStandalone(StandaloneRequest request) throws Exception {
+        Preconditions.requireNonNull(request, "request");
+        Preconditions.requireNonNull(request.profile(), "profile");
+        Preconditions.requireNonNull(request.workingDirectory(), "workingDirectory");
+        Preconditions.requireNonNull(request.promptFile(), "promptFile");
+        Path workDir = request.workingDirectory().toAbsolutePath().normalize();
+        Path repoRoot = request.repoRoot() == null ? workDir : request.repoRoot().toAbsolutePath().normalize();
+        Path evidenceDir = request.evidenceDirectory() == null
+                ? workDir : request.evidenceDirectory().toAbsolutePath().normalize();
+        return buildCore(request.profile(), workDir, request.promptFile(), request.schemaFile(),
+                repoRoot, evidenceDir, request.runId() == null ? "" : request.runId(),
+                request.taskId() == null ? "" : request.taskId(), List.of());
+    }
+
     static BuiltCommand build(RoleExecutor.Request request, Path runDirectory) throws Exception {
-        Profile profile = request.profile();
+        return buildCore(request.profile(), request.projectRoot(), request.promptFile(), request.schemaFile(),
+                request.projectRoot(), runDirectory.resolve("screenshots"),
+                request.runId(), request.task().id(),
+                request.attachments() == null ? List.of() : request.attachments());
+    }
+
+    private static BuiltCommand buildCore(
+            Profile profile, Path workingDirectory, Path promptFile, Path schemaFile,
+            Path repoRoot, Path evidenceDirectory, String runId, String taskId,
+            List<Path> attachments) throws Exception {
         String schemaJson = "";
-        if (request.schemaFile() != null && Files.isRegularFile(request.schemaFile())) {
-            schemaJson = Json.write(Json.parse(Files.readString(request.schemaFile())));
+        if (schemaFile != null && Files.isRegularFile(schemaFile)) {
+            schemaJson = Json.write(Json.parse(Files.readString(schemaFile)));
         }
         Map<String, String> argumentValues = new LinkedHashMap<>();
-        argumentValues.put("prompt_file", request.promptFile().toAbsolutePath().toString());
-        argumentValues.put("prompt", Files.readString(request.promptFile()));
+        argumentValues.put("prompt_file", promptFile.toAbsolutePath().toString());
+        argumentValues.put("prompt", Files.readString(promptFile));
         argumentValues.put("schema_json", schemaJson);
-        argumentValues.put("repo_root", request.projectRoot().toAbsolutePath().toString());
-        argumentValues.put("run_id", request.runId());
-        argumentValues.put("task_id", request.task().id());
+        argumentValues.put("repo_root", repoRoot.toAbsolutePath().normalize().toString());
+        argumentValues.put("run_id", runId);
+        argumentValues.put("task_id", taskId);
         argumentValues.put("model", profile.model() == null ? "" : profile.model());
         argumentValues.put("effort", profile.effort() == null ? "" : profile.effort());
         argumentValues.put("mcp_config", profile.mcpConfig() == null ? "" : profile.mcpConfig());
-        argumentValues.put("evidence_dir", runDirectory.resolve("screenshots")
-                .toAbsolutePath().normalize().toString());
+        argumentValues.put("evidence_dir", evidenceDirectory.toAbsolutePath().normalize().toString());
 
         List<String> command = new ArrayList<>();
-        command.add(resolveExecutable(profile.command(), request.projectRoot(), Duration.ofSeconds(10)));
+        command.add(resolveExecutable(profile.command(), workingDirectory, Duration.ofSeconds(10)));
         for (String argument : profile.args()) {
             command.add(PromptRenderer.render(argument, argumentValues, "profile " + profile.name() + " args"));
         }
 
         List<String> attached = new ArrayList<>();
-        if (profile.attachmentFlag() != null && request.attachments() != null) {
-            for (Path attachment : request.attachments()) {
+        if (profile.attachmentFlag() != null && attachments != null) {
+            for (Path attachment : attachments) {
                 if (!Files.isRegularFile(attachment)) continue;
                 command.add(profile.attachmentFlag());
                 command.add(attachment.toAbsolutePath().toString());
                 attached.add(attachment.toAbsolutePath().toString());
             }
         }
-        List<String> offered = request.attachments() == null ? List.of()
-                : request.attachments().stream().map(path -> path.toAbsolutePath().toString()).toList();
+        List<String> offered = attachments == null ? List.of()
+                : attachments.stream().map(path -> path.toAbsolutePath().toString()).toList();
         String promptText = argumentValues.get("prompt");
         List<String> sanitized = command.stream()
                 .map(part -> part.equals(promptText) ? "<prompt>" : part).toList();

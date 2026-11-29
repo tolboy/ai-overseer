@@ -53,7 +53,8 @@ public record Profile(
         String harness,
         ApiSettings apiSettings,
         CliService cliService,
-        Integer stallSeconds) {
+        Integer stallSeconds,
+        String authMode) {
 
     /**
      * The service and account a CLI profile authenticates against. Null for legacy files that
@@ -61,6 +62,23 @@ public record Profile(
      * an explicit mapping. Never derived from the model developer.
      */
     public record CliService(String service, String account) {}
+
+    /** Source compatibility for callers written before explicit auth_mode. */
+    public Profile(String name, String role, String vendor, String model, String effort,
+                   String command, List<String> args, boolean readOnly, long wallClockMinutes,
+                   Double maxCostUsd, String promptTemplate, String jsonSchema, boolean enforceSchema,
+                   List<String> requiredArtifactFields, List<String> quotaSignatures,
+                   String promptDelivery, String attachmentFlag, VisionCapability vision,
+                   String runner, String endpoint, String apiKeyEnv, String verificationProbe,
+                   List<String> verificationChecks, boolean verified, String mcpConfig,
+                   String verificationExpect, String harness, ApiSettings apiSettings,
+                   CliService cliService, Integer stallSeconds) {
+        this(name, role, vendor, model, effort, command, args, readOnly, wallClockMinutes,
+                maxCostUsd, promptTemplate, jsonSchema, enforceSchema, requiredArtifactFields,
+                quotaSignatures, promptDelivery, attachmentFlag, vision, runner, endpoint, apiKeyEnv,
+                verificationProbe, verificationChecks, verified, mcpConfig, verificationExpect, harness,
+                apiSettings, cliService, stallSeconds, null);
+    }
 
     /** Source compatibility for callers written before service bindings. */
     public Profile(String name, String role, String vendor, String model, String effort,
@@ -75,7 +93,7 @@ public record Profile(
                 maxCostUsd, promptTemplate, jsonSchema, enforceSchema, requiredArtifactFields,
                 quotaSignatures, promptDelivery, attachmentFlag, vision, runner, endpoint, apiKeyEnv,
                 verificationProbe, verificationChecks, verified, mcpConfig, verificationExpect, harness,
-                apiSettings, null, null);
+                apiSettings, null, null, null);
     }
 
     /** Connection metadata contains references only; never a credential value. */
@@ -174,13 +192,26 @@ public record Profile(
         return null;
     }
 
+    /** Explicit auth mode declared on the profile, or inferred for API/harness/local runners. */
+    public String effectiveAuthMode() {
+        if (authMode != null) return authMode;
+        if ("api".equals(runner) || harness != null) return "connection";
+        if ("local".equals(runner)) return "api_env";
+        return null;
+    }
+
+    /** True only when the profile explicitly declares subscription authentication. */
+    public boolean isSubscriptionAuth() {
+        return "subscription".equals(authMode);
+    }
+
     /** The same profile with an explicit stall bound. Zero disables it. */
     public Profile withStallSeconds(Integer seconds) {
         return new Profile(name, role, vendor, model, effort, command, args, readOnly, wallClockMinutes,
                 maxCostUsd, promptTemplate, jsonSchema, enforceSchema, requiredArtifactFields,
                 quotaSignatures, promptDelivery, attachmentFlag, vision, runner, endpoint, apiKeyEnv,
                 verificationProbe, verificationChecks, verified, mcpConfig, verificationExpect, harness,
-                apiSettings, cliService, seconds);
+                apiSettings, cliService, seconds, authMode);
     }
     @Override public boolean verified() {
         // A hand-written stamp cannot make a coding harness eligible. Tool-loop proof is separate.
@@ -200,7 +231,7 @@ public record Profile(
         return new Profile(name, role, vendor, model, effort, command, args, readOnly, wallClockMinutes,
                 maxCostUsd, promptTemplate, jsonSchema, enforceSchema, requiredArtifactFields,
                 quotaSignatures, promptDelivery, attachmentFlag, vision, runner, endpoint, apiKeyEnv,
-                verificationProbe, verificationChecks, false, mcpConfig, verificationExpect, harness, probe, cliService, stallSeconds);
+                verificationProbe, verificationChecks, false, mcpConfig, verificationExpect, harness, probe, cliService, stallSeconds, authMode);
     }
 
     /** Effective identity for independence; the legacy label remains in historical evidence. */
@@ -239,14 +270,14 @@ public record Profile(
                 wallClockMinutes, maxCostUsd, promptTemplate, jsonSchema, enforceSchema,
                 requiredArtifactFields, quotaSignatures, promptDelivery, attachmentFlag, vision,
                 runner, boundEndpoint, connection.apiKeyEnv(), verificationProbe,
-                verificationChecks, verified, mcpConfig, verificationExpect, harness, settings, cliService, stallSeconds);
+                verificationChecks, verified, mcpConfig, verificationExpect, harness, settings, cliService, stallSeconds, authMode);
         boolean checked = verified
                 && bound.apiFingerprint().equals(settings.verificationFingerprint());
         return new Profile(name, role, vendor, model, effort, command, args, readOnly,
                 wallClockMinutes, maxCostUsd, promptTemplate, jsonSchema, enforceSchema,
                 requiredArtifactFields, quotaSignatures, promptDelivery, attachmentFlag, vision,
                 runner, boundEndpoint, connection.apiKeyEnv(), verificationProbe,
-                verificationChecks, checked, mcpConfig, verificationExpect, harness, settings, cliService, stallSeconds);
+                verificationChecks, checked, mcpConfig, verificationExpect, harness, settings, cliService, stallSeconds, authMode);
     }
 
     /** Changes to model, endpoint, adapter or output bound invalidate API verification. */
@@ -316,7 +347,7 @@ public record Profile(
         return new Profile(name, role, vendor, model, effort, command, args, readOnly, wallClockMinutes,
                 maxCostUsd, promptTemplate, jsonSchema, enforceSchema, requiredArtifactFields,
                 quotaSignatures, promptDelivery, attachmentFlag, vision, runner, endpoint, apiKeyEnv,
-                verificationProbe, verificationChecks, verified, resolved, verificationExpect, harness, apiSettings, cliService, stallSeconds);
+                verificationProbe, verificationChecks, verified, resolved, verificationExpect, harness, apiSettings, cliService, stallSeconds, authMode);
     }
 
     /** Effort for one dispatch. Does not rewrite the home file or drop {@code verified_on}. */
@@ -324,7 +355,7 @@ public record Profile(
         return new Profile(name, role, vendor, model, next, command, args, readOnly, wallClockMinutes,
                 maxCostUsd, promptTemplate, jsonSchema, enforceSchema, requiredArtifactFields,
                 quotaSignatures, promptDelivery, attachmentFlag, vision, runner, endpoint, apiKeyEnv,
-                verificationProbe, verificationChecks, verified, mcpConfig, verificationExpect, harness, apiSettings, cliService, stallSeconds);
+                verificationProbe, verificationChecks, verified, mcpConfig, verificationExpect, harness, apiSettings, cliService, stallSeconds, authMode);
     }
 
     /**
@@ -345,7 +376,7 @@ public record Profile(
                 wallClockMinutes, maxCostUsd, promptTemplate, jsonSchema, enforceSchema,
                 requiredArtifactFields, quotaSignatures, "workspace_file", attachmentFlag,
                 vision, "orca", endpoint, apiKeyEnv, verificationProbe, verificationChecks,
-                verified, mcpConfig, verificationExpect, null, null, cliService, stallSeconds);
+                verified, mcpConfig, verificationExpect, null, null, cliService, stallSeconds, authMode);
     }
 
     private static final Set<String> TOP_LEVEL = Set.of(
@@ -353,7 +384,7 @@ public record Profile(
             "limits", "prompt_template", "json_schema", "enforce_schema", "artifact", "quota",
             "prompt_delivery", "attachments", "capabilities", "runner", "endpoint", "api_key_env",
             "verification", "notes", "mcp", "connection", "model_vendor", "harness", "harness_executable",
-            "service", "account", "api_context");
+            "service", "account", "api_context", "auth_mode");
     private static final Set<String> MCP = Set.of("config", "note");
     private static final Set<String> LIMITS = Set.of("wall_clock_minutes", "max_cost_usd", "max_output_tokens",
             "max_requests", "max_turns", "stall_seconds");
@@ -399,6 +430,7 @@ public record Profile(
      * dispatch and never written to evidence.
      */
     public static final Set<String> RUNNERS = Set.of("direct", "orca", "local", "api");
+    public static final Set<String> AUTH_MODES = Set.of("subscription", "api_env", "connection");
     public static final Set<String> VISION_DELIVERIES = Set.of("cli_attachment", "workspace_file");
     public static final Set<String> CAPABILITY_VERIFICATION = Set.of("required");
 
@@ -439,7 +471,7 @@ public record Profile(
         return new Profile(name, role, vendor, model, effort, command, args, readOnly, bounded,
                 maxCostUsd, promptTemplate, jsonSchema, enforceSchema, requiredArtifactFields,
                 quotaSignatures, promptDelivery, attachmentFlag, vision, runner, endpoint, apiKeyEnv,
-                verificationProbe, verificationChecks, verified, mcpConfig, verificationExpect, harness, scoped, cliService, stallSeconds);
+                verificationProbe, verificationChecks, verified, mcpConfig, verificationExpect, harness, scoped, cliService, stallSeconds, authMode);
     }
 
     public boolean hasVerifiedVision() {
@@ -709,6 +741,20 @@ public record Profile(
         } else if (connection != null || modelVendor != null || limits.has("max_output_tokens")) {
             root.collector().add("connection, model_vendor and max_output_tokens require runner: api or harness: opencode");
         }
+        String authMode = root.optString("auth_mode", null);
+        if (authMode != null) {
+            if (!AUTH_MODES.contains(authMode)) {
+                root.collector().add("auth_mode must be one of " + AUTH_MODES + ", got '" + authMode + "'");
+            } else if ("connection".equals(authMode) && !("api".equals(runner) || opencode)) {
+                root.collector().add("auth_mode: connection requires runner: api or harness: opencode");
+            } else if ("subscription".equals(authMode)
+                    && (!"direct".equals(runner) && !"orca".equals(runner) || opencode)) {
+                root.collector().add("auth_mode: subscription applies only to direct or orca CLI profiles");
+            } else if ("api_env".equals(authMode)
+                    && (!"direct".equals(runner) && !"local".equals(runner) || opencode)) {
+                root.collector().add("auth_mode: api_env applies only to direct CLI or local HTTP profiles");
+            }
+        }
         String service = root.optString("service", null);
         String account = root.optString("account", null);
         CliService cliService = null;
@@ -813,7 +859,7 @@ public record Profile(
                 connects ? new ApiSettings(connection, canonicalVendor(modelVendor),
                         maxOutputTokens, connectionFingerprint, null, null, harnessExecutable, wallClock,
                         maxRequests, apiContext) : null,
-                cliService, stallSeconds);
+                cliService, stallSeconds, authMode);
     }
 
     /**

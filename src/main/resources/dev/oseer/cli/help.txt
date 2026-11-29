@@ -72,8 +72,11 @@
                 oseer plan-review import --run-id ID --response FILE [--reviewer-claim TEXT]
                                          strictly validate raw JSON reply against the saved run,
                                          record immutable receipt/conflict, render decision-brief
-                oseer plan-review status --run-id ID
+                oseer plan-review status --run-id ID [--store-dir DIR]
                                          verify saved export integrity and report current status
+                oseer plan-review run --plan FILE --reviewer-profile NAME [--max-rounds 1|2]
+                                         run single-flight CLI plan review (intent -> HOLD, no retries,
+                                         auth_mode: subscription env scrubbing, optional bounded R2)
                 oseer validate <task>       validate and resolve the project task contract
                 oseer recover [--confirm-stopped]
                                          inspect stopped vendor receipts and release a crash fence;

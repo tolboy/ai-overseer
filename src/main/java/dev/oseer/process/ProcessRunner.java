@@ -214,9 +214,17 @@ public final class ProcessRunner {
     public Result run(List<String> command, Path workingDirectory, Duration timeout, int captureBytes,
                       String stdinText, Path stdoutFile, Path stderrFile)
             throws IOException, InterruptedException {
+        return run(command, workingDirectory, timeout, captureBytes, stdinText, stdoutFile, stderrFile, null);
+    }
+
+    /** Same bounded spool capture as above, with an optional idle/stall bound for standalone CLIs. */
+    public Result run(List<String> command, Path workingDirectory, Duration timeout, int captureBytes,
+                      String stdinText, Path stdoutFile, Path stderrFile, Duration idle)
+            throws IOException, InterruptedException {
         try (OutputStream stdout = Files.newOutputStream(stdoutFile);
              OutputStream stderr = Files.newOutputStream(stderrFile)) {
-            return runCaptured(command, workingDirectory, timeout, captureBytes, stdinText, stdout, stderr, DEFAULT_RAW_BYTES, false, null);
+            return runCaptured(command, workingDirectory, timeout, captureBytes, stdinText,
+                    stdout, stderr, DEFAULT_RAW_BYTES, false, idle);
         }
     }
 
