@@ -77,6 +77,10 @@
                 oseer plan-review run --plan FILE --reviewer-profile NAME [--max-rounds 1|2]
                                          run single-flight CLI plan review (intent -> HOLD, no retries,
                                          auth_mode: subscription env scrubbing, optional bounded R2)
+                oseer plan-review admit --profile NAME
+                                         stamp a profile for auto plan-review on this OS
+                oseer plan-review decide --run-id ID --action abandon
+                                         archive an unsettled HOLD so a later run may launch
                 oseer validate <task>       validate and resolve the project task contract
                 oseer recover [--confirm-stopped]
                                          inspect stopped vendor receipts and release a crash fence;

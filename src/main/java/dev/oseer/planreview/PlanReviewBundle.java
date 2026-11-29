@@ -16,6 +16,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 /**
  * Deterministic manifest, rubric, opaque assignment identity, hashing, and blind Round-1 prompt
@@ -39,6 +40,8 @@ public final class PlanReviewBundle {
     public static final String STRUCTURAL_SCHEMA_RESOURCE =
             "/dev/oseer/planreview/plan-review-response.structural.json";
     public static final String RUN_ID_REGEX = "[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}";
+    /** Marker on receipts this controller published. A file without it is not an accepted review. */
+    public static final String PUBLISHER = "oseer-plan-review";
 
     private PlanReviewBundle() {}
 
@@ -102,11 +105,12 @@ public final class PlanReviewBundle {
         rubric.put("targetScope", targetScope);
         rubric.put("requiredSlots", 1L);
         rubric.put("maxRounds", (long) maxRounds);
-        rubric.put("blockingPolicy", Map.of(
-                "rejectAlwaysBlocks", true,
-                "amendBlockingSeverities", List.of("MEDIUM", "HIGH", "CRITICAL"),
-                "needsSpikeStopsForExperiment", true,
-                "abstainYieldsIncomplete", true));
+        Map<String, Object> policy = new LinkedHashMap<>();
+        policy.put("rejectAlwaysBlocks", true);
+        policy.put("amendBlockingSeverities", List.of("MEDIUM", "HIGH", "CRITICAL"));
+        policy.put("needsSpikeStopsForExperiment", true);
+        policy.put("abstainYieldsIncomplete", true);
+        rubric.put("blockingPolicy", policy);
         return rubric;
     }
 
@@ -166,6 +170,31 @@ public final class PlanReviewBundle {
         return (Json.writePretty(object) + "\n").getBytes(StandardCharsets.UTF_8);
     }
 
+    /** Object-key order is not part of the review. Arrays keep their order. */
+    public static byte[] canonicalPayloadBytes(Object value) {
+        return Json.write(canonicalize(value)).getBytes(StandardCharsets.UTF_8);
+    }
+
+    public static String canonicalPayloadSha256(Object value) {
+        return sha256Hex(canonicalPayloadBytes(value));
+    }
+
+    private static Object canonicalize(Object value) {
+        if (value instanceof Map<?, ?> map) {
+            Map<String, Object> sorted = new TreeMap<>();
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                sorted.put(String.valueOf(entry.getKey()), canonicalize(entry.getValue()));
+            }
+            return sorted;
+        }
+        if (value instanceof List<?> list) {
+            List<Object> copy = new ArrayList<>(list.size());
+            for (Object item : list) copy.add(canonicalize(item));
+            return copy;
+        }
+        return value;
+    }
+
     /**
      * Render a self-contained blind Round-1 prompt from the saved snapshot and assignment.
      * Embeds a ready-to-fill JSON binding block with exact IDs and hashes so the operator can
@@ -173,7 +202,8 @@ public final class PlanReviewBundle {
      */
     public static String renderBlindPrompt(
             String planContent, String goal, String targetScope,
-            Map<String, Object> assignment, List<String> evidenceInventory) {
+            Map<String, Object> assignment, List<String> evidenceInventory,
+            Map<String, Object> rubric) {
         Map<String, Object> template = new LinkedHashMap<>();
         template.put("schemaVersion", (long) SCHEMA_VERSION);
         template.put("assignmentId", assignment.get("assignmentId"));
@@ -184,7 +214,7 @@ public final class PlanReviewBundle {
         template.put("verdict", "<ACCEPT | AMEND | REJECT | NEEDS_SPIKE | ABSTAIN>");
         template.put("severity", "<NONE | LOW | MEDIUM | HIGH | CRITICAL>");
         template.put("reason", "<concise concrete rationale grounded in the plan>");
-        template.put("evidenceRefs", List.of(DEFAULT_EVIDENCE_REF));
+        template.put("evidenceRefs", new ArrayList<>(evidenceInventory));
 
         StringBuilder out = new StringBuilder();
         out.append("# Independent Blind Plan Review (Round ").append(assignment.get("round")).append(")\n\n");
@@ -197,6 +227,13 @@ public final class PlanReviewBundle {
             out.append("- **Goal:** ").append(goal).append('\n');
         }
         out.append("- **Allowed `evidenceRefs`:** `").append(String.join("`, `", evidenceInventory)).append("`\n\n");
+        if (rubric != null && !rubric.isEmpty()) {
+            out.append("## Frozen rubric\n\n");
+            out.append("Apply this saved rubric. Do not invent a stricter or looser blocking policy.\n\n");
+            out.append("```json\n");
+            out.append(Json.writePretty(rubric)).append('\n');
+            out.append("```\n\n");
+        }
 
         out.append("## Plan Under Review (verbatim snapshot)\n\n");
         out.append("````markdown\n");
@@ -215,8 +252,6 @@ public final class PlanReviewBundle {
         out.append("- `REJECT`: include non-empty `objection` (verifiable blocking objection; any `REJECT` blocks).\n");
         out.append("- `NEEDS_SPIKE`: include `experiment: {\"hypothesis\": \"...\", \"procedure\": \"...\", \"criterion\": \"...\"}`.\n");
         out.append("- `ABSTAIN`: include non-empty `abstention` (marks review incomplete).\n\n");
-        out.append("Blocking policy: any `REJECT` (any severity) or `AMEND` with severity `MEDIUM`/`HIGH`/`CRITICAL` blocks; ")
-                .append("`NEEDS_SPIKE` stops for an empirical check; `ABSTAIN` marks the review incomplete.\n\n");
         out.append("### Ready-to-Fill Binding Block\n\n");
         out.append("```json\n");
         out.append(Json.writePretty(template)).append('\n');

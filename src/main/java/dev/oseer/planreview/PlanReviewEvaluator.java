@@ -9,21 +9,13 @@ import java.util.Set;
 /**
  * Pure, deterministic evaluator for single-slot plan-review rounds (no I/O, no wall clock).
  *
- * <p>Rules are evaluated strictly top-down:
- * <ol>
- *   <li>Incomplete export &rarr; {@link Status#INCOMPLETE_REVIEW}</li>
- *   <li>Pending dispatch intent without terminal receipt &rarr; {@link Status#HOLD}</li>
- *   <li>No accepted receipt yet &rarr; {@link Status#AWAITING_REVIEW}</li>
- *   <li>More than one distinct valid receipt (conflict) &rarr; {@link Status#INCOMPLETE_REVIEW}</li>
- *   <li>{@code ABSTAIN} &rarr; {@link Status#INCOMPLETE_REVIEW}</li>
- *   <li>Any {@code NEEDS_SPIKE} &rarr; {@link Status#SPIKE_REQUIRED}</li>
- *   <li>Any {@code REJECT} (any severity, including {@code LOW}) or {@code AMEND} with severity
- *       {@code MEDIUM}/{@code HIGH}/{@code CRITICAL} &rarr; {@link Status#RECONCILE_R2} when
- *       explicitly enabled, funded, and {@code currentRound < maxRounds}, else
- *       {@link Status#DISAGREEMENT_REMAINS}</li>
- *   <li>Otherwise ({@code ACCEPT} or {@code AMEND} with {@code LOW}/{@code NONE}) &rarr;
- *       {@link Status#NO_BLOCKERS}</li>
- * </ol>
+ * <p>Callers pass only a sealed export. An unsealed package is refused before this function.
+ * Rules then run top-down: unsettled intent is {@link Status#HOLD}; an empty slot is
+ * {@link Status#AWAITING_REVIEW}; two receipts or {@code ABSTAIN} or an unrecognized verdict is
+ * {@link Status#INCOMPLETE_REVIEW}; {@code NEEDS_SPIKE} is {@link Status#SPIKE_REQUIRED};
+ * any {@code REJECT} or a blocking {@code AMEND} is {@link Status#RECONCILE_R2} only when that
+ * round is funded and not the last, otherwise {@link Status#DISAGREEMENT_REMAINS};
+ * {@code ACCEPT} or a non-blocking {@code AMEND} is {@link Status#NO_BLOCKERS}.
  */
 public final class PlanReviewEvaluator {
 
@@ -72,9 +64,14 @@ public final class PlanReviewEvaluator {
             Map<String, Object> map = new LinkedHashMap<>();
             map.put("status", status.name());
             map.put("reason", reason);
-            map.put("coverage", Map.of("numerator", (long) coverageNumerator, "denominator", (long) coverageDenominator));
-            map.put("participation", Map.of(
-                    "numerator", (long) participationNumerator, "denominator", (long) participationDenominator));
+            Map<String, Object> coverage = new LinkedHashMap<>();
+            coverage.put("numerator", (long) coverageNumerator);
+            coverage.put("denominator", (long) coverageDenominator);
+            map.put("coverage", coverage);
+            Map<String, Object> participation = new LinkedHashMap<>();
+            participation.put("numerator", (long) participationNumerator);
+            participation.put("denominator", (long) participationDenominator);
+            map.put("participation", participation);
             map.put("conflict", conflict);
             map.put("blockers", blockers);
             map.put("advisories", advisories);
@@ -89,10 +86,15 @@ public final class PlanReviewEvaluator {
     private PlanReviewEvaluator() {}
 
     public static Evaluation evaluate(Input input) {
+        return evaluate(input, BLOCKING_AMEND_SEVERITIES);
+    }
+
+    public static Evaluation evaluate(Input input, Set<String> blockingAmendSeverities) {
         if (!input.exportReady()) {
-            return new Evaluation(Status.INCOMPLETE_REVIEW, "export_incomplete",
-                    0, 1, 0, 1, false, List.of(), List.of(), null, input.diagnosticsCount());
+            throw new IllegalArgumentException("plan-review evaluate requires a sealed export");
         }
+        Set<String> blocking = blockingAmendSeverities == null || blockingAmendSeverities.isEmpty()
+                ? BLOCKING_AMEND_SEVERITIES : Set.copyOf(blockingAmendSeverities);
         if (input.pendingIntentWithoutTerminalReceipt()) {
             return new Evaluation(Status.HOLD, "intent_without_terminal_receipt",
                     0, 1, 0, 1, false, List.of(), List.of(), null, input.diagnosticsCount());
@@ -124,8 +126,14 @@ public final class PlanReviewEvaluator {
                     1, 1, 1, 1, false, blockers, List.of(), experiment, input.diagnosticsCount());
         }
 
+        boolean knownVerdict = "ACCEPT".equals(verdict) || "AMEND".equals(verdict) || "REJECT".equals(verdict);
+        if (!knownVerdict) {
+            return new Evaluation(Status.INCOMPLETE_REVIEW, "unrecognized_verdict",
+                    1, 1, 0, 1, false, List.of(), List.of(), null, input.diagnosticsCount());
+        }
+
         boolean isBlocking = "REJECT".equals(verdict)
-                || ("AMEND".equals(verdict) && BLOCKING_AMEND_SEVERITIES.contains(severity));
+                || ("AMEND".equals(verdict) && blocking.contains(severity));
         if (isBlocking) {
             List<Map<String, Object>> blockers = List.of(summaryItem(payload));
             if (input.r2EnabledAndFunded() && input.currentRound() < input.maxRounds()) {

@@ -25,8 +25,9 @@ public final class RoleResolver {
      *
      * {@code known} is false when Overseer cannot prove who wrote the candidate — a tree that
      * already differed from the diff base when the run started, or a resumed tree that no
-     * recorded run left in that state. An unknown set refuses nobody: it cannot. What it does
-     * is deny the label: no verdict reached over it is called independent.
+     * recorded run left in that state. An unknown set refuses a strict {@code plan_reviewer}
+     * before the vendor call. It does not refuse other readers; those verdicts stay
+     * {@code unproven} rather than {@code independent}.
      *
      * @param peerAllowed whether the task's contract admits a same-vendor peer reading in
      *                    place of an independent one. Defaults to false: the peer pair is a
@@ -300,11 +301,10 @@ public final class RoleResolver {
      * A writer is never measured against the writer set: an implementer re-dispatched for a
      * fix round shares a vendor with itself, and that is the point of the round. A reader
      * whose vendor wrote nothing is independent when the writers are known. A reader whose
-     * vendor did write is refused under a strict policy, and admitted under a permissive one
-     * only as the declared peer of the single writer — a pair the operator named, with two
-     * different models, which the resolution then labels as the weaker assurance it is.
-     * `require_independent_vendor: false` alone used to admit any same-vendor reader, silently
-     * and with no mark on the verdict; it no longer does. A judging role is measured whatever
+     * vendor did write is refused under a strict policy. Other readers are admitted under a
+     * permissive policy only as the declared peer of the single writer. A permissive
+     * {@code plan_reviewer} may share the planner vendor, and only with
+     * {@code same_vendor_unverified} — not as a peer pair. A judging role is measured whatever
      * its write flag says; see {@link #JUDGING_ROLES}.
      */
     public static String assuranceOf(Policy.RoleSpec spec, Profile profile,

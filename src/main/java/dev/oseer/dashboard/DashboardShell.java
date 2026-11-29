@@ -70,6 +70,7 @@ final class DashboardShell {
             <button role="tab" id="tab-roles" aria-controls="panel-roles" aria-selected="false" tabindex="-1">{{t:shell.roles_and_vendors}}</button>
             <button role="tab" id="tab-analytics" aria-controls="panel-analytics" aria-selected="false" tabindex="-1">{{t:shell.analytics}}</button>
             <button role="tab" id="tab-connections" aria-controls="panel-connections" aria-selected="false" tabindex="-1">{{t:shell.connections}}</button>
+            <button role="tab" id="tab-planreview" aria-controls="panel-planreview" aria-selected="false" tabindex="-1">{{t:planreview.tab}}</button>
             </nav></header>
             <div id="credential-warning" class="banner-warning" role="alert" hidden><b>{{t:cred.title}}</b> <span id="credential-warning-list"></span><p>{{t:cred.fix}}</p></div>
             """;
@@ -106,7 +107,7 @@ final class DashboardShell {
             (()=>{'use strict';document.documentElement.classList.add('js');
             const el=id=>document.getElementById(id),pageToken=document.querySelector('meta[name=oseer-token]').content;
             const make=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n};
-            const panels=['overview','launch','runs','next','roles','analytics','connections'];
+            const panels=['overview','launch','runs','next','roles','analytics','connections','planreview'];
             const legacy={'next-run':'next','personal-settings':'roles','analytics':'analytics','runs':'runs','model-settings':'roles','api-auth-settings':'connections'};
             function show(name,focus){if(!panels.includes(name))name='overview';for(const p of panels){const on=p===name;el('panel-'+p).hidden=!on;const tab=el('tab-'+p);tab.setAttribute('aria-selected',on);tab.tabIndex=on?0:-1;if(on&&focus)tab.focus()}
             if(name==='connections'){const d=el('api-auth-settings');if(d)d.open=true}}

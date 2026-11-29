@@ -295,6 +295,24 @@ public final class PreparationHardeningTest implements Suite {
         check.that("reviewer still never ran on unknown provenance", !Files.exists(revCounter));
         check.eq("contract withdrawn on unknown provenance",
                 inForceUnknown, Files.readString(unknownPrior.resolve(".oseer/tasks/hello.yaml"), StandardCharsets.UTF_8));
+
+        // Subcase C: the planner report lives on the draft run, not the decision run.
+        Path crossRun = sandbox.resolve("amend-cross-run");
+        String inForceCross = setupAmendmentProject(crossRun, "impl-1");
+        Path draftRun = crossRun.resolve(".oseer/runs/draft-hello");
+        Files.createDirectories(draftRun);
+        Files.writeString(draftRun.resolve("run.json"),
+                Json.write(Map.of("task_id", "hello", "preparation_role_runs", 1)), StandardCharsets.UTF_8);
+        Files.writeString(draftRun.resolve("role-planner.json"),
+                Json.write(Map.of("profile", "prior-google-plan", "vendor", "google")), StandardCharsets.UTF_8);
+        Map<String, Object> resCross = (Map<String, Object>) ContractAmendment.amendContract(
+                crossRun, "impl-1", amendmentSummary("impl-1"),
+                new String[] {"--no-workspace-status", "--quiet"}, env).get("contract_amendment");
+        check.eq("planner from another run still blocks a same-vendor reviewer", false, resCross.get("ok"));
+        check.eq("cross-run author reports independent_review_unavailable",
+                "independent_review_unavailable", resCross.get("code"));
+        check.eq("cross-run refusal restores the contract",
+                inForceCross, Files.readString(crossRun.resolve(".oseer/tasks/hello.yaml"), StandardCharsets.UTF_8));
     }
 
     @SuppressWarnings("unchecked")
@@ -413,6 +431,16 @@ public final class PreparationHardeningTest implements Suite {
                         UserConfig.load(home));
         check.that("--prepare off refuses --use prepare=...", !prepOff.ok());
         check.eq("--prepare off reports run_override_invalid", "run_override_invalid", prepOff.code());
+
+        Path autoSkip = sandbox.resolve("override-auto-skip");
+        setupAmendmentProject(autoSkip, "unused-decision");
+        DoCommand.Outcome skippedPin = new DoCommand(new ProcessRunner())
+                .withOverride(RunOverride.fromArgs(new String[] {"--use", "prepare=plan-alt"}))
+                .run(new DoCommand.Options(autoSkip, GOAL, "app", "low", "hello", "ov-auto-skip",
+                        "HEAD", true, false, false, false, false, false, null, "auto"),
+                        UserConfig.load(home));
+        check.that("skipped --prepare auto refuses --use prepare=", !skippedPin.ok());
+        check.eq("skipped auto pin is run_override_invalid", "run_override_invalid", skippedPin.code());
     }
 
     private String setupAmendmentProject(Path project, String runId) throws Exception {

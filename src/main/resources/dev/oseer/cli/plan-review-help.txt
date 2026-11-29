@@ -1,4 +1,4 @@
-usage: oseer plan-review <export | import | status | run> [options]
+usage: oseer plan-review <export | import | status | run | admit | decide> [options]
 
 Blind cross-vendor review for a single Markdown plan (PLAN-01).
 Manual export/import never calls models automatically; `run` uses a thin single-flight
@@ -48,3 +48,12 @@ CLI adapter (no retries, no failover, unsettled intent -> HOLD) and never lands 
 
   oseer plan-review status --run-id ID [--project DIR] [--store-dir DIR]
     Verify saved export integrity and print the current evaluation status and brief paths.
+
+  oseer plan-review admit --profile NAME [--home DIR]
+    Record that this profile's arguments were checked on this OS and do not declare
+    --dangerously-skip-permissions, --allow-all-permissions, or --yolo. run refuses a
+    profile without a matching stamp. Changing args requires a new admit.
+
+  oseer plan-review decide --run-id ID --action abandon [--project DIR] [--store-dir DIR]
+    Operator decision for an unsettled HOLD. Archives intent.json so a later run may
+    launch again. Does not retry by itself and does not delete a sealed receipt.

@@ -981,6 +981,18 @@ dash.may_be_billed = может быть списано
 dash.decision_superseded = устарело
 shell.not_reached = не достигнута
 shell.earlier_candidate = вердикт по старому дереву
+planreview.tab = Ревью плана
+planreview.title = Ревью плана
+planreview.lead = Слепое ревью одного Markdown-плана. Статус, раунд, пауза, бриф решения и дифф плана.
+planreview.empty = В этом проекте ещё нет запусков plan-review.
+planreview.brief = Бриф решения
+planreview.diff = Дифф плана
+planreview.run = Запуск
+planreview.round = Раунд
+planreview.status_col = Статус
+planreview.reason = Причина
+planreview.loading = Читаю ревью планов
+planreview.unavailable = Ревью планов недоступны
 """;
 
     static final String TEXT = String.join("\n", CONN, DASH, DECISION, DIFF, MODELS, NEXT, PREVIEW, SHELL, VENDORS, ADDED);

@@ -170,7 +170,7 @@ public final class Preparation {
     }
 
     public static Set<String> bootstrapStagesFor(UserConfig user, TaskLoop.Preparation prior) {
-        if (prior == null || ("off".equals(prior.mode()) && !prior.includedInPlan() && prior.roleRuns() <= 0)) {
+        if (prior == null || (!prior.includedInPlan() && prior.roleRuns() <= 0)) {
             return Set.of();
         }
         return reviewsPlans(user) ? BOOTSTRAP_STAGES : Set.of(STAGE_PREPARE);

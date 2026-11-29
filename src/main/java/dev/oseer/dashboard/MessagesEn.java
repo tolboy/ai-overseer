@@ -981,6 +981,18 @@ dash.may_be_billed = may be billed
 dash.decision_superseded = superseded
 shell.not_reached = not reached
 shell.earlier_candidate = earlier candidate
+planreview.tab = Plan review
+planreview.title = Plan review
+planreview.lead = Blind reviews of one Markdown plan. Status, round, hold, the decision brief and the plan diff.
+planreview.empty = No plan-review runs in this project yet.
+planreview.brief = Decision brief
+planreview.diff = Plan diff
+planreview.run = Run
+planreview.round = Round
+planreview.status_col = Status
+planreview.reason = Reason
+planreview.loading = Reading plan reviews
+planreview.unavailable = Plan reviews are unavailable
 """;
 
     static final String TEXT = String.join("\n", CONN, DASH, DECISION, DIFF, MODELS, NEXT, PREVIEW, SHELL, VENDORS, ADDED);

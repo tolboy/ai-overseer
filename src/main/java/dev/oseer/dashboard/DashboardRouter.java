@@ -235,6 +235,25 @@ final class DashboardRouter {
                 return Response.json(refused.status(), refused.toMap());
             }
         }
+        if ("/api/plan-reviews".equals(path)) {
+            try {
+                return Response.json(200, PlanReviewView.list(project));
+            } catch (Exception unavailable) {
+                LOG.debug("Plan review list failed", unavailable);
+                return Response.json(503, Map.of("error", "plan_review_unavailable"));
+            }
+        }
+        if (path.startsWith("/api/plan-reviews/")) {
+            String runId = path.substring("/api/plan-reviews/".length());
+            try {
+                return Response.json(200, PlanReviewView.detail(project, java.net.URLDecoder.decode(runId, java.nio.charset.StandardCharsets.UTF_8)));
+            } catch (PlanReviewView.NotFound missing) {
+                return Response.json(404, Map.of("error", "run_not_found"));
+            } catch (Exception unavailable) {
+                LOG.debug("Plan review detail failed for " + runId, unavailable);
+                return Response.json(503, Map.of("error", "plan_review_unavailable"));
+            }
+        }
         if (path.startsWith("/api/runs/")) {
             Path runProject = jobProject(exchange);
             try {

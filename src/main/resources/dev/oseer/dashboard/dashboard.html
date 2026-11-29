@@ -77,6 +77,17 @@ nav{display:flex;flex-wrap:wrap;gap:16px;margin:20px 0}a{color:#9ee9c6}.editor d
 <h2>{{t:dash.limits}}</h2><div class="scroll" tabindex="0"><table><thead><tr><th>{{t:dash.parameter}}</th><th>{{t:dash.value}}</th><th>{{t:dash.source}}</th></tr></thead><tbody id="limits"></tbody></table></div>
 </div>
 <div class="panel" id="panel-analytics" role="tabpanel" aria-labelledby="tab-analytics">{{ANALYTICS_HTML}}</div>
+<div class="panel" id="panel-planreview" role="tabpanel" aria-labelledby="tab-planreview" hidden>
+<h2>{{t:planreview.title}}</h2>
+<p class="muted">{{t:planreview.lead}}</p>
+<p id="planreview-status" class="muted" role="status"></p>
+<div class="scroll" tabindex="0"><table><thead><tr><th>{{t:planreview.run}}</th><th>{{t:planreview.round}}</th><th>{{t:planreview.status_col}}</th><th>{{t:planreview.reason}}</th></tr></thead><tbody id="planreview-rows"></tbody></table>
+<div id="planreview-empty" class="empty" hidden>{{t:planreview.empty}}</div></div>
+<h2>{{t:planreview.brief}}</h2>
+<pre id="planreview-brief"></pre>
+<h2>{{t:planreview.diff}}</h2>
+<pre id="planreview-diff"></pre>
+</div>
 <div class="panel" id="panel-connections" role="tabpanel" aria-labelledby="tab-connections">
 <details id="api-auth-settings"><summary>{{t:conn.api_keys_and_endpoints}}</summary>{{CONNECTION_SETTINGS}}</details>
 </div>
@@ -171,6 +182,10 @@ table('attempts',rows.map(r=>{const l=r.launch,e=l?.effective;return [r.workflow
 $('path').textContent=data.project+' · '+data.config_home;$('problems').textContent=Object.entries(data.problems).map(([k,v])=>k+': '+v).join('; ')}
 $('filter').addEventListener('input',draw);
 async function refresh(){try{const response=await fetch('/api/state',{cache:'no-store'});if(!response.ok)throw Error('unavailable');data=await response.json();draw();$('connection').textContent='{{t:dash.data_updated}} '+new Date(data.observed_at).toLocaleTimeString();$('connection').className=''}catch(e){$('connection').textContent='{{t:dash.disconnected_showing_last_received_data}}';$('connection').className='bad'}finally{setTimeout(refresh,2000)}}refresh();
+let planReviewTimer;
+async function loadPlanReviews(){const panel=$('panel-planreview');if(!panel||panel.hidden)return;$('planreview-status').textContent='{{t:planreview.loading}}';try{const response=await fetch('/api/plan-reviews',{cache:'no-store'});if(!response.ok)throw Error('unavailable');const body=await response.json();const rows=body.runs||[];const tbody=$('planreview-rows');tbody.replaceChildren();for(const run of rows){const tr=document.createElement('tr');[run.run_id,run.round,run.status,run.reason].forEach(v=>cell(tr,v));tr.addEventListener('click',()=>openPlanReview(run.run_id));tbody.append(tr)}$('planreview-empty').hidden=rows.length>0;if(!rows.length)$('planreview-status').textContent=''}catch(e){$('planreview-status').textContent='{{t:planreview.unavailable}}'}}
+async function openPlanReview(id){const response=await fetch('/api/plan-reviews/'+encodeURIComponent(id),{cache:'no-store'});if(!response.ok){$('planreview-status').textContent='{{t:planreview.unavailable}}';return}const body=await response.json();$('planreview-brief').textContent=body.brief_markdown_text||'';$('planreview-diff').textContent=body.plan_diff_text||'';$('planreview-status').textContent=(body.status||'')+(body.hold?' · HOLD':'')}
+document.getElementById('tab-planreview').addEventListener('click',()=>{loadPlanReviews();if(!planReviewTimer)planReviewTimer=setInterval(loadPlanReviews,3000)});
 {{SETTINGS_SCRIPT}}
 {{SHELL_SCRIPT}}
 {{LAUNCH_SCRIPT}}

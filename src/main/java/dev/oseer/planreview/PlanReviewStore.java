@@ -128,6 +128,7 @@ public final class PlanReviewStore {
             runManifest.put("currentRound", 1L);
             runManifest.put("maxRounds", (long) request.maxRounds());
             runManifest.put("mode", expectedTransport);
+            runManifest.put("r2Funded", false);
             runManifest.put("createdAt", timestamp.toString());
             try {
                 JsonFile.writeOnceBytesAtomically(lockAnchor, PlanReviewBundle.canonicalJsonBytes(runManifest));
@@ -165,9 +166,10 @@ public final class PlanReviewStore {
                 origin.put("declaredAuthor", request.authorClaim().strip());
             }
             byte[] originBytes = PlanReviewBundle.canonicalJsonBytes(origin);
+            String originHash = PlanReviewBundle.sha256Hex(originBytes);
 
             String promptText = PlanReviewBundle.renderBlindPrompt(
-                    planText, goal, targetScope, assignment, inventory);
+                    planText, goal, targetScope, assignment, inventory, rubric);
             byte[] promptBytes = promptText.getBytes(StandardCharsets.UTF_8);
             String promptHash = PlanReviewBundle.sha256Hex(promptBytes);
 
@@ -200,6 +202,7 @@ public final class PlanReviewStore {
             files.put("schema.json", schemaHash);
             files.put("context-manifest.json", contextHash);
             files.put("assignment.json", assignmentHash);
+            files.put("origin.json", originHash);
             files.put("prompt.md", promptHash);
             ready.put("files", files);
             Path readyPath = roundDir.resolve(PlanReviewBundle.READY_FILE);
@@ -251,6 +254,7 @@ public final class PlanReviewStore {
             if (!loaded.ok()) {
                 return fail(loaded.errorCode(), loaded.errorMessage(), request.runId());
             }
+            quarantineUnsealedReceipts(roundDir);
 
             List<Map<String, Object>> existingReceipts = loadAcceptedReceipts(roundDir);
             List<Map<String, Object>> diagnostics = loadDiagnostics(roundDir);
@@ -270,7 +274,8 @@ public final class PlanReviewStore {
 
                 PlanReviewEvaluator.Evaluation evaluation = PlanReviewEvaluator.evaluate(
                         new PlanReviewEvaluator.Input(true, false, existingReceipts, diagnostics.size(),
-                                1, maxRounds, false));
+                                1, maxRounds, r2Funded(planReviewDir)),
+                        blockingSeverities(loaded));
                 BriefPaths briefs = writeBriefs(roundDir, request.runId(), 1,
                         loaded.contextManifest(), loaded.assignment(), loaded.origin(),
                         evaluation, existingReceipts, diagnostics);
@@ -292,11 +297,12 @@ public final class PlanReviewStore {
             }
 
             Map<String, Object> parsed = validation.parsed();
-            String canonicalSha = PlanReviewBundle.sha256Hex(Json.write(parsed).getBytes(StandardCharsets.UTF_8));
+            String canonicalSha = PlanReviewBundle.canonicalPayloadSha256(parsed);
             String rawSha = PlanReviewBundle.sha256Hex(rawResponse);
 
             Map<String, Object> envelope = buildManualReceiptEnvelope(
-                    request.runId(), 1, parsed, canonicalSha, rawSha, request.reviewerClaim(), timestamp);
+                    request.runId(), 1, parsed, canonicalSha, rawSha, request.reviewerClaim(),
+                    timestamp, loaded.origin());
             byte[] envelopeBytes = PlanReviewBundle.canonicalJsonBytes(envelope);
 
             String importAction;
@@ -328,7 +334,8 @@ public final class PlanReviewStore {
             List<Map<String, Object>> currentReceipts = loadAcceptedReceipts(roundDir);
             PlanReviewEvaluator.Evaluation evaluation = PlanReviewEvaluator.evaluate(
                     new PlanReviewEvaluator.Input(true, false, currentReceipts, diagnostics.size(),
-                            1, maxRounds, false));
+                            1, maxRounds, r2Funded(planReviewDir)),
+                    blockingSeverities(loaded));
             BriefPaths briefs = writeBriefs(roundDir, request.runId(), 1,
                     loaded.contextManifest(), loaded.assignment(), loaded.origin(),
                     evaluation, currentReceipts, diagnostics);
@@ -397,12 +404,14 @@ public final class PlanReviewStore {
             if (!loaded.ok()) {
                 return fail(loaded.errorCode(), loaded.errorMessage(), runId);
             }
+            quarantineUnsealedReceipts(roundDir);
             List<Map<String, Object>> receipts = loadAcceptedReceipts(roundDir);
             List<Map<String, Object>> diagnostics = loadDiagnostics(roundDir);
             boolean pendingIntent = hasUnsettledReviewerIntent(roundDir) || hasUnsettledAuthorIntent(roundDir);
             PlanReviewEvaluator.Evaluation evaluation = PlanReviewEvaluator.evaluate(
                     new PlanReviewEvaluator.Input(true, pendingIntent, receipts, diagnostics.size(),
-                            activeRound, loaded.maxRounds(), false));
+                            activeRound, loaded.maxRounds(), r2Funded(planReviewDir)),
+                    blockingSeverities(loaded));
 
             Map<String, Object> report = new LinkedHashMap<>();
             report.put("ok", true);
@@ -441,7 +450,8 @@ public final class PlanReviewStore {
             Map<String, Object> assignment,
             Map<String, Object> origin,
             ReviewResponseValidator.ExpectedAssignment expectedAssignment,
-            int maxRounds) {}
+            int maxRounds,
+            Set<String> blockingAmendSeverities) {}
 
     @SuppressWarnings("unchecked")
     static LoadedExport loadVerifiedExport(Path roundDir, String runId) throws IOException {
@@ -449,7 +459,7 @@ public final class PlanReviewStore {
         if (!Files.isRegularFile(readyPath)) {
             return new LoadedExport(false, "export_incomplete",
                     "export is incomplete (missing " + PlanReviewBundle.READY_FILE + ") for run " + runId,
-                    null, null, null, null, null, 1);
+                    null, null, null, null, null, 1, Set.of());
         }
         Map<String, Object> ready;
         try {
@@ -457,26 +467,27 @@ public final class PlanReviewStore {
         } catch (Json.JsonException corrupted) {
             return new LoadedExport(false, "export_corrupted",
                     "export-ready.json is corrupted: " + corrupted.getMessage(),
-                    null, null, null, null, null, 1);
+                    null, null, null, null, null, 1, Set.of());
         }
         if (!(ready.get("files") instanceof Map<?, ?> expectedFiles)) {
             return new LoadedExport(false, "export_corrupted",
-                    "export-ready.json missing files map", null, null, null, null, null, 1);
+                    "export-ready.json missing files map", null, null, null, null, null, 1, Set.of());
         }
 
         List<String> requiredFiles = List.of(
-                "input/plan.md", "rubric.json", "schema.json", "context-manifest.json", "assignment.json", "prompt.md");
+                "input/plan.md", "rubric.json", "schema.json", "context-manifest.json",
+                "assignment.json", "origin.json", "prompt.md");
         Map<String, byte[]> verifiedBytes = new LinkedHashMap<>();
         for (String rel : requiredFiles) {
             Object expectedHashObj = expectedFiles.get(rel);
             if (!(expectedHashObj instanceof String expectedHash)) {
                 return new LoadedExport(false, "export_corrupted",
-                        "export-ready.json missing hash for " + rel, null, null, null, null, null, 1);
+                        "export-ready.json missing hash for " + rel, null, null, null, null, null, 1, Set.of());
             }
             Path file = roundDir.resolve(rel);
             if (!Files.isRegularFile(file)) {
                 return new LoadedExport(false, "export_corrupted",
-                        "saved export file missing: " + rel, null, null, null, null, null, 1);
+                        "saved export file missing: " + rel, null, null, null, null, null, 1, Set.of());
             }
             byte[] actualBytes = Files.readAllBytes(file);
             String actualHash = PlanReviewBundle.sha256Hex(actualBytes);
@@ -484,7 +495,7 @@ public final class PlanReviewStore {
                 return new LoadedExport(false, "export_corrupted",
                         "saved export file hash mismatch for " + rel + ": expected " + expectedHash
                                 + ", got " + actualHash,
-                        null, null, null, null, null, 1);
+                        null, null, null, null, null, 1, Set.of());
             }
             verifiedBytes.put(rel, actualBytes);
         }
@@ -494,21 +505,30 @@ public final class PlanReviewStore {
             Map<String, Object> savedRubric = Json.parseObjectStrictUtf8(verifiedBytes.get("rubric.json"));
             Map<String, Object> contextManifest = Json.parseObjectStrictUtf8(verifiedBytes.get("context-manifest.json"));
             Map<String, Object> assignment = Json.parseObjectStrictUtf8(verifiedBytes.get("assignment.json"));
-            Map<String, Object> origin = Files.isRegularFile(roundDir.resolve("origin.json"))
-                    ? Json.parseObjectStrictUtf8(Files.readAllBytes(roundDir.resolve("origin.json")))
-                    : Map.of();
+            Map<String, Object> origin = Json.parseObjectStrictUtf8(verifiedBytes.get("origin.json"));
 
-            // Cross-check saved assignment hashes against the verified file bytes themselves.
-            if (!expectedFiles.get("input/plan.md").equals(assignment.get("revisionHash"))
-                    || !expectedFiles.get("rubric.json").equals(assignment.get("rubricHash"))
-                    || !expectedFiles.get("context-manifest.json").equals(assignment.get("contextHash"))) {
+            String planHash = PlanReviewBundle.sha256Hex(verifiedBytes.get("input/plan.md"));
+            String rubricHash = PlanReviewBundle.sha256Hex(verifiedBytes.get("rubric.json"));
+            String schemaHash = PlanReviewBundle.sha256Hex(verifiedBytes.get("schema.json"));
+            String contextHash = PlanReviewBundle.sha256Hex(verifiedBytes.get("context-manifest.json"));
+            if (!planHash.equals(assignment.get("revisionHash"))
+                    || !planHash.equals(contextManifest.get("revisionHash"))
+                    || !rubricHash.equals(assignment.get("rubricHash"))
+                    || !rubricHash.equals(contextManifest.get("rubricHash"))
+                    || !schemaHash.equals(contextManifest.get("schemaHash"))
+                    || !contextHash.equals(assignment.get("contextHash"))) {
                 return new LoadedExport(false, "export_corrupted",
-                        "saved assignment hashes disagree with export-ready.json",
-                        null, null, null, null, null, 1);
+                        "saved manifest hashes disagree with the sealed bytes",
+                        null, null, null, null, null, 1, Set.of());
+            }
+            if (!inventoryEquals(contextManifest.get("evidenceInventory"), assignment.get("evidenceInventory"))) {
+                return new LoadedExport(false, "export_corrupted",
+                        "assignment evidenceInventory disagrees with the sealed context manifest",
+                        null, null, null, null, null, 1, Set.of());
             }
 
             Set<String> inventory = new LinkedHashSet<>();
-            if (assignment.get("evidenceInventory") instanceof List<?> list) {
+            if (contextManifest.get("evidenceInventory") instanceof List<?> list) {
                 for (Object item : list) {
                     if (item instanceof String ref) inventory.add(ref);
                 }
@@ -522,24 +542,30 @@ public final class PlanReviewStore {
                     Set.copyOf(inventory));
 
             int maxRounds = savedRubric.get("maxRounds") instanceof Number n ? n.intValue() : 1;
-            return new LoadedExport(true, null, null, savedSchema, contextManifest, assignment, origin, expected, maxRounds);
+            return new LoadedExport(true, null, null, savedSchema, contextManifest, assignment, origin, expected,
+                    maxRounds, amendBlockingSeverities(savedRubric));
         } catch (Json.JsonException corrupted) {
             return new LoadedExport(false, "export_corrupted",
                     "saved export JSON corrupted: " + corrupted.getMessage(),
-                    null, null, null, null, null, 1);
+                    null, null, null, null, null, 1, Set.of());
         }
     }
 
     private static Map<String, Object> buildManualReceiptEnvelope(
             String runId, int round, Map<String, Object> parsedPayload,
-            String canonicalSha, String rawSha, String reviewerClaim, Instant timestamp) {
+            String canonicalSha, String rawSha, String reviewerClaim, Instant timestamp,
+            Map<String, Object> origin) {
         Map<String, Object> receipt = new LinkedHashMap<>();
         receipt.put("schemaVersion", (long) PlanReviewBundle.SCHEMA_VERSION);
+        receipt.put("publisher", PlanReviewBundle.PUBLISHER);
         receipt.put("runId", runId);
         receipt.put("round", (long) round);
         receipt.put("transport", "manual");
         receipt.put("assurance", "unproven");
         receipt.put("importedAt", timestamp.toString());
+        if (origin != null && origin.get("declaredAuthor") instanceof String author && !author.isBlank()) {
+            receipt.put("declaredOrigin", author);
+        }
         if (reviewerClaim != null && !reviewerClaim.isBlank()) {
             receipt.put("reviewerClaim", reviewerClaim.strip());
         }
@@ -549,11 +575,143 @@ public final class PlanReviewStore {
         return receipt;
     }
 
+    static boolean r2Funded(Path planReviewDir) {
+        Path manifest = planReviewDir.resolve("manifest.json");
+        if (!Files.isRegularFile(manifest)) return false;
+        try {
+            Map<String, Object> body = Json.parseObjectStrictUtf8(Files.readAllBytes(manifest));
+            return Boolean.TRUE.equals(body.get("r2Funded"));
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public static OperationResult abandonIntent(Path projectRoot, Path storeRoot, String runId) throws IOException {
+        PlanReviewBundle.requireValidRunId(runId);
+        Path planReviewDir = resolveRunDir(projectRoot, storeRoot, runId).resolve("plan-review");
+        Path lockAnchor = planReviewDir.resolve("manifest.json");
+        if (!Files.isDirectory(planReviewDir)) {
+            return fail("run_not_found", "plan-review run not found: " + runId, runId);
+        }
+        return JsonFile.underExclusiveLock(lockAnchor, PlanReviewBundle.LOCK_NAME, () -> {
+            int archived = 0;
+            for (String roundName : List.of("round-1", "round-2")) {
+                Path roundDir = planReviewDir.resolve(roundName);
+                if (!Files.isDirectory(roundDir)) continue;
+                quarantineUnsealedReceipts(roundDir);
+                if (!loadAcceptedReceipts(roundDir).isEmpty()) continue;
+                archived += archiveIntent(roundDir, PlanReviewBundle.INTENT_FILE);
+                archived += archiveIntent(roundDir, PlanReviewBundle.AUTHOR_INTENT_FILE);
+            }
+            if (archived == 0) {
+                return fail("nothing_to_abandon",
+                        "no unsettled intent without a sealed receipt for run " + runId, runId);
+            }
+            Map<String, Object> report = new LinkedHashMap<>();
+            report.put("ok", true);
+            report.put("code", "intent_abandoned");
+            report.put("run_id", runId);
+            report.put("abandoned_intents", (long) archived);
+            return new OperationResult(true, "intent_abandoned", null, report);
+        });
+    }
+
+    private static int archiveIntent(Path roundDir, String name) throws IOException {
+        Path intent = roundDir.resolve(name);
+        if (!Files.isRegularFile(intent)) return 0;
+        Path destDir = roundDir.resolve("decisions");
+        Files.createDirectories(destDir);
+        Files.move(intent, destDir.resolve(name + "-abandoned-" + System.nanoTime() + ".json"));
+        Map<String, Object> decision = new LinkedHashMap<>();
+        decision.put("action", "abandon");
+        decision.put("intent", name);
+        decision.put("at", Instant.now().toString());
+        JsonFile.writeBytesAtomically(destDir.resolve("decision-" + name + ".json"),
+                PlanReviewBundle.canonicalJsonBytes(decision));
+        return 1;
+    }
+
+    static void markR2Funded(Path planReviewDir) throws IOException {
+        Path manifest = planReviewDir.resolve("manifest.json");
+        if (!Files.isRegularFile(manifest)) return;
+        Map<String, Object> body = new LinkedHashMap<>(Json.parseObjectStrictUtf8(Files.readAllBytes(manifest)));
+        body.put("r2Funded", true);
+        JsonFile.writeBytesAtomically(manifest, PlanReviewBundle.canonicalJsonBytes(body));
+    }
+
+    static Set<String> blockingSeverities(LoadedExport loaded) {
+        if (loaded == null || loaded.blockingAmendSeverities() == null) return Set.of();
+        return loaded.blockingAmendSeverities();
+    }
+
+    private static Set<String> amendBlockingSeverities(Map<String, Object> rubric) {
+        if (rubric.get("blockingPolicy") instanceof Map<?, ?> policy
+                && policy.get("amendBlockingSeverities") instanceof List<?> list && !list.isEmpty()) {
+            Set<String> severities = new LinkedHashSet<>();
+            for (Object item : list) {
+                if (item instanceof String severity && !severity.isBlank()) severities.add(severity);
+            }
+            if (!severities.isEmpty()) return Set.copyOf(severities);
+        }
+        return Set.of("MEDIUM", "HIGH", "CRITICAL");
+    }
+
+    private static boolean inventoryEquals(Object left, Object right) {
+        return inventoryList(left).equals(inventoryList(right));
+    }
+
+    private static List<String> inventoryList(Object raw) {
+        if (!(raw instanceof List<?> list)) return List.of();
+        List<String> values = new ArrayList<>();
+        for (Object item : list) values.add(String.valueOf(item));
+        return values;
+    }
+
+    static boolean isSealedReceipt(Map<String, Object> receipt) {
+        if (receipt == null || !PlanReviewBundle.PUBLISHER.equals(receipt.get("publisher"))) return false;
+        if (!(receipt.get("payload") instanceof Map<?, ?> payload)) return false;
+        return PlanReviewBundle.canonicalPayloadSha256(payload).equals(receipt.get("canonicalPayloadSha256"));
+    }
+
+    static void quarantineUnsealedReceipts(Path roundDir) throws IOException {
+        quarantineIfUnsealed(roundDir, roundDir.resolve("receipt.json"));
+        Path conflictsDir = roundDir.resolve("conflicts");
+        if (!Files.isDirectory(conflictsDir)) return;
+        List<Path> files;
+        try (Stream<Path> listed = Files.list(conflictsDir)) {
+            files = listed.filter(Files::isRegularFile).toList();
+        }
+        for (Path file : files) quarantineIfUnsealed(roundDir, file);
+    }
+
+    static void quarantineFile(Path roundDir, Path file) throws IOException {
+        if (!Files.isRegularFile(file)) return;
+        Path destDir = roundDir.resolve("quarantine");
+        Files.createDirectories(destDir);
+        Files.move(file, destDir.resolve(file.getFileName().toString() + "-" + System.nanoTime() + ".json"));
+    }
+
+    private static void quarantineIfUnsealed(Path roundDir, Path file) throws IOException {
+        if (!Files.isRegularFile(file)) return;
+        Map<String, Object> parsed;
+        try {
+            parsed = Json.parseObjectStrictUtf8(Files.readAllBytes(file));
+        } catch (Json.JsonException invalid) {
+            parsed = null;
+        }
+        if (isSealedReceipt(parsed)) return;
+        Path destDir = roundDir.resolve("quarantine");
+        Files.createDirectories(destDir);
+        String name = file.getFileName().toString() + "-" + System.nanoTime() + ".json";
+        Files.move(file, destDir.resolve(name));
+    }
+
     static List<Map<String, Object>> loadAcceptedReceipts(Path roundDir) throws IOException {
         List<Map<String, Object>> receipts = new ArrayList<>();
         Path primary = roundDir.resolve("receipt.json");
         if (Files.isRegularFile(primary)) {
-            receipts.add(Json.parseObjectStrictUtf8(Files.readAllBytes(primary)));
+            Map<String, Object> parsed = Json.parseObjectStrictUtf8(Files.readAllBytes(primary));
+            if (isSealedReceipt(parsed)) receipts.add(parsed);
         }
         Path conflictsDir = roundDir.resolve("conflicts");
         if (Files.isDirectory(conflictsDir)) {
@@ -562,7 +720,8 @@ public final class PlanReviewStore {
                         .sorted(Comparator.comparing(p -> p.getFileName().toString()))
                         .toList();
                 for (Path conflict : sorted) {
-                    receipts.add(Json.parseObjectStrictUtf8(Files.readAllBytes(conflict)));
+                    Map<String, Object> parsed = Json.parseObjectStrictUtf8(Files.readAllBytes(conflict));
+                    if (isSealedReceipt(parsed)) receipts.add(parsed);
                 }
             }
         }

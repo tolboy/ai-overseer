@@ -3,6 +3,7 @@ package dev.oseer.cli;
 import dev.oseer.config.Connection;
 import dev.oseer.config.Profile;
 import dev.oseer.config.UserConfig;
+import dev.oseer.planreview.PlanReviewAdmission;
 import dev.oseer.planreview.PlanReviewBundle;
 import dev.oseer.planreview.PlanReviewCliAdapter;
 import dev.oseer.planreview.PlanReviewStore;
@@ -15,6 +16,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -40,6 +42,9 @@ final class PlanReviewCommand {
             "--author-vendor", "--home");
     private static final Set<String> RUN_BOOL_FLAGS = Set.of(
             "--allow-repo-read", "--permissive-provenance", "--require-subscription");
+    private static final Set<String> ADMIT_VALUE_FLAGS = Set.of("--profile", "--home");
+    private static final Set<String> DECIDE_VALUE_FLAGS = Set.of(
+            "--run-id", "--project", "--store-dir", "--action");
 
     private PlanReviewCommand() {}
 
@@ -54,8 +59,10 @@ final class PlanReviewCommand {
             case "import" -> importCommand(args);
             case "status" -> statusCommand(args);
             case "run" -> runCommand(args);
+            case "admit" -> admitCommand(args);
+            case "decide" -> decideCommand(args);
             default -> throw new IllegalArgumentException(
-                    "plan-review expects export, import, status or run; got '" + subcommand + "'");
+                    "plan-review expects export, import, status, run, admit or decide; got '" + subcommand + "'");
         };
     }
 
@@ -168,6 +175,14 @@ final class PlanReviewCommand {
         boolean allowRepoRead = hasFlag(args, "--allow-repo-read");
         boolean strictProvenance = !hasFlag(args, "--permissive-provenance");
         boolean requireSubscription = hasFlag(args, "--require-subscription");
+        String reviewerAdmission = PlanReviewAdmission.refusal(reviewer, user.home());
+        if (reviewerAdmission != null) {
+            throw new IllegalArgumentException(reviewerAdmission);
+        }
+        if (author != null) {
+            String authorAdmission = PlanReviewAdmission.refusal(author, user.home());
+            if (authorAdmission != null) throw new IllegalArgumentException(authorAdmission);
+        }
 
         Set<String> extraScrub = new LinkedHashSet<>();
         if (user.connections() != null) {
@@ -197,6 +212,51 @@ final class PlanReviewCommand {
                         extraScrub,
                         new ProcessRunner(),
                         Instant.now()));
+        return CliOutput.report(result.report());
+    }
+
+    private static int admitCommand(String[] args) throws IOException {
+        if (containsHelp(args)) {
+            CliHelp.printPlanReview();
+            return 0;
+        }
+        validateFlags(args, ADMIT_VALUE_FLAGS, "plan-review admit");
+        String name = option(args, "--profile", null);
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException("plan-review admit requires --profile <name>");
+        }
+        String homeArg = option(args, "--home", null);
+        UserConfig user = homeArg == null || homeArg.isBlank()
+                ? UserConfig.load()
+                : UserConfig.load(Path.of(homeArg));
+        Profile profile = user.profiles().get(name);
+        if (profile == null) throw new IllegalArgumentException("unknown profile '" + name + "'");
+        PlanReviewAdmission.admit(profile, user.home());
+        return CliOutput.report(Map.of(
+                "ok", true,
+                "code", "admitted",
+                "profile", name,
+                "stamp", PlanReviewAdmission.stampFile(user.home(), name).toString()));
+    }
+
+    private static int decideCommand(String[] args) throws IOException {
+        if (containsHelp(args)) {
+            CliHelp.printPlanReview();
+            return 0;
+        }
+        validateFlags(args, DECIDE_VALUE_FLAGS, "plan-review decide");
+        String runId = option(args, "--run-id", null);
+        if (runId == null || runId.isBlank()) {
+            throw new IllegalArgumentException("plan-review decide requires --run-id <id>");
+        }
+        String action = option(args, "--action", null);
+        if (!"abandon".equals(action)) {
+            throw new IllegalArgumentException("plan-review decide --action must be abandon");
+        }
+        Path project = Path.of(option(args, "--project", "."));
+        String storeDirArg = option(args, "--store-dir", null);
+        Path storeRoot = storeDirArg == null || storeDirArg.isBlank() ? null : Path.of(storeDirArg);
+        PlanReviewStore.OperationResult result = PlanReviewStore.abandonIntent(project, storeRoot, runId);
         return CliOutput.report(result.report());
     }
 

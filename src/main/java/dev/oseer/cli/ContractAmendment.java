@@ -132,7 +132,7 @@ public final class ContractAmendment {
                 report.put("contract_amendment", skippedGateWait("amendment_already_attempted"));
                 return report;
             }
-            RoleResolver.Writers priorAuthors = priorPlannerWriters(root, runId, env.user());
+            RoleResolver.Writers priorAuthors = priorPlannerWriters(root, runId, taskId, env.user());
             Preparation.Outcome amended = new Preparation(new ProcessRunner(), narration)
                     .amending(new Preparation.Amendment(before, gaps, priorAuthors))
                     .within(chainGate)
@@ -181,44 +181,82 @@ public final class ContractAmendment {
         return report;
     }
 
-    private static RoleResolver.Writers priorPlannerWriters(Path root, String runId, UserConfig user) {
+    private static RoleResolver.Writers priorPlannerWriters(Path root, String decisionRunId, String taskId,
+                                                           UserConfig user) {
         Set<String> vendors = new LinkedHashSet<>();
         Set<String> profiles = new LinkedHashSet<>();
         boolean known = true;
-        Path runDir = root.resolve(".oseer/runs").resolve(runId);
-        Path plannerReport = runDir.resolve("role-planner.json");
-        if (Files.isRegularFile(plannerReport)) {
-            try {
-                Map<String, Object> report = Json.parseObject(
-                        Files.readString(plannerReport, StandardCharsets.UTF_8));
-                String profileName = report.get("profile") instanceof String s && !s.isBlank() ? s : null;
-                if (profileName != null) profiles.add(profileName);
-                Profile profile = profileName == null || user == null ? null : user.profiles().get(profileName);
-                String vendor = profile != null && profile.independenceVendor() != null
-                        && !profile.independenceVendor().isBlank()
-                        ? profile.independenceVendor()
-                        : report.get("vendor") instanceof String s && !s.isBlank()
-                                ? Profile.canonicalVendor(s) : null;
-                if (vendor == null || vendor.isBlank()) known = false;
-                else vendors.add(vendor);
-            } catch (Exception unreadable) {
-                known = false;
-            }
-        } else {
-            Path runJson = runDir.resolve("run.json");
-            if (Files.isRegularFile(runJson)) {
-                try {
-                    Map<String, Object> reservation = Json.parseObject(
-                            Files.readString(runJson, StandardCharsets.UTF_8));
-                    Object prepRuns = reservation.get("preparation_role_runs");
-                    if (prepRuns instanceof Number n && n.intValue() > 0) {
-                        known = false;
-                    }
-                } catch (Exception unreadable) {
+        boolean sawReport = false;
+        boolean sawUnprovenPreparation = false;
+        Path runs = root.resolve(".oseer/runs");
+        if (!Files.isDirectory(runs)) return new RoleResolver.Writers(vendors, profiles, true, false);
+        try (var listed = Files.list(runs)) {
+            for (Path run : listed.filter(Files::isDirectory).toList()) {
+                Boolean relevant = sameTask(run, decisionRunId, taskId);
+                if (relevant == null) {
                     known = false;
+                    continue;
+                }
+                if (!relevant) continue;
+                Path report = run.resolve("role-planner.json");
+                if (Files.isRegularFile(report)) {
+                    sawReport = true;
+                    if (!absorbPlannerReport(report, user, vendors, profiles)) known = false;
+                } else if (preparationRuns(run) > 0) {
+                    sawUnprovenPreparation = true;
                 }
             }
+        } catch (Exception unreadable) {
+            known = false;
         }
+        if (!sawReport && sawUnprovenPreparation) known = false;
         return new RoleResolver.Writers(vendors, profiles, known, false);
+    }
+
+    /** {@code null} when the run record cannot be read, so the caller must fail closed. */
+    private static Boolean sameTask(Path run, String decisionRunId, String taskId) {
+        String name = run.getFileName().toString();
+        if (name.equals(decisionRunId) || name.equals(decisionRunId + "-amend")) return true;
+        Path runJson = run.resolve("run.json");
+        if (!Files.isRegularFile(runJson)) return false;
+        try {
+            Map<String, Object> body = Json.parseObject(Files.readString(runJson, StandardCharsets.UTF_8));
+            return taskId.equals(String.valueOf(body.get("task_id")));
+        } catch (Exception unreadable) {
+            return null;
+        }
+    }
+
+    private static int preparationRuns(Path run) {
+        Path runJson = run.resolve("run.json");
+        if (!Files.isRegularFile(runJson)) return 0;
+        try {
+            Map<String, Object> body = Json.parseObject(Files.readString(runJson, StandardCharsets.UTF_8));
+            Object count = body.get("preparation_role_runs");
+            return count instanceof Number number ? number.intValue() : 0;
+        } catch (Exception unreadable) {
+            return 1;
+        }
+    }
+
+    private static boolean absorbPlannerReport(Path report, UserConfig user, Set<String> vendors,
+                                               Set<String> profiles) {
+        try {
+            Map<String, Object> body = Json.parseObject(Files.readString(report, StandardCharsets.UTF_8));
+            String profileName = body.get("profile") instanceof String name && !name.isBlank() ? name : null;
+            if (profileName != null) profiles.add(profileName);
+            String recorded = body.get("vendor") instanceof String vendor && !vendor.isBlank()
+                    ? Profile.canonicalVendor(vendor) : null;
+            Profile profile = profileName == null || user == null ? null : user.profiles().get(profileName);
+            String live = profile == null ? null : profile.independenceVendor();
+            live = live == null || live.isBlank() ? null : Profile.canonicalVendor(live);
+            if (recorded != null && live != null && !recorded.equals(live)) return false;
+            String vendor = recorded != null ? recorded : live;
+            if (vendor == null) return false;
+            vendors.add(vendor);
+            return true;
+        } catch (Exception unreadable) {
+            return false;
+        }
     }
 }

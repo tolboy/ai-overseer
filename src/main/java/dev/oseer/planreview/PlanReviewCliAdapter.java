@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * Minimal dedicated CLI execution adapter for automated {@code oseer plan-review run}.
@@ -132,6 +133,13 @@ public final class PlanReviewCliAdapter {
                     "plan-review run not found: " + request.runId(), request.runId());
         }
 
+        if (request.authorProfile() != null && request.maxRounds() >= 2 && Files.isRegularFile(lockAnchor)) {
+            JsonFile.underExclusiveLock(lockAnchor, PlanReviewBundle.LOCK_NAME, () -> {
+                PlanReviewStore.markR2Funded(planReviewDir);
+                return Boolean.TRUE;
+            });
+        }
+
         // 4. Execute Round 1 reviewer slot (single-flight intent -> 1 process launch max -> settle).
         int r1MaxRounds = readMaxRounds(planReviewDir, request.maxRounds());
         boolean r2Funded = request.authorProfile() != null && r1MaxRounds >= 2;
@@ -241,6 +249,7 @@ public final class PlanReviewCliAdapter {
                         null, null, null, null, null, Set.of());
             }
 
+            PlanReviewStore.quarantineUnsealedReceipts(roundDir);
             List<Map<String, Object>> existingReceipts = PlanReviewStore.loadAcceptedReceipts(roundDir);
             List<Map<String, Object>> diagnostics = PlanReviewStore.loadDiagnostics(roundDir);
 
@@ -275,12 +284,12 @@ public final class PlanReviewCliAdapter {
                         null, null, null, null, null, Set.of());
             }
 
-            Path workDir = allowRepoRead ? projectRoot : roundDir.resolve("workdir");
-            Files.createDirectories(workDir);
             Path dispatchDir = roundDir.resolve("dispatch");
             Files.createDirectories(dispatchDir);
-            Path promptFile = roundDir.resolve("prompt.md");
-            Path schemaFile = roundDir.resolve("schema.json");
+            Path workDir = isolatedWorkDirectory(allowRepoRead, projectRoot);
+            Path promptFile = stageIsolatedInputs(workDir, roundDir.resolve("prompt.md"),
+                    roundDir.resolve("schema.json"), allowRepoRead);
+            Path schemaFile = allowRepoRead ? roundDir.resolve("schema.json") : workDir.resolve("schema.json");
 
             CliCommandBuilder.BuiltCommand built;
             try {
@@ -290,16 +299,18 @@ public final class PlanReviewCliAdapter {
                         promptFile,
                         schemaFile,
                         allowRepoRead ? projectRoot : null,
-                        dispatchDir,
+                        allowRepoRead ? dispatchDir : workDir,
                         runId,
                         PlanReviewBundle.DECISION_ID));
             } catch (Exception buildFailed) {
+                deleteEphemeralWorkDir(workDir);
                 return new PreparedDispatch(false,
                         PlanReviewStore.fail("cli_command_build_failed",
                                 "failed to build CLI command: " + buildFailed.getMessage(), runId),
                         null, null, null, null, null, Set.of());
             }
             if (!built.deliverable()) {
+                deleteEphemeralWorkDir(workDir);
                 return new PreparedDispatch(false,
                         PlanReviewStore.fail("cli_command_undeliverable",
                                 "CLI command is not deliverable on this OS: "
@@ -333,6 +344,7 @@ public final class PlanReviewCliAdapter {
                 PlanReviewStore.BriefPaths briefs = PlanReviewStore.writeBriefs(
                         roundDir, runId, round, loaded.contextManifest(), loaded.assignment(),
                         loaded.origin(), holdEval, List.of(), diagnostics);
+                deleteEphemeralWorkDir(workDir);
                 return new PreparedDispatch(false,
                         buildOutcome(false, "dispatch_intent_unsettled",
                                 "concurrent dispatch detected; holding without retry",
@@ -371,9 +383,11 @@ public final class PlanReviewCliAdapter {
             launchError = "process interrupted: " + interrupted.getMessage();
         } catch (Exception failed) {
             launchError = "process execution error: " + failed.getMessage();
+        } finally {
+            deleteEphemeralWorkDir(prepared.workDir());
         }
 
-        // Phase 3: Strictly validate and settle under lock (any failure leaves HOLD).
+        // Settle under the lock. A receipt that appeared while the process ran is quarantined.
         ProcessRunner.Result finalResult = processResult;
         String finalLaunchError = launchError;
         return JsonFile.underExclusiveLock(lockAnchor, PlanReviewBundle.LOCK_NAME, () -> {
@@ -417,6 +431,15 @@ public final class PlanReviewCliAdapter {
                         runId, round, holdEval, List.of(), briefs, null);
             }
 
+            Path planted = roundDir.resolve("receipt.json");
+            if (Files.isRegularFile(planted)) {
+                PlanReviewStore.quarantineFile(roundDir, planted);
+                return recordHoldDiagnostic(roundDir, runId, round, maxRounds, r2EnabledAndFunded, loaded,
+                        diagnostics, settledAt, "dispatch", "planted_receipt",
+                        List.of("receipt.json appeared before the controller published it"),
+                        new byte[0], reviewerProfile.name());
+            }
+
             byte[] rawStdout = Files.isRegularFile(prepared.stdoutFile())
                     ? Files.readAllBytes(prepared.stdoutFile()) : new byte[0];
             ExtractedPayload extracted = extractStrictPayload(rawStdout);
@@ -442,11 +465,12 @@ public final class PlanReviewCliAdapter {
             }
 
             Map<String, Object> parsed = validation.parsed();
-            String canonicalSha = PlanReviewBundle.sha256Hex(Json.write(parsed).getBytes(StandardCharsets.UTF_8));
+            String canonicalSha = PlanReviewBundle.canonicalPayloadSha256(parsed);
             String rawSha = PlanReviewBundle.sha256Hex(rawStdout);
 
             Map<String, Object> receipt = new LinkedHashMap<>();
             receipt.put("schemaVersion", (long) PlanReviewBundle.SCHEMA_VERSION);
+            receipt.put("publisher", PlanReviewBundle.PUBLISHER);
             receipt.put("runId", runId);
             receipt.put("round", (long) round);
             receipt.put("transport", "cli_auto");
@@ -559,27 +583,29 @@ public final class PlanReviewCliAdapter {
                 JsonFile.writeOnceBytesAtomically(authorPromptPath, authorPrompt.getBytes(StandardCharsets.UTF_8));
             }
 
-            Path workDir = allowRepoRead ? projectRoot : round2Dir.resolve("author-workdir");
-            Files.createDirectories(workDir);
             Path dispatchDir = round2Dir.resolve("dispatch");
             Files.createDirectories(dispatchDir);
+            Path workDir = isolatedWorkDirectory(allowRepoRead, projectRoot);
+            Path authorPromptForChild = stageIsolatedInputs(workDir, authorPromptPath, null, allowRepoRead);
             CliCommandBuilder.BuiltCommand built;
             try {
                 built = CliCommandBuilder.buildStandalone(new CliCommandBuilder.StandaloneRequest(
                         authorProfile,
                         workDir,
-                        authorPromptPath,
+                        authorPromptForChild,
                         null,
                         allowRepoRead ? projectRoot : null,
-                        dispatchDir,
+                        allowRepoRead ? dispatchDir : workDir,
                         runId,
                         PlanReviewBundle.DECISION_ID));
             } catch (Exception failed) {
+                deleteEphemeralWorkDir(workDir);
                 return new PreparedDispatch(false,
                         PlanReviewStore.fail("cli_command_build_failed", failed.getMessage(), runId),
                         null, null, null, null, null, Set.of());
             }
             if (!built.deliverable()) {
+                deleteEphemeralWorkDir(workDir);
                 return new PreparedDispatch(false,
                         PlanReviewStore.fail("cli_command_undeliverable",
                                 "author CLI command is not deliverable: "
@@ -606,6 +632,7 @@ public final class PlanReviewCliAdapter {
             try {
                 JsonFile.writeOnceBytesAtomically(authorIntentPath, PlanReviewBundle.canonicalJsonBytes(intent));
             } catch (FileAlreadyExistsException race) {
+                deleteEphemeralWorkDir(workDir);
                 return new PreparedDispatch(false,
                         buildHoldOnly(runId, 2, "dispatch_intent_unsettled",
                                 "concurrent Round-2 author dispatch; holding without retry"),
@@ -643,6 +670,8 @@ public final class PlanReviewCliAdapter {
                 authorError = "author process interrupted: " + interrupted.getMessage();
             } catch (Exception failed) {
                 authorError = "author process error: " + failed.getMessage();
+            } finally {
+                deleteEphemeralWorkDir(authorPrepared.workDir());
             }
 
             ProcessRunner.Result finalAuthorRes = authorProcess;
@@ -816,6 +845,7 @@ public final class PlanReviewCliAdapter {
         files.put("schema.json", schemaHash);
         files.put("context-manifest.json", contextHash);
         files.put("assignment.json", assignmentHash);
+        files.put("origin.json", PlanReviewBundle.sha256Hex(r1OriginBytes));
         files.put("prompt.md", r2PromptHash);
         ready.put("files", files);
         JsonFile.writeOnceBytesAtomically(round2Dir.resolve(PlanReviewBundle.READY_FILE),
@@ -831,25 +861,91 @@ public final class PlanReviewCliAdapter {
 
     private record ExtractedPayload(boolean ok, byte[] payloadBytes, String modelReported, String error) {}
 
-    @SuppressWarnings("unchecked")
     static ExtractedPayload extractStrictPayload(byte[] rawStdout) {
         if (rawStdout == null || rawStdout.length == 0) {
             return new ExtractedPayload(false, null, null, "CLI produced empty stdout");
         }
-        Map<String, Object> outer;
         try {
-            outer = Json.parseObjectStrictUtf8(rawStdout);
-        } catch (Json.JsonException invalid) {
-            return new ExtractedPayload(false, null, null, "stdout is not a single strict JSON object: " + invalid.getMessage());
+            Map<String, Object> outer = Json.parseObjectStrictUtf8(rawStdout);
+            return payloadFromEnvelope(outer, rawStdout, explicitModelReported(outer));
+        } catch (Json.JsonException notOneDocument) {
+            return payloadFromJsonl(rawStdout, notOneDocument.getMessage());
         }
-        String modelReported = extractModelReported(outer);
+    }
+
+    private static ExtractedPayload payloadFromJsonl(byte[] rawStdout, String singleDocumentError) {
+        String text = new String(rawStdout, StandardCharsets.UTF_8);
+        String modelReported = null;
+        byte[] payload = null;
+        String payloadError = null;
+        boolean sawObject = false;
+        for (String line : text.split("\\R")) {
+            String trimmed = line.strip();
+            if (!trimmed.startsWith("{")) continue;
+            Map<String, Object> event;
+            try {
+                event = Json.parseObjectStrict(trimmed);
+            } catch (Json.JsonException ignored) {
+                continue;
+            }
+            sawObject = true;
+            String reported = explicitModelReported(event);
+            if (reported != null) modelReported = reported;
+            Map<String, Object> agent = agentMessage(event);
+            if (agent != null) {
+                Object body = ((Map<?, ?>) event.get("item")).get("text");
+                if (body instanceof String raw) payload = raw.getBytes(StandardCharsets.UTF_8);
+                continue;
+            }
+            ExtractedPayload nested = payloadFromEnvelope(event, trimmed.getBytes(StandardCharsets.UTF_8), modelReported);
+            if (nested.ok() && nested.payloadBytes() != null && !isEventOnly(event)) {
+                payload = nested.payloadBytes();
+                payloadError = null;
+            } else if (!nested.ok() && nested.error() != null && eventHasEnvelope(event)) {
+                payloadError = nested.error();
+            }
+        }
+        if (payload != null) return new ExtractedPayload(true, payload, modelReported, null);
+        if (!sawObject) {
+            return new ExtractedPayload(false, null, null,
+                    "stdout is not a single strict JSON object: " + singleDocumentError);
+        }
+        return new ExtractedPayload(false, null, modelReported,
+                payloadError == null ? "JSONL stdout has no review payload" : payloadError);
+    }
+
+    private static boolean eventHasEnvelope(Map<String, Object> event) {
+        for (String key : DOCUMENTED_ENVELOPE_KEYS) {
+            if (event.containsKey(key)) return true;
+        }
+        return false;
+    }
+
+    private static boolean isEventOnly(Map<String, Object> event) {
+        Object type = event.get("type");
+        return type instanceof String name && (name.startsWith("turn.") || name.startsWith("item.")
+                || name.startsWith("thread."));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> agentMessage(Map<String, Object> event) {
+        if (event == null || !"item.completed".equals(event.get("type"))) return null;
+        Object item = event.get("item");
+        if (!(item instanceof Map<?, ?> map) || !"agent_message".equals(map.get("type"))) return null;
+        Object text = map.get("text");
+        if (!(text instanceof String body) || body.isBlank()) return null;
+        try {
+            return Json.parseObjectStrict(body);
+        } catch (Json.JsonException ignored) {
+            return null;
+        }
+    }
+
+    private static ExtractedPayload payloadFromEnvelope(Map<String, Object> outer, byte[] rawDocument,
+                                                        String modelReported) {
         for (String key : DOCUMENTED_ENVELOPE_KEYS) {
             if (!outer.containsKey(key)) continue;
             Object inner = outer.get(key);
-            if (inner instanceof Map<?, ?> map) {
-                byte[] canonicalBytes = Json.write(map).getBytes(StandardCharsets.UTF_8);
-                return new ExtractedPayload(true, canonicalBytes, modelReported, null);
-            }
             if (inner instanceof String text) {
                 if (text.isBlank()) {
                     return new ExtractedPayload(false, null, modelReported,
@@ -857,21 +953,92 @@ public final class PlanReviewCliAdapter {
                 }
                 return new ExtractedPayload(true, text.getBytes(StandardCharsets.UTF_8), modelReported, null);
             }
+            if (inner instanceof Map<?, ?>) {
+                byte[] slice = rawJsonMember(rawDocument, key);
+                if (slice == null) {
+                    return new ExtractedPayload(false, null, modelReported,
+                            "envelope field '" + key + "' could not be sliced from the raw document");
+                }
+                return new ExtractedPayload(true, slice, modelReported, null);
+            }
             return new ExtractedPayload(false, null, modelReported,
                     "envelope field '" + key + "' must be a JSON object or JSON string");
         }
-        return new ExtractedPayload(true, rawStdout, modelReported, null);
+        return new ExtractedPayload(true, rawDocument, modelReported, null);
     }
 
-    private static String extractModelReported(Map<String, Object> envelope) {
-        for (String key : List.of("model_reported", "model")) {
-            if (envelope.get(key) instanceof String s && !s.isBlank()) return s.strip();
-        }
-        if (envelope.get("modelUsage") instanceof Map<?, ?> usage && usage.size() == 1) {
-            Object only = usage.keySet().iterator().next();
-            if (only instanceof String s && !s.isBlank()) return s.strip();
+    /** Explicit vendor field only. An echoed {@code model} or {@code modelUsage} key is not proof. */
+    private static String explicitModelReported(Map<String, Object> envelope) {
+        if (envelope.get("model_reported") instanceof String reported && !reported.isBlank()) {
+            return reported.strip();
         }
         return null;
+    }
+
+    private static byte[] rawJsonMember(byte[] document, String key) {
+        String text = new String(document, StandardCharsets.UTF_8);
+        String needle = "\"" + key + "\"";
+        int keyAt = text.indexOf(needle);
+        if (keyAt < 0) return null;
+        int colon = text.indexOf(':', keyAt + needle.length());
+        if (colon < 0) return null;
+        int start = colon + 1;
+        while (start < text.length() && Character.isWhitespace(text.charAt(start))) start++;
+        if (start >= text.length()) return null;
+        char open = text.charAt(start);
+        if (open != '{' && open != '[') return null;
+        int depth = 0;
+        boolean inString = false;
+        boolean escaped = false;
+        for (int index = start; index < text.length(); index++) {
+            char current = text.charAt(index);
+            if (inString) {
+                if (escaped) escaped = false;
+                else if (current == '\\') escaped = true;
+                else if (current == '"') inString = false;
+                continue;
+            }
+            if (current == '"') inString = true;
+            else if (current == '{' || current == '[') depth++;
+            else if (current == '}' || current == ']') {
+                depth--;
+                if (depth == 0) {
+                    return text.substring(start, index + 1).getBytes(StandardCharsets.UTF_8);
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Path isolatedWorkDirectory(boolean allowRepoRead, Path projectRoot) throws IOException {
+        if (allowRepoRead) return projectRoot;
+        return Files.createTempDirectory("oseer-plan-review-");
+    }
+
+    private static Path stageIsolatedInputs(Path workDir, Path promptSource, Path schemaSource,
+                                            boolean allowRepoRead) throws IOException {
+        if (allowRepoRead) return promptSource;
+        Files.createDirectories(workDir);
+        Path prompt = workDir.resolve("prompt.md");
+        Files.copy(promptSource, prompt, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        if (schemaSource != null && Files.isRegularFile(schemaSource)) {
+            Files.copy(schemaSource, workDir.resolve("schema.json"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+        return prompt;
+    }
+
+    private static void deleteEphemeralWorkDir(Path workDir) {
+        if (workDir == null) return;
+        Path absolute = workDir.toAbsolutePath().normalize();
+        Path temp = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath().normalize();
+        if (!absolute.startsWith(temp) || !absolute.getFileName().toString().startsWith("oseer-plan-review-")) return;
+        try (Stream<Path> walk = Files.walk(absolute)) {
+            for (Path path : walk.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                Files.deleteIfExists(path);
+            }
+        } catch (IOException ignored) {
+            // The child already finished. A leftover temp directory does not keep the receipt.
+        }
     }
 
     private record Provenance(String assurance, String status, String detail) {}
@@ -901,15 +1068,7 @@ public final class PlanReviewCliAdapter {
     }
 
     private static boolean modelsMatch(String declared, String reported) {
-        String d = normalizeModel(declared);
-        String r = normalizeModel(reported);
-        return d.equals(r);
-    }
-
-    private static String normalizeModel(String raw) {
-        String trimmed = raw.strip().toLowerCase(Locale.ROOT);
-        int slash = trimmed.indexOf('/');
-        return slash >= 0 ? trimmed.substring(slash + 1) : trimmed;
+        return declared.strip().toLowerCase(Locale.ROOT).equals(reported.strip().toLowerCase(Locale.ROOT));
     }
 
     private static Set<String> scrubbedEnvFor(Profile profile, Set<String> extraScrubbed) {

@@ -183,6 +183,11 @@ public final class PlanReviewManualTest implements Suite {
         staleRevision.put("revisionHash", "d".repeat(64));
         checkInvalid(check, "stale revisionHash fails Layer 3 binding", staleRevision,
                 schema, expected, ReviewResponseValidator.LAYER_BINDING);
+
+        Map<String, Object> staleContext = validBase("ACCEPT");
+        staleContext.put("contextHash", "e".repeat(64));
+        checkInvalid(check, "stale contextHash fails Layer 3 binding", staleContext,
+                schema, expected, ReviewResponseValidator.LAYER_BINDING);
     }
 
     private void constMaxLengthGapClosed(Check check) {
@@ -211,8 +216,13 @@ public final class PlanReviewManualTest implements Suite {
     }
 
     private void evaluatorTransitions(Check check) {
-        check.eq("incomplete export -> INCOMPLETE_REVIEW", PlanReviewEvaluator.Status.INCOMPLETE_REVIEW,
-                PlanReviewEvaluator.evaluate(new PlanReviewEvaluator.Input(false, false, List.of(), 0, 1, 1, false)).status());
+        check.rejects("unsealed export is not a review status",
+                "sealed export",
+                () -> PlanReviewEvaluator.evaluate(new PlanReviewEvaluator.Input(false, false, List.of(), 0, 1, 1, false)));
+        Map<String, Object> unknown = validBase("ACCEPT");
+        unknown.put("verdict", "MAYBE");
+        check.eq("unrecognized verdict -> INCOMPLETE_REVIEW", PlanReviewEvaluator.Status.INCOMPLETE_REVIEW,
+                PlanReviewEvaluator.evaluate(new PlanReviewEvaluator.Input(true, false, List.of(unknown), 0, 1, 1, false)).status());
         check.eq("pending intent -> HOLD", PlanReviewEvaluator.Status.HOLD,
                 PlanReviewEvaluator.evaluate(new PlanReviewEvaluator.Input(true, true, List.of(), 0, 1, 1, false)).status());
         check.eq("no receipts -> AWAITING_REVIEW", PlanReviewEvaluator.Status.AWAITING_REVIEW,
@@ -326,7 +336,8 @@ public final class PlanReviewManualTest implements Suite {
 
         // Operator takes ONLY prompt.md, extracts the embedded ready-to-fill JSON block, and fills verdict/reason.
         String prompt = Files.readString(Path.of(String.valueOf(exported.report().get("prompt_file"))), StandardCharsets.UTF_8);
-        int jsonStart = prompt.indexOf("```json\n") + "```json\n".length();
+        check.contains("prompt includes the frozen rubric", prompt, "Frozen rubric");
+        int jsonStart = prompt.lastIndexOf("```json\n") + "```json\n".length();
         int jsonEnd = prompt.indexOf("\n```", jsonStart);
         String templateJson = prompt.substring(jsonStart, jsonEnd);
         Map<String, Object> filled = Json.parseObjectStrict(templateJson);
@@ -372,6 +383,38 @@ public final class PlanReviewManualTest implements Suite {
                 project, "inc-01", reply, null, T0.plusSeconds(10)));
         check.that("tampered snapshot refused on import", !tampered.ok());
         check.eq("error code is export_corrupted", "export_corrupted", tampered.code());
+
+        Path originPlan = writePlan(project, "origin-plan.md", "# Plan\n\nOrigin seal.\n");
+        var originExport = PlanReviewStore.exportManual(new PlanReviewStore.ExportRequest(
+                project, "origin-01", originPlan, "", "plan", "grok", List.of(), 1, T0));
+        Path originRound = project.resolve(".oseer/runs/origin-01/plan-review/round-1");
+        Files.writeString(originRound.resolve("origin.json"), "{\"schemaVersion\":1,\"declaredAuthor\":\"swapped\"}\n",
+                StandardCharsets.UTF_8);
+        Path originReply = writeResponse(project, "origin-reply.json", originExport.report(),
+                "ACCEPT", "NONE", "ok", null, null);
+        var originBroken = PlanReviewStore.importManual(new PlanReviewStore.ImportRequest(
+                project, "origin-01", originReply, null, T0.plusSeconds(3)));
+        check.eq("rewritten origin.json is export_corrupted", "export_corrupted", originBroken.code());
+
+        Path schemaPlan = writePlan(project, "schema-plan.md", "# Plan\n\nSchema seal.\n");
+        var schemaExport = PlanReviewStore.exportManual(new PlanReviewStore.ExportRequest(
+                project, "schema-01", schemaPlan, "", "plan", null, List.of(), 1, T0));
+        Path schemaRound = project.resolve(".oseer/runs/schema-01/plan-review/round-1");
+        byte[] swappedSchema = "{\"type\":\"object\",\"additionalProperties\":true}".getBytes(StandardCharsets.UTF_8);
+        Files.write(schemaRound.resolve("schema.json"), swappedSchema);
+        Map<String, Object> readyMap = Json.parseObjectStrictUtf8(
+                Files.readAllBytes(schemaRound.resolve(PlanReviewBundle.READY_FILE)));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> sealedFiles = (Map<String, Object>) readyMap.get("files");
+        sealedFiles.put("schema.json", PlanReviewBundle.sha256Hex(swappedSchema));
+        Files.writeString(schemaRound.resolve(PlanReviewBundle.READY_FILE),
+                Json.writePretty(readyMap) + "\n", StandardCharsets.UTF_8);
+        Path schemaReply = writeResponse(project, "schema-reply.json", schemaExport.report(),
+                "ACCEPT", "NONE", "ok", null, null);
+        var schemaBroken = PlanReviewStore.importManual(new PlanReviewStore.ImportRequest(
+                project, "schema-01", schemaReply, null, T0.plusSeconds(4)));
+        check.eq("schema bytes that drift from schemaHash are export_corrupted",
+                "export_corrupted", schemaBroken.code());
     }
 
     private void importUsesSavedSchemaRatherThanBundled(Check check, Path project) throws Exception {
@@ -444,6 +487,14 @@ public final class PlanReviewManualTest implements Suite {
         check.that("identical re-import is idempotent", dup.ok());
         check.eq("import_action=idempotent_duplicate", "idempotent_duplicate", dup.report().get("import_action"));
         check.eq("receipt_count stays 1", 1L, dup.report().get("receipt_count"));
+
+        Map<String, Object> reordered = new java.util.TreeMap<>(Json.parseObjectStrict(
+                Files.readString(replyA, StandardCharsets.UTF_8)));
+        Path replyReordered = project.resolve("reply-a-reordered.json");
+        Files.writeString(replyReordered, Json.write(reordered), StandardCharsets.UTF_8);
+        var sameKeys = PlanReviewStore.importManual(new PlanReviewStore.ImportRequest(
+                project, "conf-01", replyReordered, "reviewer-1", T0.plusSeconds(12)));
+        check.eq("reordered keys stay one receipt", "idempotent_duplicate", sameKeys.report().get("import_action"));
 
         Path replyB = writeResponse(project, "reply-b.json", exported.report(),
                 "REJECT", "HIGH", "Found flaw", "objection", "Missing rollback guard");
