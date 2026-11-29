@@ -300,10 +300,12 @@ public final class PlanReviewStore {
             String canonicalSha = PlanReviewBundle.canonicalPayloadSha256(parsed);
             String rawSha = PlanReviewBundle.sha256Hex(rawResponse);
 
+            String publishNonce = PlanReviewBundle.newPublishNonce();
             Map<String, Object> envelope = buildManualReceiptEnvelope(
                     request.runId(), 1, parsed, canonicalSha, rawSha, request.reviewerClaim(),
-                    timestamp, loaded.origin());
+                    timestamp, loaded.origin(), publishNonce);
             byte[] envelopeBytes = PlanReviewBundle.canonicalJsonBytes(envelope);
+            recordPublication(roundDir, canonicalSha, publishNonce);
 
             String importAction;
             boolean alreadyInConflict = existingReceipts.size() > 1;
@@ -554,7 +556,7 @@ public final class PlanReviewStore {
     private static Map<String, Object> buildManualReceiptEnvelope(
             String runId, int round, Map<String, Object> parsedPayload,
             String canonicalSha, String rawSha, String reviewerClaim, Instant timestamp,
-            Map<String, Object> origin) {
+            Map<String, Object> origin, String publishNonce) {
         Map<String, Object> receipt = new LinkedHashMap<>();
         receipt.put("schemaVersion", (long) PlanReviewBundle.SCHEMA_VERSION);
         receipt.put("publisher", PlanReviewBundle.PUBLISHER);
@@ -571,8 +573,31 @@ public final class PlanReviewStore {
         }
         receipt.put("canonicalPayloadSha256", canonicalSha);
         receipt.put("rawBytesSha256", rawSha);
+        receipt.put("publishNonce", publishNonce);
         receipt.put("payload", parsedPayload);
         return receipt;
+    }
+
+    @SuppressWarnings("unchecked")
+    static void recordPublication(Path roundDir, String payloadSha, String nonce) throws IOException {
+        Path file = roundDir.resolve(PlanReviewBundle.PUBLISH_FILE);
+        Map<String, Object> body = new LinkedHashMap<>();
+        List<Object> entries = new ArrayList<>();
+        if (Files.isRegularFile(file)) {
+            try {
+                Map<String, Object> existing = Json.parseObjectStrictUtf8(Files.readAllBytes(file));
+                if (existing.get("entries") instanceof List<?> list) entries.addAll(list);
+            } catch (Json.JsonException ignored) {
+                entries.clear();
+            }
+        }
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("canonicalPayloadSha256", payloadSha);
+        entry.put("publishNonce", nonce);
+        entries.add(entry);
+        body.put("schemaVersion", (long) PlanReviewBundle.SCHEMA_VERSION);
+        body.put("entries", entries);
+        JsonFile.writeBytesAtomically(file, PlanReviewBundle.canonicalJsonBytes(body));
     }
 
     static boolean r2Funded(Path planReviewDir) {
@@ -667,10 +692,27 @@ public final class PlanReviewStore {
         return values;
     }
 
-    static boolean isSealedReceipt(Map<String, Object> receipt) {
+    static boolean isSealedReceipt(Path roundDir, Map<String, Object> receipt) {
         if (receipt == null || !PlanReviewBundle.PUBLISHER.equals(receipt.get("publisher"))) return false;
         if (!(receipt.get("payload") instanceof Map<?, ?> payload)) return false;
-        return PlanReviewBundle.canonicalPayloadSha256(payload).equals(receipt.get("canonicalPayloadSha256"));
+        if (!(receipt.get("publishNonce") instanceof String nonce) || nonce.isBlank()) return false;
+        String sha = String.valueOf(receipt.get("canonicalPayloadSha256"));
+        if (!sha.equals(PlanReviewBundle.canonicalPayloadSha256(payload))) return false;
+        Path publish = roundDir.resolve(PlanReviewBundle.PUBLISH_FILE);
+        if (!Files.isRegularFile(publish)) return false;
+        try {
+            Map<String, Object> body = Json.parseObjectStrictUtf8(Files.readAllBytes(publish));
+            if (!(body.get("entries") instanceof List<?> entries)) return false;
+            for (Object item : entries) {
+                if (!(item instanceof Map<?, ?> entry)) continue;
+                if (sha.equals(entry.get("canonicalPayloadSha256")) && nonce.equals(entry.get("publishNonce"))) {
+                    return true;
+                }
+            }
+        } catch (IOException | Json.JsonException invalid) {
+            return false;
+        }
+        return false;
     }
 
     static void quarantineUnsealedReceipts(Path roundDir) throws IOException {
@@ -699,7 +741,7 @@ public final class PlanReviewStore {
         } catch (Json.JsonException invalid) {
             parsed = null;
         }
-        if (isSealedReceipt(parsed)) return;
+        if (isSealedReceipt(roundDir, parsed)) return;
         Path destDir = roundDir.resolve("quarantine");
         Files.createDirectories(destDir);
         String name = file.getFileName().toString() + "-" + System.nanoTime() + ".json";
@@ -711,7 +753,7 @@ public final class PlanReviewStore {
         Path primary = roundDir.resolve("receipt.json");
         if (Files.isRegularFile(primary)) {
             Map<String, Object> parsed = Json.parseObjectStrictUtf8(Files.readAllBytes(primary));
-            if (isSealedReceipt(parsed)) receipts.add(parsed);
+            if (isSealedReceipt(roundDir, parsed)) receipts.add(parsed);
         }
         Path conflictsDir = roundDir.resolve("conflicts");
         if (Files.isDirectory(conflictsDir)) {
@@ -721,7 +763,7 @@ public final class PlanReviewStore {
                         .toList();
                 for (Path conflict : sorted) {
                     Map<String, Object> parsed = Json.parseObjectStrictUtf8(Files.readAllBytes(conflict));
-                    if (isSealedReceipt(parsed)) receipts.add(parsed);
+                    if (isSealedReceipt(roundDir, parsed)) receipts.add(parsed);
                 }
             }
         }

@@ -167,9 +167,12 @@ public final class PlanReviewCliAdapter {
         if (profile == null) {
             return PlanReviewStore.fail("profile_missing", label + " profile is required", runId);
         }
-        if (!"direct".equals(profile.runner()) || profile.harness() != null) {
+        boolean direct = "direct".equals(profile.runner()) && profile.harness() == null;
+        boolean api = "api".equals(profile.runner()) && profile.harness() == null && profile.apiConnection() != null;
+        if (!direct && !api) {
             return PlanReviewStore.fail("profile_unsupported_runner",
-                    label + " profile '" + profile.name() + "' must use runner: direct without a coding harness",
+                    label + " profile '" + profile.name()
+                            + "' must use runner: direct without a coding harness, or runner: api",
                     runId);
         }
         if (!profile.readOnly()) {
@@ -192,7 +195,7 @@ public final class PlanReviewCliAdapter {
                 }
             }
         }
-        if (requireSubscriptionAuth && !profile.isSubscriptionAuth()) {
+        if (requireSubscriptionAuth && direct && !profile.isSubscriptionAuth()) {
             return PlanReviewStore.fail("auth_mode_not_subscription",
                     label + " profile '" + profile.name() + "' must declare auth_mode: subscription", runId);
         }
@@ -286,12 +289,18 @@ public final class PlanReviewCliAdapter {
 
             Path dispatchDir = roundDir.resolve("dispatch");
             Files.createDirectories(dispatchDir);
-            Path workDir = isolatedWorkDirectory(allowRepoRead, projectRoot);
-            Path promptFile = stageIsolatedInputs(workDir, roundDir.resolve("prompt.md"),
+            boolean apiReviewer = "api".equals(reviewerProfile.runner());
+            Path workDir = apiReviewer ? null : isolatedWorkDirectory(allowRepoRead, projectRoot);
+            Path promptFile = apiReviewer ? roundDir.resolve("prompt.md")
+                    : stageIsolatedInputs(workDir, roundDir.resolve("prompt.md"),
                     roundDir.resolve("schema.json"), allowRepoRead);
-            Path schemaFile = allowRepoRead ? roundDir.resolve("schema.json") : workDir.resolve("schema.json");
+            Path schemaFile = apiReviewer || allowRepoRead
+                    ? roundDir.resolve("schema.json") : workDir.resolve("schema.json");
 
-            CliCommandBuilder.BuiltCommand built;
+            CliCommandBuilder.BuiltCommand built = null;
+            if (apiReviewer) {
+                // One HTTP completion. No CLI argv and no checkout path.
+            } else {
             try {
                 built = CliCommandBuilder.buildStandalone(new CliCommandBuilder.StandaloneRequest(
                         reviewerProfile,
@@ -318,6 +327,7 @@ public final class PlanReviewCliAdapter {
                                 runId),
                         null, null, null, null, null, Set.of());
             }
+            }
 
             Set<String> scrubbed = scrubbedEnvFor(reviewerProfile, extraScrubbedEnvVars);
             String authModeLabel = reviewerProfile.authMode() == null ? "unspecified" : reviewerProfile.authMode();
@@ -334,7 +344,7 @@ public final class PlanReviewCliAdapter {
             intent.put("scrubbedEnvKeys", List.copyOf(scrubbed));
             intent.put("accessMode", allowRepoRead ? "allow-repo-read" : "isolated-plan");
             intent.put("startedAt", timestamp.toString());
-            intent.put("commandPreview", built.sanitizedCommand());
+            intent.put("commandPreview", built == null ? List.of("api") : built.sanitizedCommand());
             try {
                 JsonFile.writeOnceBytesAtomically(intentPath, PlanReviewBundle.canonicalJsonBytes(intent));
             } catch (FileAlreadyExistsException race) {
@@ -362,12 +372,34 @@ public final class PlanReviewCliAdapter {
             return prepared.immediateResult();
         }
 
-        // Phase 2: Execute ONE bounded subprocess outside the lock (no retry, no failover).
+        // One launch outside the lock: a direct CLI process, or one API completion.
+        ProcessRunner.Result processResult = null;
+        String launchError = null;
+        if (prepared.command() == null) {
+            try {
+                String prompt = Files.readString(roundDir.resolve("prompt.md"));
+                dev.oseer.execution.ApiExecutor.PlanAnswer answer =
+                        new dev.oseer.execution.ApiExecutor().completePlanReview(
+                                runId, reviewerProfile, prompt);
+                if (!answer.ok()) {
+                    launchError = answer.error();
+                } else {
+                    String wrapped = answer.model() == null || answer.model().isBlank()
+                            ? answer.text()
+                            : Json.write(Map.of(
+                                    "model_reported", answer.model(),
+                                    "response", answer.text()));
+                    Files.writeString(prepared.stdoutFile(), wrapped);
+                    processResult = new ProcessRunner.Result(
+                            List.of("api"), 0, false, 0, wrapped, "", false, false);
+                }
+            } catch (Exception failed) {
+                launchError = "api execution error: " + failed.getMessage();
+            }
+        } else {
         ProcessRunner runner = prepared.scrubbedVars().isEmpty()
                 ? baseProcesses
                 : baseProcesses.withoutEnvironmentAndOverrides(prepared.scrubbedVars());
-        ProcessRunner.Result processResult = null;
-        String launchError = null;
         try {
             processResult = runner.run(
                     prepared.command().command(),
@@ -385,6 +417,7 @@ public final class PlanReviewCliAdapter {
             launchError = "process execution error: " + failed.getMessage();
         } finally {
             deleteEphemeralWorkDir(prepared.workDir());
+        }
         }
 
         // Settle under the lock. A receipt that appeared while the process ran is quarantined.
@@ -458,7 +491,7 @@ public final class PlanReviewCliAdapter {
             }
 
             Provenance provenance = evaluateProvenance(reviewerProfile, extracted.modelReported(), authorVendor);
-            if (strictProvenance && !"independent".equals(provenance.assurance())) {
+            if (strictProvenance && "model_mismatch".equals(provenance.status())) {
                 return recordHoldDiagnostic(roundDir, runId, round, maxRounds, r2EnabledAndFunded, loaded,
                         diagnostics, settledAt, "provenance", "strict_provenance_unproven",
                         List.of(provenance.detail()), rawStdout, reviewerProfile.name());
@@ -467,10 +500,13 @@ public final class PlanReviewCliAdapter {
             Map<String, Object> parsed = validation.parsed();
             String canonicalSha = PlanReviewBundle.canonicalPayloadSha256(parsed);
             String rawSha = PlanReviewBundle.sha256Hex(rawStdout);
+            String publishNonce = PlanReviewBundle.newPublishNonce();
+            PlanReviewStore.recordPublication(roundDir, canonicalSha, publishNonce);
 
             Map<String, Object> receipt = new LinkedHashMap<>();
             receipt.put("schemaVersion", (long) PlanReviewBundle.SCHEMA_VERSION);
             receipt.put("publisher", PlanReviewBundle.PUBLISHER);
+            receipt.put("publishNonce", publishNonce);
             receipt.put("runId", runId);
             receipt.put("round", (long) round);
             receipt.put("transport", "cli_auto");

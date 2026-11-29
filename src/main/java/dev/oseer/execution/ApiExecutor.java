@@ -269,6 +269,46 @@ public final class ApiExecutor implements RoleExecutor {
         }
     }
 
+    public record PlanAnswer(boolean ok, String text, String model, String error) {}
+
+    /** One text completion for plan-review. No repository tools and no automatic resend after the provider is reached. */
+    public PlanAnswer completePlanReview(String runId, Profile profile, String prompt) {
+        try {
+            Connection connection = profile.apiConnection();
+            if (connection == null || !connection.enabled()) {
+                return new PlanAnswer(false, null, null, "api connection missing");
+            }
+            if (!profile.readOnly()) return new PlanAnswer(false, null, null, "api reviewer must be read_only");
+            int outputLimit = profile.maxOutputTokens();
+            if (outputLimit < 1) outputLimit = 2048;
+            String token = new CredentialResolver(environment).resolve(connection);
+            Map<String, Object> body = completionBody(connection, profile.model(), prompt, outputLimit);
+            ApiRetry.Outcome sent = ApiRetry.send(connection, "POST", URI.create(connection.endpoint()),
+                    Json.write(body), token, Duration.ofMinutes(Math.max(1, profile.wallClockMinutes())),
+                    profile.stallTimeout(), retryPolicy, sleeper,
+                    ApiRetry.correlation(runId, profile.name(), "plan_reviewer", "plan-review"));
+            if (sent.failure() != null) return new PlanAnswer(false, null, null, sent.failure().code);
+            if (sent.reply() == null) return new PlanAnswer(false, null, null, "api response missing");
+            String safe = redact(sent.reply().body(), token);
+            Map<String, Object> envelope = object(safe);
+            if (envelope == null) {
+                String prefix = safe == null ? "" : safe.substring(0, Math.min(180, safe.length())).replaceAll("\\s+", " ");
+                return new PlanAnswer(false, null, null,
+                        "api response unreadable status " + sent.reply().status() + " body " + prefix);
+            }
+            Map<String, Object> evidence = new LinkedHashMap<>();
+            String answer = assistantText(envelope, evidence);
+            if (answer == null || answer.isBlank()) {
+                return new PlanAnswer(false, null, null, "api response had no content");
+            }
+            return new PlanAnswer(true, answer, text(envelope.get("model")), null);
+        } catch (RuntimeException unavailable) {
+            return new PlanAnswer(false, null, null, unavailable.getClass().getSimpleName());
+        } catch (Exception failed) {
+            return new PlanAnswer(false, null, null, failed.getClass().getSimpleName());
+        }
+    }
+
     static Map<String, Object> completionBody(Connection connection, String model, String prompt, int outputLimit) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", model);

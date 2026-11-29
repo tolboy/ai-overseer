@@ -9,6 +9,7 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -42,6 +43,14 @@ public final class PlanReviewBundle {
     public static final String RUN_ID_REGEX = "[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}";
     /** Marker on receipts this controller published. A file without it is not an accepted review. */
     public static final String PUBLISHER = "oseer-plan-review";
+    /** Side record the controller writes. A receipt is accepted only when this file names its hash and nonce. */
+    public static final String PUBLISH_FILE = "controller-publish.json";
+
+    public static String newPublishNonce() {
+        byte[] bytes = new byte[16];
+        new SecureRandom().nextBytes(bytes);
+        return HexFormat.of().formatHex(bytes);
+    }
 
     private PlanReviewBundle() {}
 
