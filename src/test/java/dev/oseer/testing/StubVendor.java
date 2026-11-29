@@ -976,9 +976,13 @@ public final class StubVendor {
             // `plan-review-fail` objects every time; `plan-review-once` objects on its first
             // reading and approves the redraft, which is the one path that both sends the
             // first planner back and lets the run go on.
-            case "plan-review-pass", "plan-review-fail", "plan-review-once" -> {
+            case "plan-review-pass", "plan-review-fail", "plan-review-once",
+                    "plan-review-fail-no-p1", "plan-review-pass-with-p1" -> {
                 boolean objects = mode.equals("plan-review-fail")
                         || (mode.equals("plan-review-once") && !succeedsNow(args));
+                if (mode.equals("plan-review-fail-no-p1") || mode.equals("plan-review-pass-with-p1")) {
+                    succeedsNow(args);
+                }
                 String promptText = "";
                 String promptFile = flag(args, "--prompt-file");
                 if (promptFile != null && Files.isRegularFile(Path.of(promptFile))) {
@@ -990,14 +994,32 @@ public final class StubVendor {
                 artifact.put("role", "plan_reviewer");
                 artifact.put("task_id", "hello");
                 artifact.put("status", "completed");
-                artifact.put("verdict", objects ? "fail" : "pass");
-                artifact.put("summary", "saw_contract=" + sawContract);
-                artifact.put("findings", objects ? List.of(java.util.Map.of(
-                        "id", "PLAN-1", "severity", "P1", "category", "acceptance_gap",
-                        "message", "the acceptance cannot fail for the goal",
-                        "expected", "a check that fails today", "actual", "a check that passes today",
-                        "suggestion", "name a check that exercises the new file",
-                        "confidence", "confirmed")) : List.of());
+                if (mode.equals("plan-review-fail-no-p1")) {
+                    artifact.put("verdict", "fail");
+                    artifact.put("summary", "contradictory fail without P1");
+                    artifact.put("findings", List.of(java.util.Map.of(
+                            "id", "PLAN-P2", "severity", "P2", "category", "ambiguity",
+                            "message", "minor wording note",
+                            "expected", "clearer wording", "actual", "brief wording",
+                            "confidence", "confirmed")));
+                } else if (mode.equals("plan-review-pass-with-p1")) {
+                    artifact.put("verdict", "pass");
+                    artifact.put("summary", "contradictory pass with P1");
+                    artifact.put("findings", List.of(java.util.Map.of(
+                            "id", "PLAN-P1", "severity", "P1", "category", "acceptance_gap",
+                            "message", "the acceptance cannot fail for the goal",
+                            "expected", "a check that fails today", "actual", "a check that passes today",
+                            "confidence", "confirmed")));
+                } else {
+                    artifact.put("verdict", objects ? "fail" : "pass");
+                    artifact.put("summary", "saw_contract=" + sawContract);
+                    artifact.put("findings", objects ? List.of(java.util.Map.of(
+                            "id", "PLAN-1", "severity", "P1", "category", "acceptance_gap",
+                            "message", "the acceptance cannot fail for the goal",
+                            "expected", "a check that fails today", "actual", "a check that passes today",
+                            "suggestion", "name a check that exercises the new file",
+                            "confidence", "confirmed")) : List.of());
+                }
                 java.util.Map<String, Object> envelope = new java.util.LinkedHashMap<>();
                 envelope.put("structuredOutput", artifact);
                 envelope.put("num_turns", 1);

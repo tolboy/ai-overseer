@@ -3,11 +3,14 @@ package dev.oseer.run;
 import dev.oseer.config.ConfigException;
 import dev.oseer.config.ConfigLoader;
 import dev.oseer.config.PlannerDraft;
+import dev.oseer.config.Profile;
 import dev.oseer.config.ProjectConfig;
+import dev.oseer.config.RunOverride;
 import dev.oseer.config.TaskDraft;
 import dev.oseer.config.TaskSpec;
 import dev.oseer.config.UserConfig;
 import dev.oseer.config.UserSetup;
+import dev.oseer.config.Workflow;
 import dev.oseer.core.OseerLog;
 import dev.oseer.execution.WorktreeLease;
 import dev.oseer.git.GitRepository;
@@ -26,6 +29,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -45,6 +49,9 @@ public final class Preparation {
     private static final OseerLog LOG = OseerLog.of(Preparation.class);
 
     public static final Set<String> MODES = Set.of("off", "auto", "always");
+    public static final String STAGE_PREPARE = "prepare";
+    public static final String STAGE_PLAN_REVIEW = "plan-review";
+    public static final Set<String> BOOTSTRAP_STAGES = Set.of(STAGE_PREPARE, STAGE_PLAN_REVIEW);
     public static final String PROTOCOL = "planner_protocol_violation";
     public static final String DRAFT_INVALID = "planner_draft_invalid";
     public static final String REVIEW_REMAINS = "plan_review_findings_remain";
@@ -77,7 +84,11 @@ public final class Preparation {
         }
     }
 
-    public record Amendment(String before, List<Map<String, Object>> gaps) {}
+    public record Amendment(String before, List<Map<String, Object>> gaps, RoleResolver.Writers priorWriters) {
+        public Amendment(String before, List<Map<String, Object>> gaps) {
+            this(before, gaps, RoleResolver.Writers.NONE);
+        }
+    }
 
     public record PlannerLimits(TaskSpec.Budget budget, long timeoutMinutes) {}
 
@@ -93,6 +104,7 @@ public final class Preparation {
     private String amendedText;
     private RoleRunner.DispatchGate chain = () -> {};
     private Workspace workspace = Workspace.NONE;
+    private RunOverride override = RunOverride.NONE;
     private String draftMode;
     private Long draftRoleRuns;
     private Double draftCostUsd;
@@ -112,6 +124,11 @@ public final class Preparation {
 
     public Preparation withWorkspace(Workspace workspace) {
         this.workspace = workspace == null ? Workspace.NONE : Workspace.guarded(workspace);
+        return this;
+    }
+
+    public Preparation withOverride(RunOverride override) {
+        this.override = override == null ? RunOverride.NONE : override;
         return this;
     }
 
@@ -150,6 +167,51 @@ public final class Preparation {
 
     public static List<String> payingRoles(UserConfig user) {
         return reviewsPlans(user) ? List.of("planner", "plan_reviewer") : List.of("planner");
+    }
+
+    public static Set<String> bootstrapStagesFor(UserConfig user, TaskLoop.Preparation prior) {
+        if (prior == null || ("off".equals(prior.mode()) && !prior.includedInPlan() && prior.roleRuns() <= 0)) {
+            return Set.of();
+        }
+        return reviewsPlans(user) ? BOOTSTRAP_STAGES : Set.of(STAGE_PREPARE);
+    }
+
+    static String overlayProblem(Path root, UserConfig user, RoleRunner roles, RunOverride override) {
+        if (override == null || override.isEmpty()) return null;
+        Set<String> known = new LinkedHashSet<>();
+        Set<String> nonRole = new LinkedHashSet<>();
+        known.add(STAGE_PREPARE);
+        if (reviewsPlans(user)) known.add(STAGE_PLAN_REVIEW);
+        if (user != null && user.policy() != null && user.policy().workflow() != null) {
+            for (Workflow.Stage stage : user.policy().workflow().stages()) {
+                if (stage.kind() == Workflow.Kind.ROLE) known.add(stage.name());
+                else nonRole.add(stage.name());
+            }
+        }
+        for (String stage : override.stages()) {
+            if (known.contains(stage)) continue;
+            if (nonRole.contains(stage)) {
+                return "stage '" + stage + "' is not a role stage, so --use, --effort and --host have nothing to "
+                        + "change there. The stages an overlay can change are " + known + "; nothing was dispatched.";
+            }
+            if (STAGE_PLAN_REVIEW.equals(stage) && !reviewsPlans(user)) {
+                return "stage 'plan-review' is not configured (role 'plan_reviewer' is absent from policy.yaml), "
+                        + "so the overlay naming it would do nothing.";
+            }
+            return "no stage called '" + stage + "' in preparation or this workflow, so the overlay naming it "
+                    + "would do nothing. Known stages: " + known;
+        }
+        for (String[] pair : new String[][] {{STAGE_PREPARE, "planner"}, {STAGE_PLAN_REVIEW, "plan_reviewer"}}) {
+            String stage = pair[0];
+            String role = pair[1];
+            if (!override.stages().contains(stage)) continue;
+            if (STAGE_PLAN_REVIEW.equals(stage) && !reviewsPlans(user)) continue;
+            Profile chosen = roles.peek(root, user, stage, role, RoleResolver.Writers.NONE, 0);
+            if (chosen == null) continue;
+            String problem = override.problem(stage, chosen, user.profiles(), user);
+            if (problem != null) return problem;
+        }
+        return null;
     }
 
     public static int mostAmendmentCalls(UserConfig user) {
@@ -227,17 +289,41 @@ public final class Preparation {
         GitRepository.WorkingTreeSnapshot baseline = snapshotOrNull(git);
         Bootstrap gate = new Bootstrap(chain);
         if (!dryRun) workspace.state(Workspace.State.RUNNING);
-        RoleRunner roles = new RoleRunner(processes, gate).atStage("prepare").observing(workspace::activity);
+        RoleRunner roles = new RoleRunner(processes, gate).atStage(STAGE_PREPARE).observing(workspace::activity);
+        override.pin(roles);
+        roles.overlay(override);
 
         Spend spent = new Spend(0, 0, 0);
         int protocolAttempts = 0;
         int redrafts = 0;
         Path plannerContext = context;
         List<Map<String, Object>> reviewRounds = new ArrayList<>();
+        Set<String> plannerVendors = new LinkedHashSet<>();
+        Set<String> plannerProfiles = new LinkedHashSet<>();
+        boolean plannerProvenanceKnown = true;
+        if (amendment != null && amendment.priorWriters() != null) {
+            plannerVendors.addAll(amendment.priorWriters().vendors());
+            plannerProfiles.addAll(amendment.priorWriters().profiles());
+            plannerProvenanceKnown = amendment.priorWriters().known();
+        }
 
-        String writableJudge = writableJudge(roles, user, "plan-review", "plan_reviewer");
+        String overlayIssue = overlayProblem(root, user, roles, override);
+        if (overlayIssue != null) {
+            return fail("run_override_invalid", overlayIssue, null, spent, reviewRounds);
+        }
+
+        String writableJudge = writableJudge(roles, user, STAGE_PLAN_REVIEW, "plan_reviewer");
         if (writableJudge != null) {
             return fail(RoleResolver.JUDGE_NOT_READ_ONLY, writableJudge, null, spent, reviewRounds);
+        }
+        if (reviewsPlans(user) && override.pinnedProfile(STAGE_PLAN_REVIEW) != null) {
+            Map<String, String> refusedReviewer = roles.explainFill(
+                    user, STAGE_PLAN_REVIEW, "plan_reviewer", RoleResolver.Writers.NONE, 0);
+            if (refusedReviewer != null) {
+                return fail("role_unresolved",
+                        "pinned plan-review profile cannot fill role plan_reviewer: " + refusedReviewer,
+                        null, spent, reviewRounds);
+            }
         }
 
         Path existingTask = root.resolve(".oseer/tasks").resolve(taskId + ".yaml");
@@ -251,7 +337,7 @@ public final class Preparation {
                     + (redrafts > 0 ? " (redraft " + redrafts + " after the plan review objected)" : ""));
             RoleRunner.Outcome outcome;
             try {
-                outcome = roles.atStage("prepare").forDispatch(protocolAttempts + redrafts + 1)
+                outcome = roles.atStage(STAGE_PREPARE).forDispatch(protocolAttempts + redrafts + 1)
                         .run(loaded, user, "planner", runId, null, plannerContext, dryRun);
             } catch (Exhausted exhausted) {
                 return fail("budget_exhausted", exhausted.getMessage(), null, spent, reviewRounds);
@@ -266,7 +352,8 @@ public final class Preparation {
             noteCall("planner", protocolAttempts + redrafts + 1, outcome);
 
             if (dryRun) {
-                return handleDryRun(loaded, user, runId, context, gate, roles, outcome, spent, reviewRounds);
+                return handleDryRun(loaded, user, runId, context, gate, roles, outcome, spent, reviewRounds,
+                        plannerVendors, plannerProfiles, plannerProvenanceKnown);
             }
 
             boolean mutated = movedSince(git, baseline);
@@ -345,6 +432,19 @@ public final class Preparation {
                 return done(true, "ok", null, outcome, written, spent, null);
             }
 
+            String plannerVendor = canonicalVendorOf(outcome, user);
+            if (outcome.profile() != null && !outcome.profile().isBlank()) {
+                plannerProfiles.add(outcome.profile());
+            }
+            if (plannerVendor == null || plannerVendor.isBlank()) {
+                plannerProvenanceKnown = false;
+            } else {
+                plannerVendors.add(plannerVendor);
+            }
+            RoleResolver.Writers plannerWriters = new RoleResolver.Writers(
+                    plannerVendors, plannerProfiles, plannerProvenanceKnown, false);
+            String contractSha256 = GitRepository.sha256(written.file());
+
             gate.grant(1);
             Path reviewContext = PreparationContextBuilder.writeReviewContext(
                     root, runId, goal, written, artifact, reviewRounds.size() + 1, user, project);
@@ -352,8 +452,9 @@ public final class Preparation {
             progress.line("prep  plan-review  a second planner reads the compiled contract");
             RoleRunner.Outcome review;
             try {
-                review = roles.atStage("plan-review").forDispatch(reviewRounds.size() + 1)
-                        .run(loaded, user, "plan_reviewer", runId, null, reviewContext, false);
+                review = roles.atStage(STAGE_PLAN_REVIEW).forDispatch(reviewRounds.size() + 1)
+                        .run(loaded, user, "plan_reviewer", runId, plannerWriters, reviewContext,
+                                List.of(), false, RoleRunner.UNSTAGED);
             } catch (Exhausted exhausted) {
                 return fail("budget_exhausted", exhausted.getMessage(), null, spent, reviewRounds);
             } catch (HomeCorpus.UnavailableException unavailable) {
@@ -371,8 +472,9 @@ public final class Preparation {
                         + "fingerprint, not by the profile flag.", review, spent, reviewRounds);
             }
             if (!review.ok()) {
-                return fail(review.code(), String.valueOf(review.details() == null
-                                ? review.code() : review.details().getOrDefault("message", review.code())),
+                String code = reviewFailureCode(review);
+                return fail(code, String.valueOf(review.details() == null
+                                ? code : review.details().getOrDefault("message", code)),
                         review, spent, reviewRounds);
             }
             Map<String, Object> verdict = PlanReviewCoordinator.artifactOf(review, "plan_reviewer");
@@ -388,15 +490,37 @@ public final class Preparation {
             }
 
             List<Map<String, Object>> blocking = PlanReviewCoordinator.blockingFindings(verdict);
+            String verdictValue = String.valueOf(verdict.get("verdict"));
+            String reviewerVendor = canonicalVendorOf(review, user);
+            Object assurance = review.details() == null ? null : review.details().get("independence");
             Map<String, Object> round = new LinkedHashMap<>();
             round.put("round", (long) (reviewRounds.size() + 1));
+            round.put("contract_sha256", contractSha256);
+            round.put("planner_profile", outcome.profile());
+            round.put("planner_vendor", plannerVendor);
             round.put("profile", review.profile());
             round.put("vendor", review.vendor());
-            round.put("verdict", verdict.get("verdict"));
+            round.put("reviewer_profile", review.profile());
+            round.put("reviewer_vendor", reviewerVendor);
+            if (assurance != null) round.put("assurance", String.valueOf(assurance));
+            round.put("verdict", verdictValue);
             round.put("blocking_findings", (long) blocking.size());
             round.put("findings", verdict.get("findings") instanceof List<?> list ? list : List.of());
             reviewRounds.add(round);
-            if (blocking.isEmpty() && !"fail".equals(verdict.get("verdict"))) {
+
+            if ("fail".equals(verdictValue) && blocking.isEmpty()) {
+                return fail("plan_reviewer_protocol_violation",
+                        "plan reviewer returned verdict 'fail' with no P1 blocking findings; "
+                                + "fail requires at least one P1 finding",
+                        review, spent, reviewRounds);
+            }
+            if ("pass".equals(verdictValue) && !blocking.isEmpty()) {
+                return fail("plan_reviewer_protocol_violation",
+                        "plan reviewer returned verdict 'pass' with " + blocking.size()
+                                + " P1 blocking finding(s); any P1 finding requires verdict 'fail'",
+                        review, spent, reviewRounds);
+            }
+            if (blocking.isEmpty() && "pass".equals(verdictValue)) {
                 progress.line("      plan review passed" + (reviewRounds.size() > 1 ? " on the redraft" : ""));
                 return done(true, "ok", null, outcome, written, spent, PlanReviewCoordinator.planReview(reviewRounds));
             }
@@ -437,24 +561,77 @@ public final class Preparation {
 
     private Outcome handleDryRun(ConfigLoader.Loaded loaded, UserConfig user, String runId, Path context,
                                  Bootstrap gate, RoleRunner roles, RoleRunner.Outcome outcome,
-                                 Spend spent, List<Map<String, Object>> reviewRounds) throws Exception {
+                                 Spend spent, List<Map<String, Object>> reviewRounds,
+                                 Set<String> plannerVendors, Set<String> plannerProfiles,
+                                 boolean plannerProvenanceKnown) throws Exception {
         if (!outcome.ok()) {
             return fail(outcome.code(), "planner cannot be dispatched", outcome, spent, reviewRounds);
         }
         Map<String, Object> preview = null;
         if (reviewsPlans(user)) {
+            String plannerVendor = canonicalVendorOf(outcome, user);
+            if (outcome.profile() != null && !outcome.profile().isBlank()) {
+                plannerProfiles.add(outcome.profile());
+            }
+            if (plannerVendor == null || plannerVendor.isBlank()) {
+                plannerProvenanceKnown = false;
+            } else {
+                plannerVendors.add(plannerVendor);
+            }
+            RoleResolver.Writers plannerWriters = new RoleResolver.Writers(
+                    plannerVendors, plannerProfiles, plannerProvenanceKnown, false);
             gate.grant(1);
-            RoleRunner.Outcome reviewer = roles.atStage("plan-review").forDispatch(1)
-                    .run(loaded, user, "plan_reviewer", runId, null, context, true);
-            preview = Map.of("dry_run", true, "profile", String.valueOf(reviewer.profile()),
-                    "ok", reviewer.ok(), "code", String.valueOf(reviewer.code()));
+            RoleRunner.Outcome reviewer = roles.atStage(STAGE_PLAN_REVIEW).forDispatch(1)
+                    .run(loaded, user, "plan_reviewer", runId, plannerWriters, context,
+                            List.of(), true, RoleRunner.UNSTAGED);
+            String reviewerCode = reviewer.ok() ? reviewer.code() : reviewFailureCode(reviewer);
+            Map<String, Object> previewMap = new LinkedHashMap<>();
+            previewMap.put("dry_run", true);
+            previewMap.put("planner_profile", outcome.profile());
+            previewMap.put("planner_vendor", plannerVendor);
+            previewMap.put("profile", String.valueOf(reviewer.profile()));
+            previewMap.put("vendor", reviewer.vendor());
+            previewMap.put("reviewer_profile", reviewer.profile());
+            previewMap.put("reviewer_vendor", canonicalVendorOf(reviewer, user));
+            Object assurance = reviewer.details() == null ? null : reviewer.details().get("independence");
+            if (assurance != null) previewMap.put("assurance", String.valueOf(assurance));
+            previewMap.put("ok", reviewer.ok());
+            previewMap.put("code", String.valueOf(reviewerCode));
+            if (reviewer.rejected() != null && !reviewer.rejected().isEmpty()) {
+                previewMap.put("rejected_profiles", reviewer.rejected());
+            }
+            preview = previewMap;
             if (!reviewer.ok()) {
-                return new Outcome(false, reviewer.code(), "plan reviewer cannot be dispatched",
-                        reviewer, null, 0, 0, 0, preview);
+                String message = reviewer.details() != null && reviewer.details().get("message") != null
+                        ? String.valueOf(reviewer.details().get("message"))
+                        : "plan reviewer cannot be dispatched";
+                return new Outcome(false, reviewerCode, message, reviewer, null, 0, 0, 0, preview);
             }
         }
         return new Outcome(true, "dry_run", "planner dry-run; no contract compiled",
                 outcome, null, 0, 0, 0, preview);
+    }
+
+    private static String canonicalVendorOf(RoleRunner.Outcome outcome, UserConfig user) {
+        if (outcome == null) return null;
+        Profile profile = (outcome.profile() != null && user != null)
+                ? user.profiles().get(outcome.profile()) : null;
+        if (profile != null && profile.independenceVendor() != null && !profile.independenceVendor().isBlank()) {
+            return profile.independenceVendor();
+        }
+        if (outcome.vendor() != null && !outcome.vendor().isBlank()) {
+            return Profile.canonicalVendor(outcome.vendor());
+        }
+        return null;
+    }
+
+    private static String reviewFailureCode(RoleRunner.Outcome review) {
+        if ("role_unresolved".equals(review.code()) && review.rejected() != null
+                && !review.rejected().isEmpty()
+                && review.rejected().values().stream().allMatch(RoleResolver::isIndependenceReason)) {
+            return "independent_review_unavailable";
+        }
+        return review.code();
     }
 
     private static String protocolCode(RoleRunner.Outcome outcome) {

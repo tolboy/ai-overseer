@@ -48,6 +48,7 @@ public final class RoleResolverTest implements Suite {
         profiles.put("claude", profile("claude", "anthropic", "2026-08-26"));
         writerSetChecks(check, resolver, policy, profiles);
         writableJudgeChecks(check, resolver);
+        planReviewerIndependenceChecks(check, resolver);
         profiles.put("local-only", Profile.parse("""
                 version: 1
                 profile: local-only
@@ -261,6 +262,92 @@ public final class RoleResolverTest implements Suite {
         RoleResolver.Resolution writer = resolver.resolve("implementer", strict, roster, openai, 0,
                 profile -> true, java.util.Set.of());
         check.eq("a writer is still a writer: no independence question", RoleResolver.NONE, writer.assurance());
+    }
+
+    private void planReviewerIndependenceChecks(Check check, RoleResolver resolver) {
+        Map<String, Profile> roster = new LinkedHashMap<>();
+        roster.put("codex-plan-rev", modelled("codex-plan-rev", "codex", "plan_reviewer", "gpt-5", true));
+        roster.put("google-plan-rev", modelled("google-plan-rev", "google", "plan_reviewer", "gemini-2.5-pro", true));
+        roster.put("codex-code-rev", modelled("codex-code-rev", "codex", "reviewer", "gpt-5", true));
+
+        Policy strictPlan = Policy.parse("""
+                version: 1
+                roles:
+                  plan_reviewer:
+                    profiles: [codex-plan-rev]
+                    strategy: first
+                    require_independent_vendor: true
+                """, "policy.yaml");
+        Policy permissivePlan = Policy.parse("""
+                version: 1
+                roles:
+                  plan_reviewer:
+                    profiles: [codex-plan-rev]
+                    strategy: first
+                    require_independent_vendor: false
+                  reviewer:
+                    profiles: [codex-code-rev]
+                    strategy: first
+                    require_independent_vendor: false
+                """, "policy.yaml");
+        Policy strictBoth = Policy.parse("""
+                version: 1
+                roles:
+                  plan_reviewer:
+                    profiles: [codex-plan-rev, google-plan-rev]
+                    strategy: first
+                    require_independent_vendor: true
+                """, "policy.yaml");
+
+        RoleResolver.Writers openaiPlanner = new RoleResolver.Writers(
+                java.util.Set.of("openai"), java.util.Set.of("codex-plan"), true, false);
+        RoleResolver.Writers unknownPlanner = new RoleResolver.Writers(
+                java.util.Set.of(), java.util.Set.of("unknown-plan"), false, false);
+
+        try {
+            resolver.resolve("plan_reviewer", strictPlan, roster, openaiPlanner, 0, p -> true, java.util.Set.of());
+            check.that("strict plan_reviewer refuses same canonical vendor", false);
+        } catch (RoleResolver.Unresolvable refused) {
+            check.eq("same canonical vendor refused", "same_vendor_as_writer",
+                    refused.rejected().get("codex-plan-rev"));
+            check.that("refusal is an independence reason", refused.onlyIndependence());
+        }
+
+        try {
+            resolver.resolve("plan_reviewer", strictPlan, roster, unknownPlanner, 0, p -> true, java.util.Set.of());
+            check.that("strict plan_reviewer refuses unknown planner provenance", false);
+        } catch (RoleResolver.Unresolvable refused) {
+            check.eq("unknown provenance refused under strict policy", "writer_provenance_unknown",
+                    refused.rejected().get("codex-plan-rev"));
+            check.that("unknown provenance is an independence reason", refused.onlyIndependence());
+        }
+
+        RoleResolver.Resolution cross = resolver.resolve(
+                "plan_reviewer", strictBoth, roster, openaiPlanner, 0, p -> true, java.util.Set.of());
+        check.eq("strict plan_reviewer picks independent vendor", "google-plan-rev", cross.selected().name());
+        check.eq("cross-vendor plan review is independent", RoleResolver.INDEPENDENT, cross.assurance());
+
+        RoleResolver.Resolution sameAllowed = resolver.resolve(
+                "plan_reviewer", permissivePlan, roster, openaiPlanner, 0, p -> true, java.util.Set.of());
+        check.eq("non-strict plan_reviewer preserves single-vendor compatibility",
+                "codex-plan-rev", sameAllowed.selected().name());
+        check.eq("non-strict same-vendor plan review is honestly labelled same_vendor_unverified",
+                RoleResolver.SAME_VENDOR_UNVERIFIED, sameAllowed.assurance());
+
+        RoleResolver.Resolution unknownAllowed = resolver.resolve(
+                "plan_reviewer", permissivePlan, roster, unknownPlanner, 0, p -> true, java.util.Set.of());
+        check.eq("non-strict unknown provenance stays unproven, never independent",
+                RoleResolver.UNPROVEN, unknownAllowed.assurance());
+
+        // Regression check: code reviewer under require_independent_vendor: false without peer pair
+        // still refuses same-vendor readers.
+        try {
+            resolver.resolve("reviewer", permissivePlan, roster, openaiPlanner, 0, p -> true, java.util.Set.of());
+            check.that("code reviewer without peer pair still refuses same vendor", false);
+        } catch (RoleResolver.Unresolvable refused) {
+            check.eq("code reviewer refusal unchanged", "shares_vendor_with_writer",
+                    refused.rejected().get("codex-code-rev"));
+        }
     }
 
     private static Profile modelled(String name, String vendor, String role, String model,

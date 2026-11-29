@@ -62,12 +62,16 @@ public final class RoleResolver {
      *
      * `independent`: the profile's vendor wrote nothing in the candidate, and the writer set
      * is known. `same_vendor_peer`: the profile is the declared peer reviewer of the one
-     * writer, admitted by policy and by the task. `unproven`: the writer set is not known, so
-     * nothing can be said either way. `none`: the role is not a reader of the candidate (a
-     * writer, a planner), so the question does not arise.
+     * writer, admitted by policy and by the task. `same_vendor_unverified`: a permissive
+     * `plan_reviewer` policy (`require_independent_vendor: false`) admitted a reviewer from
+     * the planner's vendor; honest non-independent label rather than falsely claiming
+     * `independent`. `unproven`: the writer set is not known, so nothing can be said either
+     * way. `none`: the role is not a reader of the candidate (a writer, a planner), so the
+     * question does not arise.
      */
     public static final String INDEPENDENT = "independent";
     public static final String SAME_VENDOR_PEER = "same_vendor_peer";
+    public static final String SAME_VENDOR_UNVERIFIED = "same_vendor_unverified";
     public static final String UNPROVEN = "unproven";
     public static final String NONE = "none";
 
@@ -124,6 +128,7 @@ public final class RoleResolver {
     public static boolean isIndependenceReason(String reason) {
         return reason != null && (reason.equals("same_vendor_as_writer")
                 || reason.equals("shares_vendor_with_writer")
+                || reason.equals("writer_provenance_unknown")
                 || reason.equals("peer_not_allowed_by_task")
                 || reason.startsWith("peer_pair_invalid"));
     }
@@ -306,9 +311,15 @@ public final class RoleResolver {
                               Map<String, Profile> profiles, Writers writers) {
         if (judges(spec.role()) && !profile.readOnly()) return "refused:" + JUDGE_NOT_READ_ONLY;
         if (!profile.readOnly()) return NONE;
-        if (!writers.known()) return UNPROVEN;
+        if (!writers.known()) {
+            if ("plan_reviewer".equals(spec.role()) && spec.requireIndependentVendor()) {
+                return "refused:writer_provenance_unknown";
+            }
+            return UNPROVEN;
+        }
         if (!writers.contains(profile.independenceVendor())) return INDEPENDENT;
         if (spec.requireIndependentVendor()) return "refused:same_vendor_as_writer";
+        if ("plan_reviewer".equals(spec.role())) return SAME_VENDOR_UNVERIFIED;
         Policy.PeerPair pair = spec.peer();
         if (pair == null) return "refused:shares_vendor_with_writer";
         String invalid = pair.problem(profiles, spec.role());

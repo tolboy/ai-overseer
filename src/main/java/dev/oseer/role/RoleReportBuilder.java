@@ -239,7 +239,9 @@ final class RoleReportBuilder {
         details.put("known_profiles", List.copyOf(user.profiles().keySet()));
         details.put("profile_problems", user.problems());
         details.put("rejected_profiles", failure.rejected());
-        if (!attempts.isEmpty()) {
+        if (attempts.isEmpty()) {
+            details.put("budget_charged", false);
+        } else {
             details.put("vendor_attempts", attempts);
             details.put("attempts_cost_usd", spent);
             RoleAttemptEvidence.includeFailovers(details, roleFailovers);

@@ -433,6 +433,17 @@ public final class DoCommand {
                             "max_role_runs cannot fit the planner and plan review"));
         }
 
+        if (!override.isEmpty()) {
+            dev.oseer.role.RoleRunner precheckRoles = new dev.oseer.role.RoleRunner(processes);
+            override.pin(precheckRoles);
+            precheckRoles.overlay(override);
+            String overlayProblem = Preparation.overlayProblem(root, user, precheckRoles, override);
+            if (overlayProblem != null) {
+                return new PreparedPlan(null, null, null, null, null, 0,
+                        fail("run_override_invalid", requested, root, taskId, overlayProblem));
+            }
+        }
+
         if (!options.dryRun() && readiness != null) {
             Outcome checkFailed = checkPreparationReadiness(options, user, root, requested, taskId, runId, measured);
             if (checkFailed != null) return new PreparedPlan(null, null, null, null, null, 0, checkFailed);
@@ -476,6 +487,7 @@ public final class DoCommand {
             if (watch) card.watch(root.resolve(".oseer/runs").resolve(runId).resolve("narration.log"), runId);
         }
         Preparation runner = new Preparation(processes, progress).withWorkspace(card)
+                .withOverride(override)
                 .withDraftOptions(options.mode(), options.maxRoleRuns(), options.maxCostUsd());
         if (explicitBudget && !options.dryRun()) runner.within(TaskLoop.preparationGate(ceilings));
         Preparation.Outcome prepared = runner.run(root, project, user, taskId, runId,
@@ -513,6 +525,7 @@ public final class DoCommand {
             if (preparationPlan != null) {
                 report.put("budget_plan", preparationPlan.toMap(preparationCap, user.policy().repairReserve()));
             }
+            if (prepared.planReview() != null) report.put("plan_review", prepared.planReview());
             PreparationStopRecorder.attachCorpusVisibility(report, root, runId, user.home());
             return new PreparedPlan(null, null, null, null, null, 0,
                     new Outcome(true, "dry_run", requested, root, taskId, report));
@@ -554,7 +567,7 @@ public final class DoCommand {
     private Outcome checkPreparationReadiness(Options options, UserConfig user, Path root, Path requested,
                                               String taskId, String runId, TaskSpec.ResolvedTask measured)
             throws Exception {
-        List<Profile> checks = new ArrayList<>();
+        Map<String, Profile> checksByKey = new LinkedHashMap<>();
         Set<String> checkRoles = new LinkedHashSet<>(Preparation.payingRoles(user));
         Set<String> bootstrapRoles = Set.copyOf(checkRoles);
         if (!options.draftOnly()) {
@@ -567,10 +580,24 @@ public final class DoCommand {
             if (spec != null) {
                 for (String name : spec.profiles()) {
                     Profile profile = user.profiles().get(name);
-                    if (profile != null && profile.verified() && profile.role().equals(role)) checks.add(profile);
+                    if (profile != null && profile.verified() && profile.role().equals(role)) {
+                        checksByKey.putIfAbsent(profile.name() + "@" + profile.effort(), profile);
+                    }
                 }
             }
         }
+        addOverriddenReadinessProfile(checksByKey, user, Preparation.STAGE_PREPARE, "planner");
+        if (Preparation.reviewsPlans(user)) {
+            addOverriddenReadinessProfile(checksByKey, user, Preparation.STAGE_PLAN_REVIEW, "plan_reviewer");
+        }
+        if (!options.draftOnly() && user.policy() != null && user.policy().workflow() != null) {
+            for (Workflow.Stage stage : user.policy().workflow().stages()) {
+                if (stage.kind() == Workflow.Kind.ROLE) {
+                    addOverriddenReadinessProfile(checksByKey, user, stage.name(), stage.role());
+                }
+            }
+        }
+        List<Profile> checks = new ArrayList<>(checksByKey.values());
         Map<String, Object> checked = readiness.check(user, root, checks, measured.budget().strictCostCap(),
                 progress::line);
         if (!RunReadiness.permitsLaunch(checked, user, processes, override, bootstrapRoles, progress::line)) {
@@ -582,6 +609,27 @@ public final class DoCommand {
             return new Outcome(false, "model_check_failed", requested, root, taskId, report);
         }
         return null;
+    }
+
+    private void addOverriddenReadinessProfile(Map<String, Profile> checksByKey, UserConfig user,
+                                               String stage, String role) {
+        if (override == null || !override.stages().contains(stage) || user == null) return;
+        String pinned = override.pinnedProfile(stage);
+        Profile base = pinned != null ? user.profiles().get(pinned) : null;
+        if (base == null && user.policy() != null && user.policy().roles().containsKey(role)) {
+            for (String name : user.policy().roles().get(role).profiles()) {
+                Profile candidate = user.profiles().get(name);
+                if (candidate != null && candidate.verified() && candidate.role().equals(role)) {
+                    base = candidate;
+                    break;
+                }
+            }
+        }
+        if (base == null || !base.verified() || !base.role().equals(role)) return;
+        Profile effective = override.adapt(stage, base, user.profiles());
+        if (effective != null && effective.verified() && effective.role().equals(role)) {
+            checksByKey.putIfAbsent(effective.name() + "@" + effective.effort(), effective);
+        }
     }
 
     private Outcome finishDraftOnly(Options options, UserConfig user, Path requested, Path root,

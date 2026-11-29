@@ -141,7 +141,7 @@ final class RoleFailoverPolicy {
     }
 
     /**
-     * A grok/codex/claude subscription CLI must not be moved onto a paid API serving that
+     * A grok/codex/claude/gemini subscription CLI must not be moved onto a paid API serving that
      * same family. Cross-family (grok CLI to a DeepSeek API) is a different rule: the pin.
      */
     private static boolean admitsFamily(Policy policy, Profile from, Profile to,
@@ -159,7 +159,8 @@ final class RoleFailoverPolicy {
         if (profile.harness() != null) return false;
         if (!"direct".equals(profile.runner()) && !"orca".equals(profile.runner())) return false;
         String family = familyOf(profile);
-        return "x-ai".equals(family) || "openai".equals(family) || "anthropic".equals(family);
+        return "x-ai".equals(family) || "openai".equals(family) || "anthropic".equals(family)
+                || "google".equals(family);
     }
 
     private static boolean paidApi(Profile profile) {
@@ -167,15 +168,17 @@ final class RoleFailoverPolicy {
     }
 
     private static String familyOf(Profile profile) {
-        String vendor = Profile.canonicalVendor(profile.vendor());
         String modelVendor = Profile.canonicalVendor(profile.modelVendor());
-        for (String token : new String[] {vendor, modelVendor}) {
-            if ("x-ai".equals(token) || "openai".equals(token) || "anthropic".equals(token)) return token;
+        String vendor = Profile.canonicalVendor(profile.vendor());
+        for (String token : new String[] {modelVendor, vendor}) {
+            if ("x-ai".equals(token) || "openai".equals(token) || "anthropic".equals(token)
+                    || "google".equals(token)) return token;
         }
         String model = profile.model() == null ? "" : profile.model().toLowerCase(Locale.ROOT);
         if (model.startsWith("x-ai/") || model.startsWith("grok")) return "x-ai";
         if (model.startsWith("openai/") || model.startsWith("gpt-")) return "openai";
         if (model.startsWith("anthropic/") || model.startsWith("claude")) return "anthropic";
+        if (model.startsWith("google/") || model.startsWith("gemini")) return "google";
         return null;
     }
 

@@ -264,18 +264,28 @@ final class WorkflowAdmission {
     static Map<String, Object> overlayGap(Path root, Workflow workflow, UserConfig user,
                                            TaskSpec.ResolvedTask task, boolean reviewByRisk,
                                            RoleRunner roles, RunOverride overlay) {
+        return overlayGap(root, workflow, user, task, reviewByRisk, roles, overlay, Set.of());
+    }
+
+    static Map<String, Object> overlayGap(Path root, Workflow workflow, UserConfig user,
+                                           TaskSpec.ResolvedTask task, boolean reviewByRisk,
+                                           RoleRunner roles, RunOverride overlay,
+                                           Set<String> bootstrapStages) {
         if (overlay == null || overlay.isEmpty()) return null;
+        Set<String> acceptedBootstrap = bootstrapStages == null ? Set.of() : bootstrapStages;
         Set<String> named = new LinkedHashSet<>();
         for (Workflow.Stage stage : workflow.stages()) named.add(stage.name());
         for (String stage : overlay.stages()) {
-            if (named.contains(stage)) continue;
+            if (named.contains(stage) || acceptedBootstrap.contains(stage)) continue;
+            Set<String> known = new LinkedHashSet<>(named);
+            known.addAll(acceptedBootstrap);
             Map<String, Object> gap = new LinkedHashMap<>();
             gap.put("stage", stage);
             gap.put("code", "run_override_unknown_stage");
             gap.put("stop_reason", "run_override_invalid");
-            gap.put("known_stages", List.copyOf(named));
+            gap.put("known_stages", List.copyOf(known));
             gap.put("message", "no stage called '" + stage + "' in this workflow, so the overlay "
-                    + "naming it would do nothing. The stages that run are " + named
+                    + "naming it would do nothing. The stages that run are " + known
                     + ". Overlays are keyed by stage, not by role: two reviewer stages share a "
                     + "role and only one of them is the one you meant.");
             return gap;
@@ -316,6 +326,24 @@ final class WorkflowAdmission {
             Map<String, Object> gap = new LinkedHashMap<>();
             gap.put("stage", stage.name());
             gap.put("role", stage.role());
+            gap.put("profile", chosen.name());
+            gap.put("code", "run_override_undeliverable");
+            gap.put("stop_reason", "run_override_invalid");
+            gap.put("message", problem);
+            return gap;
+        }
+        for (String stage : acceptedBootstrap) {
+            if (!overlay.stages().contains(stage)) continue;
+            String role = Preparation.STAGE_PREPARE.equals(stage) ? "planner"
+                    : Preparation.STAGE_PLAN_REVIEW.equals(stage) ? "plan_reviewer" : null;
+            if (role == null) continue;
+            Profile chosen = roles.peek(root, user, stage, role, RoleResolver.Writers.NONE, 0);
+            if (chosen == null) continue;
+            String problem = overlay.problem(stage, chosen, user.profiles(), user);
+            if (problem == null) continue;
+            Map<String, Object> gap = new LinkedHashMap<>();
+            gap.put("stage", stage);
+            gap.put("role", role);
             gap.put("profile", chosen.name());
             gap.put("code", "run_override_undeliverable");
             gap.put("stop_reason", "run_override_invalid");

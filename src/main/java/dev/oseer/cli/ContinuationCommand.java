@@ -169,7 +169,9 @@ public final class ContinuationCommand {
                         .reserveWorkflowRun(resolved.taskId(), reservation);
                 if (!hasFlag(args, "--no-workspace-status")) card.watch(narration, nextId);
                 Preparation.Outcome prepared = new Preparation(new ProcessRunner(),
-                        narration(args)).withWorkspace(card).within(chainGate).run(root, loaded.project(), user, resolved.taskId(),
+                        narration(args)).withWorkspace(card)
+                        .withOverride(RunOverride.fromArgs(args))
+                        .within(chainGate).run(root, loaded.project(), user, resolved.taskId(),
                         nextId, loaded.task().goal(), scope, loaded.task().risk(),
                         PlannerDraft.Access.DO_DEFAULT, false);
                 if (!prepared.ok()) {

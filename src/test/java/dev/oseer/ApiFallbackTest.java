@@ -35,6 +35,7 @@ public final class ApiFallbackTest implements Suite {
             eligibilityStillApplies(check, fixture);
             confirmedContinuation(check, fixture);
             failoverSafety(check, fixture);
+            googleFamilyFailoverSafety(check, fixture);
             mixedFallbackCannotEscape(check, fixture);
         }
     }
@@ -250,6 +251,82 @@ public final class ApiFallbackTest implements Suite {
     }
 
     @SuppressWarnings("unchecked")
+    private void googleFamilyFailoverSafety(Check check, Fixture f) throws Exception {
+        f.cliProfile("gemini-cli", "google", "gemini-2.5-pro");
+        f.cliProfile("agy-gemini-cli", "agy", "gemini-3.8-flash-high");
+        f.cliProfile("agy-claude-cli", "agy", "claude-opus-4-6");
+        f.profile("google-api", "google", true);
+        f.profile("anthropic-api", "anthropic", true);
+
+        // 1. Roster path (seekRosterSuccessor): google subscription CLI must not move onto Google API.
+        f.safetyPolicy(List.of("gemini-cli", "google-api"), "auto", "never", "stop");
+        Calls rosterBlocked = new Calls(Map.of("gemini-cli", "role_timeout"));
+        var refused = f.run("google-roster-never", rosterBlocked, new Gate(5));
+        check.eq("a google CLI is not moved onto a google API", "role_timeout", refused.code());
+        check.eq("google API is not called", List.of("gemini-cli"), rosterBlocked.profiles);
+        List<?> blocks = (List<?>) refused.details().get("failover_blocked");
+        check.eq("google refusal names the family rule", "subscription_to_same_family_api",
+                ((Map<?, ?>) blocks.get(0)).get("rule"));
+
+        // 2. Client name 'agy' stays distinct from model developer: agy + gemini -> google family.
+        f.safetyPolicy(List.of("agy-gemini-cli", "google-api"), "auto", "never", "stop");
+        Calls agyGemini = new Calls(Map.of("agy-gemini-cli", "role_timeout"));
+        var agyRefused = f.run("agy-gemini-never", agyGemini, new Gate(5));
+        check.eq("agy running gemini is blocked from google API", "role_timeout", agyRefused.code());
+        check.eq("google API is not called after agy gemini", List.of("agy-gemini-cli"), agyGemini.profiles);
+
+        // 3. Contrast: agy running claude belongs to anthropic family, not google.
+        f.safetyPolicy(List.of("agy-claude-cli", "google-api"), "auto", "never", "stop");
+        Calls agyClaudeToGoogle = new Calls(Map.of("agy-claude-cli", "role_timeout"));
+        var crossFamily = f.run("agy-claude-to-google", agyClaudeToGoogle, new Gate(5));
+        check.that("agy running claude may cross-family fail over to google API", crossFamily.ok());
+        check.eq("cross-family google API ran after agy claude",
+                List.of("agy-claude-cli", "google-api"), agyClaudeToGoogle.profiles);
+
+        f.safetyPolicy(List.of("agy-claude-cli", "anthropic-api"), "auto", "never", "stop");
+        Calls agyClaudeToAnthropic = new Calls(Map.of("agy-claude-cli", "role_timeout"));
+        var sameClaude = f.run("agy-claude-to-anthropic", agyClaudeToAnthropic, new Gate(5));
+        check.eq("agy running claude is blocked from anthropic API", "role_timeout", sameClaude.code());
+        check.eq("anthropic API is not called after agy claude",
+                List.of("agy-claude-cli"), agyClaudeToAnthropic.profiles);
+
+        // 4. Roster allow escape hatch.
+        f.safetyPolicy(List.of("gemini-cli", "google-api"), "auto", "allow", "stop");
+        Calls rosterAllow = new Calls(Map.of("gemini-cli", "role_timeout"));
+        var allowed = f.run("google-roster-allow", rosterAllow, new Gate(5));
+        check.that("allow permits google CLI -> google API on roster path", allowed.ok());
+        check.eq("google API ran when explicitly allowed",
+                List.of("gemini-cli", "google-api"), rosterAllow.profiles);
+
+        // 5. Explicit API fallback path (seekApiSuccessor): primary API failure activates
+        // api_fallback_profiles; a google subscription CLI inside that list must still not
+        // fail over to a paid google API when subscription_to_same_family_api is never.
+        f.apiFallbackSafetyPolicy(List.of("primary", "gemini-cli", "google-api"),
+                List.of("gemini-cli", "google-api"), "auto", "never");
+        Calls apiPathNever = new Calls(Map.of(
+                "primary", "role_api_provider_error",
+                "gemini-cli", "role_timeout"));
+        var apiBlocked = f.run("google-api-fallback-never", apiPathNever, new Gate(5));
+        check.eq("seekApiSuccessor blocks google CLI -> google API under never",
+                "role_timeout", apiBlocked.code());
+        check.eq("google API is not called on api_fallback_profiles path",
+                List.of("primary", "gemini-cli"), apiPathNever.profiles);
+        List<?> apiBlocks = (List<?>) apiBlocked.details().get("failover_blocked");
+        check.eq("seekApiSuccessor records subscription_to_same_family_api",
+                "subscription_to_same_family_api", ((Map<?, ?>) apiBlocks.get(0)).get("rule"));
+
+        f.apiFallbackSafetyPolicy(List.of("primary", "gemini-cli", "google-api"),
+                List.of("gemini-cli", "google-api"), "auto", "allow");
+        Calls apiPathAllow = new Calls(Map.of(
+                "primary", "role_api_provider_error",
+                "gemini-cli", "role_timeout"));
+        var apiAllowed = f.run("google-api-fallback-allow", apiPathAllow, new Gate(5));
+        check.that("seekApiSuccessor permits google CLI -> google API under allow", apiAllowed.ok());
+        check.eq("google API ran on api_fallback_profiles path when allowed",
+                List.of("primary", "gemini-cli", "google-api"), apiPathAllow.profiles);
+    }
+
+    @SuppressWarnings("unchecked")
     private void mixedFallbackCannotEscape(Check check, Fixture f) throws Exception {
         f.cliProfile("backup-one", "vendorone");
         f.cliProfile("backup-two", "vendortwo");
@@ -367,18 +444,35 @@ public final class ApiFallbackTest implements Suite {
                     UserConfig.load(home).profiles().get(name), LocalDate.of(2026, 10, 29));
         }
         void cliProfile(String name, String vendor) throws IOException {
+            cliProfile(name, vendor, null);
+        }
+        void cliProfile(String name, String vendor, String model) throws IOException {
+            String modelLine = model == null ? "" : "model: " + model + "\n";
             Files.writeString(home.resolve("profiles/" + name + ".yaml"), """
                     version: 1
                     profile: %s
                     role: reviewer
                     vendor: %s
-                    command: java
+                    %scommand: java
                     args: ['-version']
                     read_only: true
                     prompt_template: prompts/reviewer.md
                     json_schema: schemas/reviewer.json
                     verification: {verified_on: '2026-10-29'}
-                    """.formatted(name, vendor));
+                    """.formatted(name, vendor, modelLine));
+        }
+        void apiFallbackSafetyPolicy(List<String> profiles, List<String> fallback, String mode,
+                                     String family) throws IOException {
+            Files.writeString(home.resolve("policy.yaml"), """
+                    version: 1
+                    roles:
+                      reviewer:
+                        profiles: [%s]
+                        strategy: first
+                        require_independent_vendor: true
+                        api_fallback_profiles: %s
+                    failover: {on_vendor_failure: %s, max_per_stage: 3, subscription_to_same_family_api: %s}
+                    """.formatted(String.join(", ", profiles), Json.write(fallback), mode, family));
         }
         void safetyPolicy(List<String> profiles, String mode, String family, String pinned) throws IOException {
             Files.writeString(home.resolve("policy.yaml"), """

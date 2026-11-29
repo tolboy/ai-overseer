@@ -16,6 +16,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static dev.oseer.run.WorkflowAdmission.judgeGap;
 import static dev.oseer.run.WorkflowAdmission.overlayGap;
@@ -46,6 +47,7 @@ final class LoopPreflight {
             boolean selectModels,
             RoleRunner roles,
             RunOverride overlay,
+            Set<String> bootstrapStages,
             Map<String, String> authorizedFailover,
             RunBudget budget,
             Progress progress,
@@ -100,7 +102,7 @@ final class LoopPreflight {
         }
 
         Optional<String> gapStop = checkGap(
-                overlayGap(root, workflow, user, task, reviewByRisk, roles, overlay),
+                overlayGap(root, workflow, user, task, reviewByRisk, roles, overlay, bootstrapStages),
                 "run_override_invalid", dryRun, progress, summary);
         if (gapStop.isPresent()) return gapStop;
 

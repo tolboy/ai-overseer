@@ -137,8 +137,10 @@ final class PreparationContextBuilder {
         body.append("\n\n```yaml\n")
                 .append(Files.readString(written.file(), StandardCharsets.UTF_8))
                 .append("\n```\n\n");
-        body.append("# The first planner's draft, for context only\n\n```json\n")
-                .append(Json.writePretty(draft)).append("\n```\n\n");
+        if (round > 1 && draft != null) {
+            body.append("# The planner's redraft JSON, for context only\n\n```json\n")
+                    .append(Json.writePretty(draft)).append("\n```\n\n");
+        }
         body.append("Judge the contract, not the draft: Overseer compiled the contract from the draft "
                 + "and may have refused parts of it. Round ").append(round).append(" of at most 2.\n");
         body.append(judgingStages(written, user, project));

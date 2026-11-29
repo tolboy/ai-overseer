@@ -11,6 +11,7 @@ import dev.oseer.config.UserConfig;
 import dev.oseer.dashboard.DecisionPage;
 import dev.oseer.json.Json;
 import dev.oseer.process.ProcessRunner;
+import dev.oseer.role.RoleResolver;
 import dev.oseer.role.RoleRunner;
 import dev.oseer.run.Preparation;
 import dev.oseer.run.Progress;
@@ -24,6 +25,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -130,8 +132,9 @@ public final class ContractAmendment {
                 report.put("contract_amendment", skippedGateWait("amendment_already_attempted"));
                 return report;
             }
+            RoleResolver.Writers priorAuthors = priorPlannerWriters(root, runId, env.user());
             Preparation.Outcome amended = new Preparation(new ProcessRunner(), narration)
-                    .amending(new Preparation.Amendment(before, gaps))
+                    .amending(new Preparation.Amendment(before, gaps, priorAuthors))
                     .within(chainGate)
                     .run(root, project, env.user(), taskId, amendRunId, spec.goal(),
                             scopes.size() == 1 ? scopes.get(0) : String.valueOf(scopes),
@@ -176,5 +179,46 @@ public final class ContractAmendment {
             narration.line("      the amendment failed (" + failed.getMessage() + "); the gaps go to a person");
         }
         return report;
+    }
+
+    private static RoleResolver.Writers priorPlannerWriters(Path root, String runId, UserConfig user) {
+        Set<String> vendors = new LinkedHashSet<>();
+        Set<String> profiles = new LinkedHashSet<>();
+        boolean known = true;
+        Path runDir = root.resolve(".oseer/runs").resolve(runId);
+        Path plannerReport = runDir.resolve("role-planner.json");
+        if (Files.isRegularFile(plannerReport)) {
+            try {
+                Map<String, Object> report = Json.parseObject(
+                        Files.readString(plannerReport, StandardCharsets.UTF_8));
+                String profileName = report.get("profile") instanceof String s && !s.isBlank() ? s : null;
+                if (profileName != null) profiles.add(profileName);
+                Profile profile = profileName == null || user == null ? null : user.profiles().get(profileName);
+                String vendor = profile != null && profile.independenceVendor() != null
+                        && !profile.independenceVendor().isBlank()
+                        ? profile.independenceVendor()
+                        : report.get("vendor") instanceof String s && !s.isBlank()
+                                ? Profile.canonicalVendor(s) : null;
+                if (vendor == null || vendor.isBlank()) known = false;
+                else vendors.add(vendor);
+            } catch (Exception unreadable) {
+                known = false;
+            }
+        } else {
+            Path runJson = runDir.resolve("run.json");
+            if (Files.isRegularFile(runJson)) {
+                try {
+                    Map<String, Object> reservation = Json.parseObject(
+                            Files.readString(runJson, StandardCharsets.UTF_8));
+                    Object prepRuns = reservation.get("preparation_role_runs");
+                    if (prepRuns instanceof Number n && n.intValue() > 0) {
+                        known = false;
+                    }
+                } catch (Exception unreadable) {
+                    known = false;
+                }
+            }
+        }
+        return new RoleResolver.Writers(vendors, profiles, known, false);
     }
 }

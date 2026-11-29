@@ -464,6 +464,7 @@ public final class TaskLoop {
                 && !task.budget().strictCostCap() && modelSelectionEnabled(user);
         Optional<String> preflightStop = LoopPreflight.check(config.processes(), git, loaded, user,
                 workflow, task, diffBaseCommit, reviewByRisk, dryRun, selectModels, roles, overlay,
+                dev.oseer.run.Preparation.bootstrapStagesFor(user, prior),
                 authorizedFailover, budget, progress, summary);
         if (preflightStop.isPresent()) {
             return settlement.stop(ledger, summary, preflightStop.get(), steps, 0, budget);
