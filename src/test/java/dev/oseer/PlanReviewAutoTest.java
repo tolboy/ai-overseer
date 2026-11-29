@@ -18,6 +18,7 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -388,7 +389,7 @@ public final class PlanReviewAutoTest implements Suite {
                 project, "race-1", plan, "goal", "plan", "openai", List.of(), 1, FIXED_TIME));
         Path raceCounter = sandbox.resolve("race.count");
         Profile slowProfile = stubProfile("slow-google", "plan_reviewer", "google", "gemini-2.5-pro",
-                "subscription", "accept", null, raceCounter, 600, "gemini-2.5-pro", false);
+                "subscription", "accept", null, raceCounter, 1500, "gemini-2.5-pro", false);
 
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
@@ -398,6 +399,11 @@ public final class PlanReviewAutoTest implements Suite {
                             slowProfile, null, "openai", false, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
             Future<PlanReviewStore.OperationResult> f1 = pool.submit(task);
             Future<PlanReviewStore.OperationResult> f2 = pool.submit(task);
+            Path raceIntent = project.resolve(".oseer/runs/race-1/plan-review/round-1/intent.json");
+            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+            while (!Files.isRegularFile(raceIntent) && System.nanoTime() < deadline) Thread.sleep(10);
+            PlanReviewStore.OperationResult abandoned = PlanReviewStore.abandonIntent(project, null, "race-1");
+            check.eq("cannot abandon a running dispatch", "dispatch_active", abandoned.code());
             PlanReviewStore.OperationResult r1 = f1.get();
             PlanReviewStore.OperationResult r2 = f2.get();
             check.eq("concurrent runs execute at most 1 process", 1, readCount(raceCounter));
@@ -426,11 +432,9 @@ public final class PlanReviewAutoTest implements Suite {
         PlanReviewStore.OperationResult strictMissing = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
                 project, null, "prov-strict-missing", plan, "goal", "plan", List.of(), 1,
                 noModelProfile, null, "openai", false, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
-        check.that("missing model_reported still keeps the verdict", strictMissing.ok());
-        check.eq("missing model_reported is unproven", "unproven", strictMissing.report().get("assurance"));
-        check.eq("provenance_status missing_model_reported",
-                "missing_model_reported", strictMissing.report().get("provenance_status"));
-        check.eq("missing model_reported still grades the verdict", "NO_BLOCKERS", strictMissing.report().get("status"));
+        check.that("strict mode rejects missing model_reported", !strictMissing.ok());
+        check.eq("missing model_reported holds", "HOLD", strictMissing.report().get("status"));
+        check.eq("strict provenance error", "strict_provenance_unproven", strictMissing.code());
 
         PlanReviewStore.OperationResult permMissing = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
                 project, null, "prov-perm-missing", plan, "goal", "plan", List.of(), 1,
@@ -455,9 +459,23 @@ public final class PlanReviewAutoTest implements Suite {
                 "subscription", "model-echo", null, null, 0, "gemini-2.5-pro", false);
         PlanReviewStore.OperationResult echo = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
                 project, null, "prov-model-echo", plan, "goal", "plan", List.of(), 1,
-                echoProfile, null, "openai", false, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+                echoProfile, null, "openai", false, false, false, Set.of(), new ProcessRunner(), FIXED_TIME));
         check.eq("echoed model field is not independent", "unproven", echo.report().get("assurance"));
         check.eq("echoed model is not model_reported", "missing_model_reported", echo.report().get("provenance_status"));
+
+        Profile flagged = stubProfile("flagged-model", "plan_reviewer", "google", "gemini-2.5-pro",
+                "subscription", "accept", null, null, 0, null, false, true);
+        PlanReviewStore.OperationResult flaggedRun = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                project, null, "prov-launch-flag", plan, "goal", "plan", List.of(), 1,
+                flagged, null, "openai", false, false, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.that("a -m/--model flag is visible in permissive mode", flaggedRun.ok());
+        check.eq("launch flag does not prove model", "unproven", flaggedRun.report().get("assurance"));
+        check.eq("model is not reported", null, flaggedRun.report().get("model_reported"));
+        check.eq("receipt records requested model separately", "gemini-2.5-pro", flaggedRun.report().get("model_requested"));
+        PlanReviewStore.OperationResult strictResume = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                project, null, "prov-launch-flag", null, "goal", "plan", List.of(), 1,
+                flagged, null, "openai", false, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.eq("strict resume cannot promote an unproven receipt", "strict_provenance_unproven", strictResume.code());
 
         Profile jsonlProfile = stubProfile("jsonl-rev", "plan_reviewer", "google", "gemini-2.5-pro",
                 "subscription", "jsonl-accept", null, null, 0, "gemini-2.5-pro", false);
@@ -522,6 +540,21 @@ public final class PlanReviewAutoTest implements Suite {
         check.that("REVISE changes assignmentId",
                 !r1Assign.get("assignmentId").equals(r2Assign.get("assignmentId")));
 
+        Path r2Folder = r2AssignPath.getParent();
+        Files.delete(r2Folder.resolve("export-ready.json"));
+        Files.delete(r2Folder.resolve("prompt.md"));
+        check.eq("partial R2 reports recovery instead of an incomplete export",
+                "author_response_awaiting_export", PlanReviewStore.status(project, "r2-revise-1").report().get("reason"));
+        PlanReviewStore.OperationResult recovered = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                project, null, "r2-revise-1", null, "Safe deployment", "plan", List.of(), 2,
+                r2Reviewer, r2AuthorRevise, "openai", false, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.eq("recovered R2 reaches its original verdict", "NO_BLOCKERS", recovered.report().get("status"));
+        check.eq("recovery does not call the author again", 1, readCount(authCounter1));
+        check.eq("recovery keeps the existing second reviewer receipt", 2, readCount(revCounter1));
+        Files.writeString(r2DiffPath, "modified diff", StandardCharsets.UTF_8);
+        check.eq("status rejects a modified round-2 diff", "export_corrupted",
+                PlanReviewStore.status(project, "r2-revise-1").code());
+
         // 6b. R2 REBUT: R1 AMEND+HIGH -> R2 author REBUT -> same revisionHash, new contextHash/assignmentId,
         // R2 reviewer REJECT -> terminates cleanly in DISAGREEMENT_REMAINS (NO R3!).
         Path revCounter2 = sandbox.resolve("r2-rebut-rev.count");
@@ -567,6 +600,12 @@ public final class PlanReviewAutoTest implements Suite {
                 r2Swapped, r2AuthorRevise, "openai", false, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
         check.that("swapping reviewer for R2 is refused", !swapAttempt.ok());
         check.eq("code r2_reviewer_mismatch", "r2_reviewer_mismatch", swapAttempt.code());
+        Profile modelSwappedInPlace = stubProfile("rev-pinned-a", "plan_reviewer", "google", "gemini-3-pro",
+                "subscription", "accept", null, null, 0, "gemini-3-pro", false);
+        PlanReviewStore.OperationResult edited = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                project, null, "r2-pin-1", null, "goal", "plan", List.of(), 2,
+                modelSwappedInPlace, r2AuthorRevise, "openai", false, true, false, Set.of(), new ProcessRunner(), FIXED_TIME));
+        check.eq("editing the pinned reviewer is refused", "r2_reviewer_mismatch", edited.code());
     }
 
     // ------------------------------------------------------------------ 7. CLI end-to-end
@@ -631,6 +670,13 @@ public final class PlanReviewAutoTest implements Suite {
     private Profile stubProfile(String name, String role, String vendor, String model, String authMode,
                                 String stubMode, Path envDump, Path counter, long sleepMs,
                                 String modelReported, boolean unsafeFlag) {
+        return stubProfile(name, role, vendor, model, authMode, stubMode, envDump, counter, sleepMs,
+                modelReported, unsafeFlag, false);
+    }
+
+    private Profile stubProfile(String name, String role, String vendor, String model, String authMode,
+                                String stubMode, Path envDump, Path counter, long sleepMs,
+                                String modelReported, boolean unsafeFlag, boolean passModelFlag) {
         List<String> args = new ArrayList<>();
         args.add("-cp");
         args.add(absoluteClassPath());
@@ -658,6 +704,10 @@ public final class PlanReviewAutoTest implements Suite {
         }
         if (unsafeFlag) {
             args.add("--dangerously-skip-permissions");
+        }
+        if (passModelFlag) {
+            args.add("--model");
+            args.add("{{model}}");
         }
         StringBuilder yamlArgs = new StringBuilder("[");
         for (int i = 0; i < args.size(); i++) {

@@ -22,6 +22,36 @@ select,textarea{background:#19232c;border:1px solid #405363;border-radius:6px;pa
 .editor button:disabled{opacity:.5;cursor:default}.editor button{margin:6px 6px 6px 0}.editor h2{margin-top:0}
 .cards{display:flex;flex-wrap:wrap;gap:12px}.card{background:#19232c;border:1px solid #30404d;border-radius:8px;padding:12px;flex:1;min-width:140px;overflow-wrap:anywhere}.card strong{display:block;font-size:21px}
 nav{display:flex;flex-wrap:wrap;gap:16px;margin:20px 0}a{color:#9ee9c6}.editor details{margin:12px 0}.editor summary{cursor:pointer}
+.pr-layout{display:grid;grid-template-columns:minmax(210px,280px) minmax(0,1fr);gap:22px;align-items:start}
+.pr-layout[hidden]{display:none}
+.pr-layout h3,.pr-layout h4{margin:0;font-size:inherit}
+.pr-index,.pr-summary,.pr-stage,.pr-document{border:1px solid #30404d;border-radius:10px;background:#19232c}
+.pr-index{padding:12px}.pr-index h3{padding:0 4px 10px}
+.pr-runs,.pr-timeline{list-style:none;margin:0;padding:0}
+.pr-runs{display:grid;gap:5px;max-height:490px;overflow:auto}
+.pr-run{display:grid;justify-items:start;gap:4px;width:100%;text-align:left;color:inherit;background:transparent;border-color:transparent;padding:9px}
+.pr-run:hover,.pr-run[aria-current=true]{background:#1d3137;border-color:#3d665f}
+.pr-run strong{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pr-detail,.pr-stage p{overflow-wrap:anywhere}
+.pr-chip{display:inline-block;width:fit-content;border-radius:5px;background:#293946;color:#d0deea;padding:2px 7px;font-size:12px;font-weight:600}
+.pr-good{background:#243f37;color:#acedd0}.pr-warn{background:#453820;color:#ffdc9e}.pr-stop{background:#522e2e;color:#ffd2ca}
+.pr-summary{padding:16px 18px}.pr-summary h3{font-size:21px}.pr-summary p{margin:6px 0 0}
+.pr-summary details{margin-top:7px}.pr-summary summary{cursor:pointer;color:#b7cfdd}
+.pr-summary [data-meta],.pr-stage [data-meta]{font-size:13px;color:#a9bac9}
+.pr-timeline{display:grid;gap:12px;margin:12px 0 16px}
+.pr-stage{padding:14px 18px;border-left:3px solid #56758b}
+.pr-stage[data-role=author]{border-left-color:#ba9dea}
+.pr-stage-heading{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:start;gap:6px 12px}
+.pr-stage p{margin:8px 0 0;max-width:95ch;white-space:pre-wrap}
+.pr-stage h5{font-size:inherit;margin:12px 0 0}
+.pr-document{margin:9px 0;padding:0 13px}
+.pr-document summary{cursor:pointer;padding:10px 0;font-weight:600}
+.pr-document pre{margin:0 0 10px;max-height:380px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.65}
+.pr-diff-line{display:block;min-height:1.65em;padding:0 6px}
+.pr-diff-line[data-diff=added]{background:#203a32;color:#b9f2d5}
+.pr-diff-line[data-diff=removed]{background:#412c30;color:#ffc5be}
+.pr-diff-line[data-diff=context]{color:#b7cede}
+@media(max-width:720px){.pr-layout{grid-template-columns:minmax(0,1fr);gap:14px}.pr-runs{max-height:180px}.pr-stage,.pr-summary{padding:12px}}
 @media(max-width:700px){.next-fields{grid-template-columns:1fr}#next-run{padding:10px}#next-run fieldset{padding:8px}}
 {{SHELL_CSS}}{{LAUNCH_CSS}}</style>
 <meta name="oseer-token" content="{{TOKEN}}"><meta name="oseer-actions" content="{{ACTIONS}}">
@@ -79,14 +109,34 @@ nav{display:flex;flex-wrap:wrap;gap:16px;margin:20px 0}a{color:#9ee9c6}.editor d
 <div class="panel" id="panel-analytics" role="tabpanel" aria-labelledby="tab-analytics">{{ANALYTICS_HTML}}</div>
 <div class="panel" id="panel-planreview" role="tabpanel" aria-labelledby="tab-planreview" hidden>
 <h2>{{t:planreview.title}}</h2>
-<p class="muted">{{t:planreview.lead}}</p>
-<p id="planreview-status" class="muted" role="status"></p>
-<div class="scroll" tabindex="0"><table><thead><tr><th>{{t:planreview.run}}</th><th>{{t:planreview.round}}</th><th>{{t:planreview.status_col}}</th><th>{{t:planreview.reason}}</th></tr></thead><tbody id="planreview-rows"></tbody></table>
-<div id="planreview-empty" class="empty" hidden>{{t:planreview.empty}}</div></div>
-<h2>{{t:planreview.brief}}</h2>
-<pre id="planreview-brief"></pre>
-<h2>{{t:planreview.diff}}</h2>
-<pre id="planreview-diff"></pre>
+<p id="planreview-status" class="muted" role="status" hidden></p>
+<p id="planreview-empty" class="muted" hidden>{{t:planreview.empty}}</p>
+<div id="planreview-layout" class="pr-layout" hidden>
+  <aside class="pr-index" aria-labelledby="planreview-runs-title">
+    <h3 id="planreview-runs-title">{{t:planreview.runs}}</h3>
+    <ul id="planreview-runs" class="pr-runs"></ul>
+  </aside>
+  <section id="planreview-detail" class="pr-detail" aria-labelledby="planreview-run-title" hidden>
+    <div class="pr-summary">
+      <div class="pr-stage-heading"><h3 id="planreview-run-title"></h3><span id="planreview-result" class="pr-chip"></span></div>
+      <p id="planreview-meta" data-meta></p>
+      <p id="planreview-reason" hidden></p>
+      <details id="planreview-goal-box" hidden>
+        <summary>{{t:planreview.goal}}</summary>
+        <p id="planreview-goal"></p>
+      </details>
+    </div>
+    <ol id="planreview-timeline" class="pr-timeline" aria-label="{{t:planreview.exchange}}"></ol>
+    <details id="planreview-changes" class="pr-document" hidden>
+      <summary>{{t:planreview.diff}}</summary>
+      <pre id="planreview-diff" aria-label="{{t:planreview.diff}}" tabindex="0"></pre>
+    </details>
+    <details id="planreview-source" class="pr-document" hidden>
+      <summary>{{t:planreview.brief}}</summary>
+      <pre id="planreview-brief" aria-label="{{t:planreview.brief}}" tabindex="0"></pre>
+    </details>
+  </section>
+</div>
 </div>
 <div class="panel" id="panel-connections" role="tabpanel" aria-labelledby="tab-connections">
 <details id="api-auth-settings"><summary>{{t:conn.api_keys_and_endpoints}}</summary>{{CONNECTION_SETTINGS}}</details>
@@ -182,10 +232,181 @@ table('attempts',rows.map(r=>{const l=r.launch,e=l?.effective;return [r.workflow
 $('path').textContent=data.project+' · '+data.config_home;$('problems').textContent=Object.entries(data.problems).map(([k,v])=>k+': '+v).join('; ')}
 $('filter').addEventListener('input',draw);
 async function refresh(){try{const response=await fetch('/api/state',{cache:'no-store'});if(!response.ok)throw Error('unavailable');data=await response.json();draw();$('connection').textContent='{{t:dash.data_updated}} '+new Date(data.observed_at).toLocaleTimeString();$('connection').className=''}catch(e){$('connection').textContent='{{t:dash.disconnected_showing_last_received_data}}';$('connection').className='bad'}finally{setTimeout(refresh,2000)}}refresh();
-let planReviewTimer;
-async function loadPlanReviews(){const panel=$('panel-planreview');if(!panel||panel.hidden)return;$('planreview-status').textContent='{{t:planreview.loading}}';try{const response=await fetch('/api/plan-reviews',{cache:'no-store'});if(!response.ok)throw Error('unavailable');const body=await response.json();const rows=body.runs||[];const tbody=$('planreview-rows');tbody.replaceChildren();for(const run of rows){const tr=document.createElement('tr');[run.run_id,run.round,run.status,run.reason].forEach(v=>cell(tr,v));tr.addEventListener('click',()=>openPlanReview(run.run_id));tbody.append(tr)}$('planreview-empty').hidden=rows.length>0;if(!rows.length)$('planreview-status').textContent=''}catch(e){$('planreview-status').textContent='{{t:planreview.unavailable}}'}}
-async function openPlanReview(id){const response=await fetch('/api/plan-reviews/'+encodeURIComponent(id),{cache:'no-store'});if(!response.ok){$('planreview-status').textContent='{{t:planreview.unavailable}}';return}const body=await response.json();$('planreview-brief').textContent=body.brief_markdown_text||'';$('planreview-diff').textContent=body.plan_diff_text||'';$('planreview-status').textContent=(body.status||'')+(body.hold?' · HOLD':'')}
-document.getElementById('tab-planreview').addEventListener('click',()=>{loadPlanReviews();if(!planReviewTimer)planReviewTimer=setInterval(loadPlanReviews,3000)});
+(()=>{
+  const panel=$('panel-planreview'), runList=$('planreview-runs'), detail=$('planreview-detail');
+  const labels={
+    NO_BLOCKERS:'{{t:planreview.no_blockers}}', RECONCILE_R2:'{{t:planreview.reconcile}}',
+    DISAGREEMENT_REMAINS:'{{t:planreview.disagreement}}', INCOMPLETE_REVIEW:'{{t:planreview.incomplete}}',
+    AWAITING_REVIEW:'{{t:planreview.awaiting}}', HOLD:'{{t:planreview.hold}}', SPIKE_REQUIRED:'{{t:planreview.spike}}',
+    AMEND:'{{t:planreview.amend}}', ACCEPT:'{{t:planreview.accept}}', REJECT:'{{t:planreview.reject}}',
+    ABSTAIN:'{{t:planreview.abstain}}', NEEDS_SPIKE:'{{t:planreview.spike}}',
+    REVISE:'{{t:planreview.revise}}', REBUT:'{{t:planreview.rebut}}',
+    CRITICAL:'{{t:planreview.critical}}', HIGH:'{{t:planreview.high}}',
+    MEDIUM:'{{t:planreview.medium}}', LOW:'{{t:planreview.low}}'
+  };
+  const explanations={
+    no_blockers:'{{t:planreview.ratify}}',
+    blocking_findings_r2_available:'{{t:planreview.handoff}}',
+    blocking_findings_terminal:'{{t:planreview.blocking}}',
+    intent_without_terminal_receipt:'{{t:planreview.pending_review}}',
+    author_intent_without_terminal_response:'{{t:planreview.pending_author}}',
+    receipt_conflict:'{{t:planreview.conflict}}',
+    export_incomplete:'{{t:planreview.preparing}}',
+    export_corrupted:'{{t:planreview.corrupt}}'
+  };
+  const tones={NO_BLOCKERS:'pr-good',ACCEPT:'pr-good',REVISE:'pr-good',
+    AMEND:'pr-warn',HOLD:'pr-warn',RECONCILE_R2:'pr-warn',SPIKE_REQUIRED:'pr-warn',NEEDS_SPIKE:'pr-warn',
+    REJECT:'pr-stop',DISAGREEMENT_REMAINS:'pr-stop',INCOMPLETE_REVIEW:'pr-stop'};
+  const provenance={launch_model_flag:'{{t:planreview.requested_model}}',
+    missing_model_reported:'{{t:planreview.unconfirmed_model}}'};
+  const make=(tag,value,cls)=>{
+    const element=document.createElement(tag);
+    if(value!=null)element.textContent=value;
+    if(cls)element.className=cls;
+    return element;
+  };
+  let selected=new URLSearchParams(location.search).get('plan-review'), rows=[], listKey='', detailKey='';
+  let loading=false, generation=0;
+  const textStatus=key=>labels[key]||key||'{{t:planreview.awaiting}}';
+  function statusChip(chip,key,severity){
+    chip.className='pr-chip '+(tones[key]||'');
+    chip.textContent=[textStatus(key),severity&&severity!=='NONE'?textStatus(severity):''].filter(Boolean).join(' · ');
+  }
+  function notify(message,bad=false){
+    const status=$('planreview-status');status.hidden=!message;
+    status.className=bad?'bad':'muted';
+    if(status.textContent!==message)status.textContent=message;
+  }
+  function markSelection(){
+    for(const button of runList.querySelectorAll('button')) {
+      if(button.dataset.run===selected)button.setAttribute('aria-current','true');
+      else button.removeAttribute('aria-current');
+    }
+  }
+  function select(id){
+    selected=id;detailKey='';generation++;
+    markSelection();
+    const url=new URL(location.href);url.searchParams.set('plan-review',id);history.replaceState(null,'',url);
+    detail.hidden=true;notify('{{t:planreview.loading_detail}}');loadDetail();
+  }
+  function drawRuns(){
+    const key=JSON.stringify(rows);
+    if(key!==listKey){
+      listKey=key;
+      const focused=runList.contains(document.activeElement)?document.activeElement.dataset.run:null;
+      const items=rows.map(run=>{
+        const item=make('li'), button=make('button',null,'pr-run'), chip=make('span');
+        button.type='button';button.dataset.run=run.run_id;button.title=run.run_id;button.setAttribute('aria-controls','planreview-detail');
+        button.append(make('strong',run.run_id),chip);
+        statusChip(chip,run.status|| (run.code==='export_incomplete'?'AWAITING_REVIEW':'INCOMPLETE_REVIEW'));
+        button.addEventListener('click',()=>{if(selected!==run.run_id)select(run.run_id)});
+        item.append(button);return item;
+      });
+      runList.replaceChildren(...items);
+      if(focused)[...runList.querySelectorAll('button')].find(button=>button.dataset.run===focused)?.focus();
+    }
+    markSelection();
+    $('planreview-layout').hidden=!rows.length&&!selected;
+    $('planreview-empty').hidden=Boolean(rows.length||selected);
+  }
+  function stageCard(stage){
+    const author=stage.role==='author';
+    const title=author?'{{t:planreview.author_handoff}}':stage.round===1?'{{t:planreview.blind_review}}':'{{t:planreview.followup_review}}';
+    const item=make('li',null,'pr-stage'), heading=make('div',null,'pr-stage-heading'), badge=make('span');
+    item.dataset.role=stage.role;
+    statusChip(badge,stage.verdict||stage.action||'AWAITING_REVIEW',stage.severity);
+    heading.append(make('h4',title),badge);item.append(heading);
+    const model=stage.modelReported||stage.requestedModel||stage.declaredModel;
+    const who=[model,stage.profile].filter(Boolean).join(' · ');
+    const proof=provenance[stage.provenanceStatus]||(stage.modelReported?'{{t:planreview.reported_model}}':'');
+    if(who||proof){
+      const metadata=make('p',[who,proof].filter(Boolean).join(' · '));metadata.setAttribute('data-meta','');
+      item.append(metadata);
+    }
+    if(stage.reason)item.append(make('p',stage.reason));
+    if(typeof stage.amendment==='string'&&stage.amendment){
+      item.append(make('h5','{{t:planreview.proposed_change}}'),make('p',stage.amendment));
+    }
+    if(stage.objection)item.append(make('h5','{{t:planreview.objection}}'),make('p',stage.objection));
+    if(stage.abstention)item.append(make('p',stage.abstention));
+    for(const finding of stage.responses||[]){
+      if(finding.rationale)item.append(make('p',finding.rationale));
+    }
+    return item;
+  }
+  function documentText(id,details,text,truncated,diff=false){
+    const content=$(id);$(details).hidden=!text;
+    if(!text){content.replaceChildren();return}
+    if(diff){
+      const lines=text.replace(/\r\n/g,'\n').replace(/\n$/,'').split('\n');
+      const fragment=document.createDocumentFragment();
+      for(const value of lines){
+        const line=make('span',value,'pr-diff-line');
+        line.dataset.diff=value.startsWith('+++')||value.startsWith('---')||value.startsWith('@@')?'context':
+          value.startsWith('+')?'added':value.startsWith('-')?'removed':'';
+        fragment.append(line);
+      }
+      content.replaceChildren(fragment);
+    }else content.textContent=text;
+    if(truncated)content.append(make('span','\n{{t:planreview.truncated}}','muted'));
+  }
+  function drawDetail(run){
+    const key=JSON.stringify(run);
+    if(key===detailKey)return;
+    const newRun=!detailKey;
+    detailKey=key;
+    $('planreview-run-title').textContent=run.plan_heading||run.planFilename||run.run_id;
+    statusChip($('planreview-result'),run.status|| (run.code==='export_incomplete'?'AWAITING_REVIEW':'INCOMPLETE_REVIEW'));
+    const rounds=run.round?'{{t:planreview.round}} '+run.round+(run.maxRounds?' / '+run.maxRounds:''):'';
+    const revision=run.revision_hash?'{{t:planreview.revision}} '+run.revision_hash.slice(0,12):'';
+    const meta=$('planreview-meta');
+    meta.textContent=[run.run_id,run.plan_heading?run.planFilename:'',rounds,revision].filter(Boolean).join(' · ');
+    meta.title=run.revision_hash||'';
+    $('planreview-goal').textContent=run.goal||'';$('planreview-goal-box').hidden=!run.goal;
+    const reason=explanations[run.reason]||explanations[run.code]||(!run.ok?'{{t:planreview.unavailable}}':'');
+    const summary=$('planreview-reason');summary.textContent=reason;summary.hidden=!reason;
+    summary.title=run.reason||run.code||'';
+    $('planreview-timeline').replaceChildren(...(run.timeline||[]).map(stageCard));
+    documentText('planreview-diff','planreview-changes',run.plan_diff_text,run.diff_truncated,true);
+    documentText('planreview-brief','planreview-source',run.brief_markdown_text,run.brief_truncated);
+    if(newRun){
+      $('planreview-changes').open=Boolean(run.plan_diff_text);
+      $('planreview-source').open=false;
+      $('planreview-goal-box').open=false;
+    }
+    detail.hidden=false;
+  }
+  async function loadDetail(){
+    if(!selected)return;
+    const id=selected, request=++generation;
+    try{
+      const response=await fetch('/api/plan-reviews/'+encodeURIComponent(id),{cache:'no-store'});
+      if(!response.ok)throw Error(response.status);
+      const body=await response.json();
+      if(request===generation){drawDetail(body);notify('')}
+    }catch(error){
+      if(request===generation)notify(error.message==='404'?'{{t:planreview.not_found}}':'{{t:planreview.detail_unavailable}}',true);
+    }
+  }
+  async function refreshPlanReview(){
+    if(panel.hidden||loading)return;
+    loading=true;
+    if(!listKey)notify('{{t:planreview.loading}}');
+    try{
+      const response=await fetch('/api/plan-reviews',{cache:'no-store'});
+      if(!response.ok)throw Error('unavailable');
+      rows=(await response.json()).runs||[];
+      if(!selected&&rows.length)selected=rows[0].run_id;
+      drawRuns();
+      if(selected)await loadDetail();else notify('');
+    }catch(error){
+      notify('{{t:planreview.unavailable}}',true);
+    }finally{loading=false}
+  }
+  new MutationObserver(refreshPlanReview).observe(panel,{attributes:true,attributeFilter:['hidden']});
+  document.addEventListener('DOMContentLoaded',refreshPlanReview);
+  setInterval(refreshPlanReview,4000);
+})();
 {{SETTINGS_SCRIPT}}
 {{SHELL_SCRIPT}}
 {{LAUNCH_SCRIPT}}

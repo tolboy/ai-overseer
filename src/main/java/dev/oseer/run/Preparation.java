@@ -428,10 +428,6 @@ public final class Preparation {
                 return fail(DRAFT_INVALID, invalid.getMessage(), outcome, spent, reviewRounds);
             }
 
-            if (!reviewsPlans(user)) {
-                return done(true, "ok", null, outcome, written, spent, null);
-            }
-
             String plannerVendor = canonicalVendorOf(outcome, user);
             if (outcome.profile() != null && !outcome.profile().isBlank()) {
                 plannerProfiles.add(outcome.profile());
@@ -443,6 +439,11 @@ public final class Preparation {
             }
             RoleResolver.Writers plannerWriters = new RoleResolver.Writers(
                     plannerVendors, plannerProfiles, plannerProvenanceKnown, false);
+            PreparationWriterEvidence.record(root, runId, taskId, written.file(), plannerWriters);
+            if (!reviewsPlans(user)) {
+                return done(true, "ok", null, outcome, written, spent, null);
+            }
+
             String contractSha256 = GitRepository.sha256(written.file());
 
             gate.grant(1);

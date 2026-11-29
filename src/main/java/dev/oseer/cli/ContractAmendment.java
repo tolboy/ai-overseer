@@ -14,6 +14,7 @@ import dev.oseer.process.ProcessRunner;
 import dev.oseer.role.RoleResolver;
 import dev.oseer.role.RoleRunner;
 import dev.oseer.run.Preparation;
+import dev.oseer.run.PreparationWriterEvidence;
 import dev.oseer.run.Progress;
 import dev.oseer.run.RunReadiness;
 import dev.oseer.run.TaskLoop;
@@ -132,7 +133,10 @@ public final class ContractAmendment {
                 report.put("contract_amendment", skippedGateWait("amendment_already_attempted"));
                 return report;
             }
-            RoleResolver.Writers priorAuthors = priorPlannerWriters(root, runId, taskId, env.user());
+            RoleResolver.Writers priorAuthors = PreparationWriterEvidence.find(root, taskId, taskFile);
+            if (priorAuthors == null) {
+                priorAuthors = priorPlannerWriters(root, runId, taskId, env.user());
+            }
             Preparation.Outcome amended = new Preparation(new ProcessRunner(), narration)
                     .amending(new Preparation.Amendment(before, gaps, priorAuthors))
                     .within(chainGate)
@@ -186,8 +190,6 @@ public final class ContractAmendment {
         Set<String> vendors = new LinkedHashSet<>();
         Set<String> profiles = new LinkedHashSet<>();
         boolean known = true;
-        boolean sawReport = false;
-        boolean sawUnprovenPreparation = false;
         Path runs = root.resolve(".oseer/runs");
         if (!Files.isDirectory(runs)) return new RoleResolver.Writers(vendors, profiles, true, false);
         try (var listed = Files.list(runs)) {
@@ -198,18 +200,21 @@ public final class ContractAmendment {
                     continue;
                 }
                 if (!relevant) continue;
-                Path report = run.resolve("role-planner.json");
-                if (Files.isRegularFile(report)) {
-                    sawReport = true;
-                    if (!absorbPlannerReport(report, user, vendors, profiles)) known = false;
-                } else if (preparationRuns(run) > 0) {
-                    sawUnprovenPreparation = true;
+                List<Path> reports;
+                try (var contents = Files.list(run)) {
+                    reports = contents.filter(Files::isRegularFile)
+                            .filter(path -> path.getFileName().toString()
+                                    .matches("role-planner(?:\\.attempt-[0-9]+)?\\.json"))
+                            .toList();
+                }
+                if (reports.isEmpty() && preparationRuns(run) > 0) known = false;
+                for (Path plannerReport : reports) {
+                    if (!absorbPlannerReport(plannerReport, user, vendors, profiles)) known = false;
                 }
             }
         } catch (Exception unreadable) {
             known = false;
         }
-        if (!sawReport && sawUnprovenPreparation) known = false;
         return new RoleResolver.Writers(vendors, profiles, known, false);
     }
 

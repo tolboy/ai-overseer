@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -248,6 +249,16 @@ public final class PlanReviewStore {
         }
         Instant timestamp = request.now() == null ? Instant.now() : request.now();
 
+        try (var guard = PlanReviewCliAdapter.tryDispatchLock(planReviewDir)) {
+            if (guard == null) {
+                return fail("dispatch_active", "wait for the active plan-review dispatch before importing", request.runId());
+            }
+            return importUnderLock(request, rawResponse, planReviewDir, lockAnchor, timestamp);
+        }
+    }
+
+    private static OperationResult importUnderLock(ImportRequest request, byte[] rawResponse,
+            Path planReviewDir, Path lockAnchor, Instant timestamp) throws IOException {
         return JsonFile.underExclusiveLock(lockAnchor, PlanReviewBundle.LOCK_NAME, () -> {
             Path roundDir = planReviewDir.resolve("round-1");
             LoadedExport loaded = loadVerifiedExport(roundDir, request.runId());
@@ -305,12 +316,11 @@ public final class PlanReviewStore {
                     request.runId(), 1, parsed, canonicalSha, rawSha, request.reviewerClaim(),
                     timestamp, loaded.origin(), publishNonce);
             byte[] envelopeBytes = PlanReviewBundle.canonicalJsonBytes(envelope);
-            recordPublication(roundDir, canonicalSha, publishNonce);
-
             String importAction;
             boolean alreadyInConflict = existingReceipts.size() > 1;
             boolean matchesSaved = existingReceipts.stream()
                     .anyMatch(r -> canonicalSha.equals(r.get("canonicalPayloadSha256")));
+            if (!matchesSaved) recordPublication(roundDir, envelope);
 
             if (existingReceipts.isEmpty()) {
                 JsonFile.writeOnceBytesAtomically(roundDir.resolve("receipt.json"), envelopeBytes);
@@ -379,14 +389,15 @@ public final class PlanReviewStore {
         }
         return JsonFile.underExclusiveLock(lockAnchor, PlanReviewBundle.LOCK_NAME, () -> {
             Path round2Dir = planReviewDir.resolve("round-2");
-            boolean hasRound2 = Files.isDirectory(round2Dir);
+            boolean hasRound2 = Files.isRegularFile(round2Dir.resolve(PlanReviewBundle.READY_FILE));
             int activeRound = hasRound2 ? 2 : 1;
             Path roundDir = hasRound2 ? round2Dir : planReviewDir.resolve("round-1");
 
-            // Round-2 author dispatch may be unsettled before round-2/export-ready.json exists.
-            if (hasRound2 && !Files.isRegularFile(roundDir.resolve(PlanReviewBundle.READY_FILE))
-                    && hasUnsettledAuthorIntent(roundDir)) {
-                List<Map<String, Object>> diag = loadDiagnostics(roundDir);
+            // Before the R2 export is published, its author intent/response describes the handoff.
+            boolean responseAwaitingPublication = Files.isRegularFile(
+                    round2Dir.resolve(PlanReviewBundle.AUTHOR_RECEIPT_FILE));
+            if (!hasRound2 && (hasUnsettledAuthorIntent(round2Dir) || responseAwaitingPublication)) {
+                List<Map<String, Object>> diag = loadDiagnostics(round2Dir);
                 PlanReviewEvaluator.Evaluation holdEval = PlanReviewEvaluator.evaluate(
                         new PlanReviewEvaluator.Input(true, true, List.of(), diag.size(), 2, 2, false));
                 Map<String, Object> report = new LinkedHashMap<>();
@@ -395,7 +406,8 @@ public final class PlanReviewStore {
                 report.put("run_id", runId);
                 report.put("round", 2L);
                 report.put("status", holdEval.status().name());
-                report.put("reason", "author_intent_without_terminal_response");
+                report.put("reason", responseAwaitingPublication
+                        ? "author_response_awaiting_export" : "author_intent_without_terminal_response");
                 report.put("conflict", false);
                 report.put("receipt_count", 0L);
                 report.put("evaluation", holdEval.toMap());
@@ -406,10 +418,10 @@ public final class PlanReviewStore {
             if (!loaded.ok()) {
                 return fail(loaded.errorCode(), loaded.errorMessage(), runId);
             }
-            quarantineUnsealedReceipts(roundDir);
             List<Map<String, Object>> receipts = loadAcceptedReceipts(roundDir);
             List<Map<String, Object>> diagnostics = loadDiagnostics(roundDir);
-            boolean pendingIntent = hasUnsettledReviewerIntent(roundDir) || hasUnsettledAuthorIntent(roundDir);
+            boolean pendingIntent = (receipts.isEmpty() && Files.isRegularFile(
+                    roundDir.resolve(PlanReviewBundle.INTENT_FILE))) || hasUnsettledAuthorIntent(roundDir);
             PlanReviewEvaluator.Evaluation evaluation = PlanReviewEvaluator.evaluate(
                     new PlanReviewEvaluator.Input(true, pendingIntent, receipts, diagnostics.size(),
                             activeRound, loaded.maxRounds(), r2Funded(planReviewDir)),
@@ -431,11 +443,6 @@ public final class PlanReviewStore {
             report.put("brief_json", roundDir.resolve("decision-brief.json").toString());
             return new OperationResult(true, "ok", null, report);
         });
-    }
-
-    static boolean hasUnsettledReviewerIntent(Path roundDir) {
-        return Files.isRegularFile(roundDir.resolve(PlanReviewBundle.INTENT_FILE))
-                && !Files.isRegularFile(roundDir.resolve("receipt.json"));
     }
 
     static boolean hasUnsettledAuthorIntent(Path roundDir) {
@@ -476,9 +483,12 @@ public final class PlanReviewStore {
                     "export-ready.json missing files map", null, null, null, null, null, 1, Set.of());
         }
 
-        List<String> requiredFiles = List.of(
+        List<String> requiredFiles = new ArrayList<>(List.of(
                 "input/plan.md", "rubric.json", "schema.json", "context-manifest.json",
-                "assignment.json", "origin.json", "prompt.md");
+                "assignment.json", "origin.json", "prompt.md"));
+        for (String optional : List.of(PlanReviewBundle.AUTHOR_RECEIPT_FILE, PlanReviewBundle.PLAN_DIFF_FILE)) {
+            if (expectedFiles.containsKey(optional)) requiredFiles.add(optional);
+        }
         Map<String, byte[]> verifiedBytes = new LinkedHashMap<>();
         for (String rel : requiredFiles) {
             Object expectedHashObj = expectedFiles.get(rel);
@@ -578,8 +588,7 @@ public final class PlanReviewStore {
         return receipt;
     }
 
-    @SuppressWarnings("unchecked")
-    static void recordPublication(Path roundDir, String payloadSha, String nonce) throws IOException {
+    static void recordPublication(Path roundDir, Map<String, Object> receipt) throws IOException {
         Path file = roundDir.resolve(PlanReviewBundle.PUBLISH_FILE);
         Map<String, Object> body = new LinkedHashMap<>();
         List<Object> entries = new ArrayList<>();
@@ -592,8 +601,9 @@ public final class PlanReviewStore {
             }
         }
         Map<String, Object> entry = new LinkedHashMap<>();
-        entry.put("canonicalPayloadSha256", payloadSha);
-        entry.put("publishNonce", nonce);
+        entry.put("canonicalPayloadSha256", receipt.get("canonicalPayloadSha256"));
+        entry.put("publishNonce", receipt.get("publishNonce"));
+        entry.put("receiptSha256", PlanReviewBundle.canonicalPayloadSha256(receipt));
         entries.add(entry);
         body.put("schemaVersion", (long) PlanReviewBundle.SCHEMA_VERSION);
         body.put("entries", entries);
@@ -618,6 +628,16 @@ public final class PlanReviewStore {
         if (!Files.isDirectory(planReviewDir)) {
             return fail("run_not_found", "plan-review run not found: " + runId, runId);
         }
+        try (var guard = PlanReviewCliAdapter.tryDispatchLock(planReviewDir)) {
+            if (guard == null) {
+                return fail("dispatch_active", "wait for the active plan-review dispatch before abandoning", runId);
+            }
+            return abandonUnderLock(planReviewDir, lockAnchor, runId);
+        }
+    }
+
+    private static OperationResult abandonUnderLock(Path planReviewDir, Path lockAnchor, String runId)
+            throws IOException {
         return JsonFile.underExclusiveLock(lockAnchor, PlanReviewBundle.LOCK_NAME, () -> {
             int archived = 0;
             for (String roundName : List.of("round-1", "round-2")) {
@@ -692,21 +712,27 @@ public final class PlanReviewStore {
         return values;
     }
 
-    static boolean isSealedReceipt(Path roundDir, Map<String, Object> receipt) {
+    /** Check whether the receipt matches a controller publication for this run and round. */
+    public static boolean isSealedReceipt(Path roundDir, Map<String, Object> receipt) {
         if (receipt == null || !PlanReviewBundle.PUBLISHER.equals(receipt.get("publisher"))) return false;
+        if (!roundDir.getParent().getParent().getFileName().toString().equals(receipt.get("runId"))) return false;
+        if (!(receipt.get("round") instanceof Long round) || (round != 1L && round != 2L)
+                || !roundDir.getFileName().toString().equals("round-" + round)) return false;
         if (!(receipt.get("payload") instanceof Map<?, ?> payload)) return false;
         if (!(receipt.get("publishNonce") instanceof String nonce) || nonce.isBlank()) return false;
         String sha = String.valueOf(receipt.get("canonicalPayloadSha256"));
         if (!sha.equals(PlanReviewBundle.canonicalPayloadSha256(payload))) return false;
         Path publish = roundDir.resolve(PlanReviewBundle.PUBLISH_FILE);
-        if (!Files.isRegularFile(publish)) return false;
+        if (!Files.isRegularFile(publish, LinkOption.NOFOLLOW_LINKS)) return false;
         try {
             Map<String, Object> body = Json.parseObjectStrictUtf8(Files.readAllBytes(publish));
             if (!(body.get("entries") instanceof List<?> entries)) return false;
             for (Object item : entries) {
                 if (!(item instanceof Map<?, ?> entry)) continue;
                 if (sha.equals(entry.get("canonicalPayloadSha256")) && nonce.equals(entry.get("publishNonce"))) {
-                    return true;
+                    // Previously published runs only recorded the payload hash and nonce.
+                    if (!entry.containsKey("receiptSha256")) return true;
+                    return PlanReviewBundle.canonicalPayloadSha256(receipt).equals(entry.get("receiptSha256"));
                 }
             }
         } catch (IOException | Json.JsonException invalid) {

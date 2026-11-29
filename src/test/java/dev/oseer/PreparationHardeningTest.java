@@ -13,6 +13,7 @@ import dev.oseer.json.Json;
 import dev.oseer.process.ProcessRunner;
 import dev.oseer.role.RoleResolver;
 import dev.oseer.run.DoCommand;
+import dev.oseer.run.PreparationWriterEvidence;
 import dev.oseer.run.TaskLoop;
 import dev.oseer.testing.Check;
 import dev.oseer.testing.Suite;
@@ -108,6 +109,20 @@ public final class PreparationHardeningTest implements Suite {
         check.eq("role report records writer_set_known true", true, reviewerReport.get("writer_set_known"));
         check.eq("role report records independent assurance",
                 RoleResolver.INDEPENDENT, reviewerReport.get("independence"));
+
+        Path contract = project.resolve(".oseer/tasks/hello.yaml");
+        Path obsolete = project.resolve(".oseer/runs/previous-draft/contract-writers.json");
+        Files.createDirectories(obsolete.getParent());
+        Files.writeString(obsolete, Json.write(Map.of(
+                "task_id", "hello", "contract_content_sha256", "obsolete",
+                "vendors", List.of("google"), "profiles", List.of("old-planner"), "known", true)));
+        RoleResolver.Writers matching = PreparationWriterEvidence.find(project, "hello", contract);
+        check.eq("compiled contract keeps its exact writers across runs", Set.of("openai"), matching.vendors());
+        check.that("obsolete draft does not weaken exact writer evidence", matching.known());
+
+        Files.writeString(contract, "\n# edited after preparation\n", java.nio.file.StandardOpenOption.APPEND);
+        RoleResolver.Writers edited = PreparationWriterEvidence.find(project, "hello", contract);
+        check.that("edited contract has unknown writer evidence", !edited.known());
     }
 
     @SuppressWarnings("unchecked")
@@ -304,11 +319,13 @@ public final class PreparationHardeningTest implements Suite {
         Files.writeString(draftRun.resolve("run.json"),
                 Json.write(Map.of("task_id", "hello", "preparation_role_runs", 1)), StandardCharsets.UTF_8);
         Files.writeString(draftRun.resolve("role-planner.json"),
+                Json.write(Map.of("profile", "prior-anthropic-plan", "vendor", "anthropic")), StandardCharsets.UTF_8);
+        Files.writeString(draftRun.resolve("role-planner.attempt-2.json"),
                 Json.write(Map.of("profile", "prior-google-plan", "vendor", "google")), StandardCharsets.UTF_8);
         Map<String, Object> resCross = (Map<String, Object>) ContractAmendment.amendContract(
                 crossRun, "impl-1", amendmentSummary("impl-1"),
                 new String[] {"--no-workspace-status", "--quiet"}, env).get("contract_amendment");
-        check.eq("planner from another run still blocks a same-vendor reviewer", false, resCross.get("ok"));
+        check.eq("planner redraft from another run blocks a same-vendor reviewer", false, resCross.get("ok"));
         check.eq("cross-run author reports independent_review_unavailable",
                 "independent_review_unavailable", resCross.get("code"));
         check.eq("cross-run refusal restores the contract",

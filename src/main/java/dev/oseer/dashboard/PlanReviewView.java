@@ -1,46 +1,53 @@
 package dev.oseer.dashboard;
 
+import dev.oseer.json.Json;
+import dev.oseer.planreview.PlanReviewBundle;
 import dev.oseer.planreview.PlanReviewStore;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Stream;
 
 /** Read-only view of {@code oseer plan-review} runs stored under a project. */
 final class PlanReviewView {
 
     private static final int MAX_TEXT = 80_000;
+    private static final List<String> STATUS_FILES = List.of(
+            PlanReviewBundle.READY_FILE, PlanReviewBundle.INTENT_FILE, PlanReviewBundle.AUTHOR_INTENT_FILE,
+            PlanReviewBundle.AUTHOR_RECEIPT_FILE, PlanReviewBundle.PUBLISH_FILE,
+            "receipt.json", "rubric.json", "schema.json", "context-manifest.json", "assignment.json", "origin.json",
+            "prompt.md", "input/plan.md", "quarantine");
 
     private PlanReviewView() {}
 
     static Map<String, Object> list(Path project) throws IOException {
         List<Map<String, Object>> runs = new ArrayList<>();
-        Path runsDir = project.resolve(".oseer").resolve("runs");
-        if (Files.isDirectory(runsDir)) {
+        Path metadata = project.resolve(".oseer");
+        Path runsDir = metadata.resolve("runs");
+        if (directory(metadata) && directory(runsDir)) {
             try (Stream<Path> listed = Files.list(runsDir)) {
-                List<Path> dirs = listed.filter(Files::isDirectory)
-                        .sorted(Comparator.comparing((Path path) -> path.toFile().lastModified()).reversed())
+                List<Path> dirs = listed.filter(dir -> safeRunId(dir.getFileName().toString()))
+                        .filter(PlanReviewView::reviewDirectory)
+                        .sorted(Comparator.comparingLong((Path dir) ->
+                                dir.resolve("plan-review/manifest.json").toFile().lastModified()).reversed())
                         .limit(40)
                         .toList();
                 for (Path dir : dirs) {
-                    if (Files.isSymbolicLink(dir)) continue;
-                    if (!Files.isRegularFile(dir.resolve("plan-review").resolve("manifest.json"))) continue;
                     String runId = dir.getFileName().toString();
-                    if (!safeRunId(runId)) continue;
-                    PlanReviewStore.OperationResult status = PlanReviewStore.status(project, runId);
-                    Map<String, Object> row = new LinkedHashMap<>();
-                    row.put("run_id", runId);
-                    if (status.report() != null) row.putAll(status.report());
-                    row.remove("evaluation");
-                    runs.add(row);
+                    try {
+                        runs.add(summary(PlanReviewStore.status(project, runId), dir.resolve("plan-review"), runId));
+                    } catch (IOException | Json.JsonException unavailable) {
+                        runs.add(Map.of("run_id", runId, "code", "plan_review_unavailable", "ok", false));
+                    }
                 }
             }
         }
@@ -49,15 +56,36 @@ final class PlanReviewView {
 
     static Map<String, Object> detail(Path project, String runId) throws IOException {
         if (!safeRunId(runId)) throw new NotFound();
+        Path metadata = project.resolve(".oseer");
+        Path runs = metadata.resolve("runs");
+        Path run = runs.resolve(runId);
+        if (!directory(metadata) || !directory(runs) || !reviewDirectory(run)) throw new NotFound();
+        Path review = run.resolve("plan-review");
         PlanReviewStore.OperationResult status = PlanReviewStore.status(project, runId);
-        if (!status.ok() && "run_not_found".equals(status.code())) {
-            throw new NotFound();
+        if ("run_not_found".equals(status.code())) throw new NotFound();
+        Map<String, Object> body = summary(status, review, runId);
+        Path first = review.resolve("round-1");
+        Path second = review.resolve("round-2");
+        boolean reachedSecond = directory(second);
+        Path active = Long.valueOf(2L).equals(body.get("round")) ? second : first;
+        List<Map<String, Object>> timeline = new ArrayList<>();
+        addReviewer(timeline, first, 1, reachedSecond || hasOneReceipt(status));
+        if (reachedSecond) {
+            addAuthor(timeline, second);
+            addReviewer(timeline, second, 2, hasOneReceipt(status));
         }
-        Map<String, Object> body = new LinkedHashMap<>();
-        if (status.report() != null) body.putAll(status.report());
-        Path round = roundDir(project, runId, body.get("round"));
-        Bounded brief = readLimited(round.resolve("decision-brief.md"), round);
-        Bounded diff = readLimited(round.resolve("input").resolve("plan.diff"), round);
+        body.put("timeline", timeline);
+        if (status.ok()) {
+            copy(body, readObject(active.resolve("context-manifest.json")), "goal", "planFilename");
+            String heading = planHeading(active.resolve("input").resolve("plan.md"));
+            if (heading != null) body.put("plan_heading", heading);
+        }
+        Map<String, Object> savedBrief = readObject(active.resolve("decision-brief.json"));
+        Bounded brief = status.ok() && Objects.equals(body.get("status"), savedBrief.get("status"))
+                && Objects.equals(body.get("receipt_count"), savedBrief.get("receiptCount"))
+                ? readLimited(active.resolve("decision-brief.md")) : Bounded.EMPTY;
+        Path input = second.resolve("input");
+        Bounded diff = reachedSecond && directory(input) ? readLimited(input.resolve("plan.diff")) : Bounded.EMPTY;
         body.put("brief_markdown_text", brief.text());
         body.put("brief_truncated", brief.truncated());
         body.put("plan_diff_text", diff.text());
@@ -66,39 +94,143 @@ final class PlanReviewView {
         return body;
     }
 
-    private static boolean safeRunId(String runId) {
-        return runId != null && runId.matches("[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}")
-                && !runId.contains("..");
+    private static Map<String, Object> summary(PlanReviewStore.OperationResult status, Path review, String runId)
+            throws IOException {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("run_id", runId);
+        row.put("code", status.code());
+        row.put("ok", status.ok());
+        if (status.report() != null) {
+            copy(row, status.report(), "round", "status", "reason", "revision_hash", "receipt_count");
+        }
+        copy(row, readObject(review.resolve("manifest.json")), "createdAt", "maxRounds");
+        return row;
     }
 
-    private static Path roundDir(Path project, String runId, Object round) throws IOException {
-        if (!safeRunId(runId)) throw new NotFound();
-        Path runs = project.resolve(".oseer").resolve("runs").toAbsolutePath().normalize();
-        Path run = runs.resolve(runId).normalize();
-        if (!run.startsWith(runs) || Files.isSymbolicLink(run)) throw new NotFound();
-        String name = round instanceof Number number && number.intValue() == 2 ? "round-2" : "round-1";
-        Path preferred = run.resolve("plan-review").resolve(name);
-        if (Files.isDirectory(preferred) && !Files.isSymbolicLink(preferred)) return preferred;
-        return run.resolve("plan-review").resolve("round-1");
+    private static boolean hasOneReceipt(PlanReviewStore.OperationResult status) {
+        return status.ok() && status.report().get("receipt_count") instanceof Number count && count.intValue() == 1;
     }
 
-    private record Bounded(String text, boolean truncated) {}
+    private static String planHeading(Path snapshot) throws IOException {
+        if (!regular(snapshot)) return null;
+        try (var in = Files.newInputStream(snapshot, LinkOption.NOFOLLOW_LINKS)) {
+            String start = new String(in.readNBytes(2_048), StandardCharsets.UTF_8);
+            String first = start.lines().map(String::strip).filter(line -> !line.isEmpty())
+                    .findFirst().orElse("").replaceFirst("^\ufeff", "");
+            if (!first.startsWith("# ")) return null;
+            String heading = first.substring(2).strip();
+            return !heading.isEmpty() && heading.length() <= 120 ? heading : null;
+        }
+    }
 
-    private static Bounded readLimited(Path file, Path roundDir) throws IOException {
-        if (!Files.isRegularFile(file) || Files.isSymbolicLink(file)) return new Bounded("", false);
-        Path normalized = file.toAbsolutePath().normalize();
-        Path root = roundDir.toAbsolutePath().normalize();
-        if (!normalized.startsWith(root)) return new Bounded("", false);
-        long size = Files.size(file);
-        if (size > MAX_TEXT) {
-            byte[] buf = new byte[MAX_TEXT];
-            try (InputStream in = Files.newInputStream(file)) {
-                int read = in.read(buf);
-                String text = new String(buf, 0, Math.max(0, read), StandardCharsets.UTF_8);
-                return new Bounded(text + "\n…", true);
+    private static void addReviewer(List<Map<String, Object>> timeline, Path round, int number, boolean accepted)
+            throws IOException {
+        Map<String, Object> intent = readObject(round.resolve(PlanReviewBundle.INTENT_FILE));
+        if (number == 2 && intent.isEmpty() && !regular(round.resolve(PlanReviewBundle.READY_FILE))) return;
+        Map<String, Object> stage = new LinkedHashMap<>();
+        stage.put("role", "reviewer");
+        stage.put("round", number);
+        copy(stage, intent, "profile", "declaredModel", "startedAt");
+        if (accepted && regular(round.resolve("receipt.json"))) {
+            Map<String, Object> receipt = readObject(round.resolve("receipt.json"));
+            if (PlanReviewStore.isSealedReceipt(round, receipt) && receipt.get("payload") instanceof Map<?, ?> payload) {
+                copy(stage, receipt, "profile", "declaredModel", "modelReported", "requestedModel", "provenanceStatus");
+                copy(stage, payload, "verdict", "severity", "reason", "amendment", "objection", "abstention");
             }
         }
-        return new Bounded(Files.readString(file, StandardCharsets.UTF_8), false);
+        timeline.add(stage);
+    }
+
+    private static void addAuthor(List<Map<String, Object>> timeline, Path round) throws IOException {
+        Map<String, Object> intent = readObject(round.resolve(PlanReviewBundle.AUTHOR_INTENT_FILE));
+        Map<String, Object> response = readObject(round.resolve(PlanReviewBundle.AUTHOR_RECEIPT_FILE));
+        if (intent.isEmpty() && response.isEmpty()) return;
+        Map<String, Object> stage = new LinkedHashMap<>();
+        stage.put("role", "author");
+        stage.put("round", 2);
+        copy(stage, intent, "profile", "declaredModel", "startedAt");
+        copy(stage, response, "action");
+        if (response.get("responses") instanceof List<?> responses) {
+            List<Map<String, Object>> findings = new ArrayList<>();
+            for (Object value : responses) {
+                if (!(value instanceof Map<?, ?> finding)) continue;
+                Map<String, Object> projected = new LinkedHashMap<>();
+                copy(projected, finding, "findingId", "rationale", "disposition");
+                findings.add(projected);
+            }
+            stage.put("responses", findings);
+        }
+        timeline.add(stage);
+    }
+
+    private static void copy(Map<String, Object> target, Map<?, ?> source, String... keys) {
+        for (String key : keys) {
+            Object value = source.get(key);
+            if (value instanceof String || value instanceof Number || value instanceof Boolean) target.put(key, value);
+        }
+    }
+
+    private static boolean safeRunId(String runId) {
+        return runId != null && runId.matches(PlanReviewBundle.RUN_ID_REGEX) && !runId.contains("..");
+    }
+
+    private static boolean reviewDirectory(Path run) {
+        Path review = run.resolve("plan-review");
+        return directory(run) && directory(review) && regular(review.resolve("manifest.json"))
+                && !Files.isSymbolicLink(review.resolve(PlanReviewBundle.LOCK_NAME))
+                && safeRound(review.resolve("round-1")) && safeRound(review.resolve("round-2"));
+    }
+
+    private static boolean safeRound(Path round) {
+        if (!Files.exists(round, LinkOption.NOFOLLOW_LINKS)) return true;
+        if (!directory(round) || Files.isSymbolicLink(round.resolve("input"))) return false;
+        return STATUS_FILES.stream().noneMatch(name -> Files.isSymbolicLink(round.resolve(name)))
+                && noLinkedEntries(round.resolve("conflicts")) && noLinkedEntries(round.resolve("diagnostics"));
+    }
+
+    private static boolean noLinkedEntries(Path path) {
+        if (Files.isSymbolicLink(path)) return false;
+        if (!directory(path)) return true;
+        try (Stream<Path> entries = Files.list(path)) {
+            return entries.noneMatch(Files::isSymbolicLink);
+        } catch (IOException unreadable) {
+            return false;
+        }
+    }
+
+    private static boolean directory(Path path) {
+        return Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS);
+    }
+
+    private static boolean regular(Path path) {
+        return Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS);
+    }
+
+    private static Map<String, Object> readObject(Path file) throws IOException {
+        byte[] bytes = readBytes(file);
+        if (bytes.length == 0 || bytes.length > MAX_TEXT) return Map.of();
+        try {
+            return Json.parseObjectStrictUtf8(bytes);
+        } catch (Json.JsonException malformed) {
+            return Map.of();
+        }
+    }
+
+    private record Bounded(String text, boolean truncated) {
+        private static final Bounded EMPTY = new Bounded("", false);
+    }
+
+    private static Bounded readLimited(Path file) throws IOException {
+        byte[] bytes = readBytes(file);
+        return new Bounded(new String(bytes, 0, Math.min(bytes.length, MAX_TEXT), StandardCharsets.UTF_8),
+                bytes.length > MAX_TEXT);
+    }
+
+    private static byte[] readBytes(Path file) throws IOException {
+        if (!regular(file)) return new byte[0];
+        try (var in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            return in.readNBytes(MAX_TEXT + 1);
+        }
     }
 
     static final class NotFound extends RuntimeException {}

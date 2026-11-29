@@ -271,42 +271,65 @@ public final class ApiExecutor implements RoleExecutor {
 
     public record PlanAnswer(boolean ok, String text, String model, String error) {}
 
-    /** One text completion for plan-review. No repository tools and no automatic resend after the provider is reached. */
+    /** One text completion for plan-review, with no repository tools or automatic resend. */
     public PlanAnswer completePlanReview(String runId, Profile profile, String prompt) {
         try {
             Connection connection = profile.apiConnection();
-            if (connection == null || !connection.enabled()) {
-                return new PlanAnswer(false, null, null, "api connection missing");
+            if (connection == null) return failedPlanAnswer("role_api_connection_missing");
+            if (!connection.enabled()) return failedPlanAnswer("role_api_connection_disabled");
+            if (!profile.readOnly() || profile.vision() != null) {
+                return failedPlanAnswer("role_api_capability_unsupported");
             }
-            if (!profile.readOnly()) return new PlanAnswer(false, null, null, "api reviewer must be read_only");
             int outputLimit = profile.maxOutputTokens();
-            if (outputLimit < 1) outputLimit = 2048;
-            String token = new CredentialResolver(environment).resolve(connection);
+            if (outputLimit < 1) return failedPlanAnswer("role_api_output_limit_missing");
+            Integer ceiling = connection.outputCeiling();
+            if (ceiling != null && outputLimit > ceiling) {
+                return failedPlanAnswer("role_api_output_limit_unsupported");
+            }
+            String token;
+            try {
+                token = new CredentialResolver(environment).resolve(connection);
+            } catch (RuntimeException unavailable) {
+                return failedPlanAnswer("role_api_key_missing");
+            }
             Map<String, Object> body = completionBody(connection, profile.model(), prompt, outputLimit);
+            if ("openrouter".equals(connection.provider())) {
+                // Without JSON mode some backends wrap the verdict in a Markdown fence.
+                body.put("response_format", Map.of("type", "json_object"));
+                ApiEffort.apply(profile.effort(), body);
+            }
             ApiRetry.Outcome sent = ApiRetry.send(connection, "POST", URI.create(connection.endpoint()),
                     Json.write(body), token, Duration.ofMinutes(Math.max(1, profile.wallClockMinutes())),
-                    profile.stallTimeout(), retryPolicy, sleeper,
+                    profile.stallTimeout(), ApiRetry.Policy.NONE, sleeper,
                     ApiRetry.correlation(runId, profile.name(), "plan_reviewer", "plan-review"));
-            if (sent.failure() != null) return new PlanAnswer(false, null, null, sent.failure().code);
-            if (sent.reply() == null) return new PlanAnswer(false, null, null, "api response missing");
-            String safe = redact(sent.reply().body(), token);
-            Map<String, Object> envelope = object(safe);
-            if (envelope == null) {
-                String prefix = safe == null ? "" : safe.substring(0, Math.min(180, safe.length())).replaceAll("\\s+", " ");
-                return new PlanAnswer(false, null, null,
-                        "api response unreadable status " + sent.reply().status() + " body " + prefix);
+            if (sent.failure() != null) return failedPlanAnswer(sent.failure().code);
+            HttpReply reply = sent.reply();
+            if (reply == null) return failedPlanAnswer("role_api_response_unreadable");
+            Map<String, Object> envelope = object(redact(reply.body(), token));
+            // Decoding an escaped string can reveal a credential missed by raw replacement.
+            if (envelope != null) envelope = sanitizedObject(envelope, token);
+            String httpFailure = errorCode(reply.status(), envelope);
+            if (httpFailure != null) {
+                return failedPlanAnswer(httpFailure + " (HTTP " + reply.status() + ")");
             }
+            if (envelope == null) return failedPlanAnswer("role_api_response_unreadable");
             Map<String, Object> evidence = new LinkedHashMap<>();
             String answer = assistantText(envelope, evidence);
-            if (answer == null || answer.isBlank()) {
-                return new PlanAnswer(false, null, null, "api response had no content");
+            if (Boolean.TRUE.equals(evidence.get("tool_calls_returned"))) {
+                return failedPlanAnswer("role_api_tools_unsupported");
             }
+            if ("length".equals(evidence.get("finish_reason"))) {
+                return failedPlanAnswer("role_api_output_truncated");
+            }
+            if (answer == null || answer.isBlank()) return failedPlanAnswer("role_api_response_unreadable");
             return new PlanAnswer(true, answer, text(envelope.get("model")), null);
-        } catch (RuntimeException unavailable) {
-            return new PlanAnswer(false, null, null, unavailable.getClass().getSimpleName());
         } catch (Exception failed) {
-            return new PlanAnswer(false, null, null, failed.getClass().getSimpleName());
+            return failedPlanAnswer("role_api_protocol_error");
         }
+    }
+
+    private static PlanAnswer failedPlanAnswer(String code) {
+        return new PlanAnswer(false, null, null, code);
     }
 
     static Map<String, Object> completionBody(Connection connection, String model, String prompt, int outputLimit) {

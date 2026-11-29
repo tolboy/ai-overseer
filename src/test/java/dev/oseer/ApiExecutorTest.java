@@ -38,6 +38,7 @@ public final class ApiExecutorTest implements Suite {
         missingCredentialDoesNotSend(check, prompt);
         redaction(check, prompt);
         encodedReflectionRedaction(check, prompt);
+        planReviewCompletion(check);
         taxonomy(check, prompt);
         modelAndProtocolFailures(check, prompt);
         boundedBodyAndDeadline(check, prompt);
@@ -113,6 +114,34 @@ public final class ApiExecutorTest implements Suite {
             RoleExecutor.Result result = new ApiExecutor(name -> escapedSecret, null)
                     .execute(request(profile(stub.connection("env:TEST_API_KEY")), prompt));
             check.that("JSON-escaped credential reflection is redacted", !result.rawOutput().contains("backslash"));
+        }
+    }
+
+    private static void planReviewCompletion(Check check) throws Exception {
+        String secret = "synthetic-plan-review-token";
+        ApiExecutor executor = new ApiExecutor(name -> secret, null);
+        String artifact = "{\"summary\":\"\\u0073" + secret.substring(1) + "\"}";
+        try (Stub stub = new Stub(200, completion("test/model", artifact, "stop"))) {
+            ApiExecutor.PlanAnswer answer = executor.completePlanReview(
+                    "test-plan-review", profile(stub.connection("env:TEST_API_KEY")), "review");
+            check.that("plan-review API returns an answer", answer.ok());
+            check.eq("plan-review API records the response model", "test/model", answer.model());
+            check.eq("plan-review API sanitizes a decoded credential in answer JSON",
+                    "<redacted>", Json.parseObject(answer.text()).get("summary"));
+        }
+        try (Stub stub = new Stub(503, completion("test/model", artifact, "stop"))) {
+            ApiExecutor.PlanAnswer answer = executor.completePlanReview(
+                    "test-plan-review", profile(stub.connection("env:TEST_API_KEY")), "review");
+            check.that("non-success HTTP status rejects even a usable completion body", !answer.ok());
+            check.eq("plan-review API preserves the status category",
+                    "role_api_provider_error (HTTP 503)", answer.error());
+            check.eq("plan-review API sends once on a transient HTTP error", 1, stub.calls.get());
+        }
+        try (Stub stub = new Stub(200, "body fragment \\u0073" + secret.substring(1))) {
+            ApiExecutor.PlanAnswer answer = executor.completePlanReview(
+                    "test-plan-review", profile(stub.connection("env:TEST_API_KEY")), "review");
+            check.eq("unreadable plan-review response omits the response body",
+                    "role_api_response_unreadable", answer.error());
         }
     }
 

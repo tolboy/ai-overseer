@@ -357,6 +357,28 @@ public final class PlanReviewManualTest implements Suite {
         check.contains("brief shows NO_BLOCKERS", briefMd, "`NO_BLOCKERS`");
         check.contains("brief records unproven manual assurance", briefMd, "`manual` / `unproven`");
         check.contains("brief includes reviewer claim", briefMd, "gpt-5");
+
+        Path roundDir = Path.of(String.valueOf(imported.report().get("brief_markdown"))).getParent();
+        Path receiptPath = roundDir.resolve("receipt.json");
+        Path publishPath = roundDir.resolve(PlanReviewBundle.PUBLISH_FILE);
+        String receiptText = Files.readString(receiptPath);
+        Map<String, Object> envelope = Json.parseObjectStrict(receiptText);
+        Map<String, Object> publication = Json.parseObjectStrict(Files.readString(publishPath));
+        Map<?, ?> entry = (Map<?, ?>) ((List<?>) publication.get("entries")).getFirst();
+        check.eq("published receipt hash covers the full envelope",
+                PlanReviewBundle.canonicalPayloadSha256(envelope), entry.get("receiptSha256"));
+        envelope.put("assurance", "independent");
+        Files.writeString(receiptPath, Json.write(envelope));
+        check.eq("changed assurance invalidates the published receipt", 0L,
+                PlanReviewStore.status(project, "rt-01").report().get("receipt_count"));
+        check.that("status preserves rejected receipts for inspection", Files.isRegularFile(receiptPath));
+
+        publication.put("entries", List.of(Map.of("canonicalPayloadSha256", entry.get("canonicalPayloadSha256"),
+                "publishNonce", entry.get("publishNonce"))));
+        Files.writeString(publishPath, Json.write(publication));
+        Files.writeString(receiptPath, receiptText);
+        check.eq("legacy payload-only publication remains readable", 1L,
+                PlanReviewStore.status(project, "rt-01").report().get("receipt_count"));
     }
 
     private void importRejectsInterruptedAndCorruptedExport(Check check, Path project) throws Exception {

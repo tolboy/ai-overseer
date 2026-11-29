@@ -5,6 +5,7 @@ import dev.oseer.config.UserConfig;
 import dev.oseer.dashboard.Dashboard;
 import dev.oseer.dashboard.RoleView;
 import dev.oseer.json.Json;
+import dev.oseer.planreview.PlanReviewStore;
 import dev.oseer.testing.Check;
 import dev.oseer.testing.Suite;
 import java.net.URI;
@@ -203,6 +204,7 @@ public final class DashboardTest implements Suite {
         check.that("finding message marker is absent from the snapshot", !projected.contains("SECRET_FINDING_MARKER"));
         check.that("decision verdict prose is absent from the snapshot", !projected.contains("VERDICT_PROSE_MARKER"));
 
+        seedPlanReview(check, root);
         try (var dashboard = new Dashboard(root, 0); var client = HttpClient.newHttpClient()) {
             dashboard.start();
             var page = client.send(HttpRequest.newBuilder(URI.create(dashboard.url())).header("Accept-Language", "ru").build(), HttpResponse.BodyHandlers.ofString());
@@ -249,6 +251,10 @@ public final class DashboardTest implements Suite {
             }
             check.contains("run timeline is a details element", page.body(), "createElement('details')");
             check.that("page script never assigns innerHTML from data", !page.body().contains("innerHTML"));
+            check.contains("plan review loads when its panel opens", page.body(), "new MutationObserver(refreshPlanReview)");
+            check.contains("plan review uses the selected run from a direct link", page.body(),
+                    "new URLSearchParams(location.search).get('plan-review')");
+            check.contains("a plan review distinguishes the author handoff", page.body(), "Раунд 2 · Ответ автора");
             var state = client.send(HttpRequest.newBuilder(URI.create(dashboard.url() + "api/state")).header("Accept-Language", "ru").build(), HttpResponse.BodyHandlers.ofString());
             check.eq("state endpoint readable", 200, state.statusCode());
             check.that("API publishes no raw transcripts", !state.body().contains("secret transcript"));
@@ -262,7 +268,60 @@ public final class DashboardTest implements Suite {
             check.eq("state projection remains read-only", 405, write.statusCode());
             var file = client.send(HttpRequest.newBuilder(URI.create(dashboard.url() + "profiles/test.yaml")).header("Accept-Language", "ru").build(), HttpResponse.BodyHandlers.ofString());
             check.eq("dashboard cannot serve arbitrary config files", 404, file.statusCode());
+            planReviewView(check, dashboard, client);
         }
+    }
+
+    private static void seedPlanReview(Check check, Path root) throws Exception {
+        Path plan = root.resolve("small-plan.md");
+        Files.writeString(plan, "# Small plan\n\n## Goal\nAdd one checked operation.\n");
+        String runId = "test-plan-review";
+        Instant now = Instant.parse("2026-09-20T00:00:00Z");
+        var export = PlanReviewStore.exportManual(new PlanReviewStore.ExportRequest(
+                root, runId, plan, "Review one checked operation", "plan", "google", List.of(), 1, now));
+        check.that("manual plan review fixture exports", export.ok());
+        Path round = root.resolve(".oseer/runs").resolve(runId).resolve("plan-review/round-1");
+        var assignment = Json.parseObject(Files.readString(round.resolve("assignment.json")));
+        var response = new LinkedHashMap<String, Object>();
+        for (String key : List.of("schemaVersion", "assignmentId", "decisionId", "revisionHash", "rubricHash", "contextHash")) {
+            response.put(key, assignment.get(key));
+        }
+        response.put("verdict", "ACCEPT");
+        response.put("reason", "Covers the accepted input range.");
+        response.put("severity", "NONE");
+        response.put("evidenceRefs", List.of("PLAN-DOC"));
+        Path input = root.resolve("plan-review-response.json");
+        Files.writeString(input, Json.write(response));
+        check.that("manual plan review fixture imports", PlanReviewStore.importManual(new PlanReviewStore.ImportRequest(
+                root, runId, input, "openai", now.plusSeconds(1))).ok());
+        Files.writeString(round.resolve("intent.json"), Json.write(Map.of(
+                "profile", "test-only", "commandPreview", List.of("COMMAND_MARKER"))));
+        for (int i = 0; i < 42; i++) {
+            Path other = Files.createDirectories(root.resolve(".oseer/runs/unrelated-" + i));
+            Files.setLastModifiedTime(other, FileTime.from(Instant.now().plusSeconds(5)));
+        }
+    }
+
+    private static void planReviewView(Check check, Dashboard dashboard, HttpClient client) throws Exception {
+        String path = dashboard.url() + "api/plan-reviews";
+        var list = client.send(HttpRequest.newBuilder(URI.create(path)).build(), HttpResponse.BodyHandlers.ofString());
+        check.eq("plan review list is readable", 200, list.statusCode());
+        var reviews = (List<?>) Json.parseObject(list.body()).get("runs");
+        check.eq("unrelated runs cannot crowd reviews out of the recent list", 1, reviews.size());
+        check.eq("the review list reports the verified result", "NO_BLOCKERS", ((Map<?, ?>) reviews.get(0)).get("status"));
+        check.that("list response omits local file paths", !list.body().contains("decision-brief.md"));
+        var detail = client.send(HttpRequest.newBuilder(URI.create(path + "/test-plan-review")).build(), HttpResponse.BodyHandlers.ofString());
+        check.eq("plan review detail is readable", 200, detail.statusCode());
+        var body = Json.parseObject(detail.body());
+        check.eq("the browser heading comes from the frozen plan", "Small plan", body.get("plan_heading"));
+        var timeline = (List<?>) body.get("timeline");
+        check.eq("one-round review has one timeline stage", 1, timeline.size());
+        var stage = (Map<?, ?>) timeline.get(0);
+        check.eq("the timeline shows the accepted verdict", "ACCEPT", stage.get("verdict"));
+        check.eq("the timeline shows the finding in full", "Covers the accepted input range.", stage.get("reason"));
+        check.that("detail excludes launch arguments", !detail.body().contains("COMMAND_MARKER"));
+        var escape = client.send(HttpRequest.newBuilder(URI.create(path + "/unsafe..id")).build(), HttpResponse.BodyHandlers.ofString());
+        check.eq("plan review route rejects ambiguous ids", 404, escape.statusCode());
     }
 
     private static Path writeSummary(Path root, String runId, Map<String, Object> body) throws Exception {

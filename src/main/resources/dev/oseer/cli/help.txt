@@ -75,10 +75,16 @@
                 oseer plan-review status --run-id ID [--store-dir DIR]
                                          verify saved export integrity and report current status
                 oseer plan-review run --plan FILE --reviewer-profile NAME [--max-rounds 1|2]
-                                         run single-flight CLI plan review (intent -> HOLD, no retries,
-                                         auth_mode: subscription env scrubbing, optional bounded R2)
+                                         run a CLI or read-only API review once per slot
+                  --author-profile NAME --max-rounds 2
+                                         let a CLI author respond to a blocking finding and the same
+                                         reviewer assess the response and revised plan
+                  --permissive-provenance
+                                         allow unproven model provenance and record it on the receipt
+                  --require-subscription
+                                         require CLI subscription profiles and scrub API-key variables
                 oseer plan-review admit --profile NAME
-                                         stamp a profile for auto plan-review on this OS
+                                         record the local profile argument check for auto plan-review
                 oseer plan-review decide --run-id ID --action abandon
                                          archive an unsettled HOLD so a later run may launch
                 oseer validate <task>       validate and resolve the project task contract

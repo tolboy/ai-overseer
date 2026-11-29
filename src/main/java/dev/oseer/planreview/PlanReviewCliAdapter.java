@@ -8,10 +8,13 @@ import dev.oseer.json.JsonFile;
 import dev.oseer.process.ProcessRunner;
 
 import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -20,7 +23,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 
 /**
@@ -47,6 +52,8 @@ public final class PlanReviewCliAdapter {
 
     public static final Set<String> UNSAFE_PERMISSION_FLAGS = Set.of(
             "--dangerously-skip-permissions", "--allow-all-permissions", "--yolo");
+
+    private static final Set<Path> LOCAL_DISPATCH_LOCKS = ConcurrentHashMap.newKeySet();
 
     private static final List<String> DOCUMENTED_ENVELOPE_KEYS = List.of(
             "structuredOutput", "structured_output", "result", "response");
@@ -85,7 +92,8 @@ public final class PlanReviewCliAdapter {
 
         // 1. Access boundary: --allow-repo-read requires storage/receipts strictly outside checkout.
         if (request.allowRepoRead()) {
-            if (storeRoot == null || storeRoot.startsWith(projectRoot)) {
+            if (storeRoot == null || realPathWithMissingSuffix(storeRoot).startsWith(
+                    realPathWithMissingSuffix(projectRoot))) {
                 return PlanReviewStore.fail("receipts_inside_checkout",
                         "--allow-repo-read requires --store-dir pointing outside the repository checkout ("
                                 + projectRoot + ")", request.runId());
@@ -104,15 +112,14 @@ public final class PlanReviewCliAdapter {
         }
 
         String effectiveAuthorVendor = resolveAuthorVendor(request.authorProfile(), request.declaredAuthorVendor());
-        if (request.strictProvenance() && effectiveAuthorVendor != null) {
-            String reviewerVendor = Profile.canonicalVendor(request.reviewerProfile().independenceVendor());
-            if (effectiveAuthorVendor.equals(reviewerVendor)) {
-                return PlanReviewStore.fail("independent_review_unavailable",
-                        "strict plan-review requires an independent vendor: author vendor '"
-                                + effectiveAuthorVendor + "' matches reviewer '"
-                                + request.reviewerProfile().name() + "' (" + reviewerVendor + ")",
-                        request.runId());
-            }
+        String revisionVendor = resolveAuthorVendor(request.authorProfile(), null);
+        String reviewerVendor = Profile.canonicalVendor(request.reviewerProfile().independenceVendor());
+        if (request.strictProvenance()
+                && (Objects.equals(effectiveAuthorVendor, reviewerVendor)
+                    || (revisionVendor != null && revisionVendor.equals(reviewerVendor)))) {
+            return PlanReviewStore.fail("independent_review_unavailable",
+                    "strict plan-review requires different vendors for the reviewer and both authors",
+                    request.runId());
         }
 
         Path runDir = PlanReviewStore.resolveRunDir(projectRoot, storeRoot, request.runId());
@@ -133,6 +140,54 @@ public final class PlanReviewCliAdapter {
                     "plan-review run not found: " + request.runId(), request.runId());
         }
 
+        try (var guard = tryDispatchLock(planReviewDir)) {
+            if (guard == null) {
+                return buildHoldOnly(request.runId(), 1, "dispatch_intent_unsettled",
+                        "plan-review run is already dispatching");
+            }
+            return dispatch(request, projectRoot, planReviewDir, lockAnchor, effectiveAuthorVendor,
+                    baseProcesses, timestamp);
+        }
+    }
+
+    // Keep status reads on the short-lived manifest lock. Only dispatch, import and
+    // abandon need to be mutually exclusive while an external process is running.
+    static DispatchLock tryDispatchLock(Path planReviewDir) throws IOException {
+        Path key = planReviewDir.toRealPath().resolve(".dispatch.lock");
+        if (!LOCAL_DISPATCH_LOCKS.add(key)) return null;
+        FileChannel channel = null;
+        boolean acquired = false;
+        try {
+            channel = FileChannel.open(key, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+            FileLock lock = channel.tryLock();
+            if (lock == null) return null;
+            acquired = true;
+            return new DispatchLock(key, channel, lock);
+        } finally {
+            if (!acquired) {
+                try {
+                    if (channel != null) channel.close();
+                } finally {
+                    LOCAL_DISPATCH_LOCKS.remove(key);
+                }
+            }
+        }
+    }
+
+    record DispatchLock(Path key, FileChannel channel, FileLock lock) implements AutoCloseable {
+        @Override
+        public void close() throws IOException {
+            try (channel; lock) {
+                // The file stays in place so future callers lock the same file.
+            } finally {
+                LOCAL_DISPATCH_LOCKS.remove(key);
+            }
+        }
+    }
+
+    private static PlanReviewStore.OperationResult dispatch(RunRequest request, Path projectRoot,
+            Path planReviewDir, Path lockAnchor, String effectiveAuthorVendor,
+            ProcessRunner baseProcesses, Instant timestamp) throws Exception {
         if (request.authorProfile() != null && request.maxRounds() >= 2 && Files.isRegularFile(lockAnchor)) {
             JsonFile.underExclusiveLock(lockAnchor, PlanReviewBundle.LOCK_NAME, () -> {
                 PlanReviewStore.markR2Funded(planReviewDir);
@@ -168,11 +223,13 @@ public final class PlanReviewCliAdapter {
             return PlanReviewStore.fail("profile_missing", label + " profile is required", runId);
         }
         boolean direct = "direct".equals(profile.runner()) && profile.harness() == null;
-        boolean api = "api".equals(profile.runner()) && profile.harness() == null && profile.apiConnection() != null;
+        boolean api = "reviewer".equals(label) && "api".equals(profile.runner())
+                && profile.harness() == null && profile.apiConnection() != null;
         if (!direct && !api) {
             return PlanReviewStore.fail("profile_unsupported_runner",
                     label + " profile '" + profile.name()
-                            + "' must use runner: direct without a coding harness, or runner: api",
+                            + "' must use runner: direct without a coding harness"
+                            + ("reviewer".equals(label) ? ", or runner: api" : ""),
                     runId);
         }
         if (!profile.readOnly()) {
@@ -195,7 +252,7 @@ public final class PlanReviewCliAdapter {
                 }
             }
         }
-        if (requireSubscriptionAuth && direct && !profile.isSubscriptionAuth()) {
+        if (requireSubscriptionAuth && (!direct || !profile.isSubscriptionAuth())) {
             return PlanReviewStore.fail("auth_mode_not_subscription",
                     label + " profile '" + profile.name() + "' must declare auth_mode: subscription", runId);
         }
@@ -203,12 +260,12 @@ public final class PlanReviewCliAdapter {
     }
 
     private static String resolveAuthorVendor(Profile authorProfile, String declaredAuthorVendor) {
+        if (declaredAuthorVendor != null && !declaredAuthorVendor.isBlank()) {
+            return Profile.canonicalVendor(declaredAuthorVendor.strip());
+        }
         if (authorProfile != null && authorProfile.independenceVendor() != null
                 && !authorProfile.independenceVendor().isBlank()) {
             return Profile.canonicalVendor(authorProfile.independenceVendor());
-        }
-        if (declaredAuthorVendor != null && !declaredAuthorVendor.isBlank()) {
-            return Profile.canonicalVendor(declaredAuthorVendor.strip());
         }
         return null;
     }
@@ -258,6 +315,13 @@ public final class PlanReviewCliAdapter {
 
             // Already settled with terminal receipt(s): never launch again.
             if (!existingReceipts.isEmpty()) {
+                if (strictProvenance && existingReceipts.stream().anyMatch(
+                        receipt -> !"verified_independent".equals(receipt.get("provenanceStatus")))) {
+                    return new PreparedDispatch(false,
+                            buildHoldOnly(runId, round, "strict_provenance_unproven",
+                                    "saved review has no verified independent model provenance"),
+                            null, null, null, null, null, Set.of());
+                }
                 PlanReviewEvaluator.Evaluation eval = PlanReviewEvaluator.evaluate(
                         new PlanReviewEvaluator.Input(true, false, existingReceipts, diagnostics.size(),
                                 round, maxRounds, r2EnabledAndFunded));
@@ -490,8 +554,11 @@ public final class PlanReviewCliAdapter {
                         validation.errors(), rawStdout, reviewerProfile.name());
             }
 
-            Provenance provenance = evaluateProvenance(reviewerProfile, extracted.modelReported(), authorVendor);
-            if (strictProvenance && "model_mismatch".equals(provenance.status())) {
+            String reportedModel = extracted.modelReported();
+            String requestedModel = prepared.command() == null
+                    ? reviewerProfile.model() : launchModel(prepared.command().command());
+            Provenance provenance = evaluateProvenance(reviewerProfile, reportedModel, authorVendor);
+            if (strictProvenance && !"independent".equals(provenance.assurance())) {
                 return recordHoldDiagnostic(roundDir, runId, round, maxRounds, r2EnabledAndFunded, loaded,
                         diagnostics, settledAt, "provenance", "strict_provenance_unproven",
                         List.of(provenance.detail()), rawStdout, reviewerProfile.name());
@@ -501,7 +568,6 @@ public final class PlanReviewCliAdapter {
             String canonicalSha = PlanReviewBundle.canonicalPayloadSha256(parsed);
             String rawSha = PlanReviewBundle.sha256Hex(rawStdout);
             String publishNonce = PlanReviewBundle.newPublishNonce();
-            PlanReviewStore.recordPublication(roundDir, canonicalSha, publishNonce);
 
             Map<String, Object> receipt = new LinkedHashMap<>();
             receipt.put("schemaVersion", (long) PlanReviewBundle.SCHEMA_VERSION);
@@ -509,11 +575,14 @@ public final class PlanReviewCliAdapter {
             receipt.put("publishNonce", publishNonce);
             receipt.put("runId", runId);
             receipt.put("round", (long) round);
-            receipt.put("transport", "cli_auto");
+            receipt.put("transport", "api".equals(reviewerProfile.runner()) ? "api_auto" : "cli_auto");
             receipt.put("profile", reviewerProfile.name());
+            receipt.put("profileFingerprint", reviewProfileFingerprint(reviewerProfile));
+            if (authorVendor != null) receipt.put("authorVendor", authorVendor);
             receipt.put("declaredVendor", Profile.canonicalVendor(reviewerProfile.independenceVendor()));
             if (reviewerProfile.model() != null) receipt.put("declaredModel", reviewerProfile.model());
-            if (extracted.modelReported() != null) receipt.put("modelReported", extracted.modelReported());
+            if (requestedModel != null) receipt.put("requestedModel", requestedModel);
+            if (reportedModel != null && !reportedModel.isBlank()) receipt.put("modelReported", reportedModel);
             receipt.put("authMode", prepared.authModeLabel());
             receipt.put("accessMode", allowRepoRead ? "allow-repo-read" : "isolated-plan");
             receipt.put("assurance", provenance.assurance());
@@ -523,6 +592,7 @@ public final class PlanReviewCliAdapter {
             receipt.put("rawBytesSha256", rawSha);
             receipt.put("payload", parsed);
 
+            PlanReviewStore.recordPublication(roundDir, receipt);
             JsonFile.writeOnceBytesAtomically(roundDir.resolve("receipt.json"),
                     PlanReviewBundle.canonicalJsonBytes(receipt));
 
@@ -537,7 +607,8 @@ public final class PlanReviewCliAdapter {
             Map<String, Object> extra = new LinkedHashMap<>();
             extra.put("assurance", provenance.assurance());
             extra.put("provenance_status", provenance.status());
-            if (extracted.modelReported() != null) extra.put("model_reported", extracted.modelReported());
+            if (requestedModel != null) extra.put("model_requested", requestedModel);
+            if (reportedModel != null && !reportedModel.isBlank()) extra.put("model_reported", reportedModel);
             extra.put("auth_mode", prepared.authModeLabel());
             extra.put("access_mode", allowRepoRead ? "allow-repo-read" : "isolated-plan");
             return buildOutcome(true, "reviewed", null, runId, round, evaluation, currentReceipts, briefs, extra);
@@ -554,16 +625,14 @@ public final class PlanReviewCliAdapter {
         Path round2Dir = planReviewDir.resolve("round-2");
 
         // Enforce R1 reviewer pinning before spending launch #2 (author).
-        String r1ReviewerProfile = JsonFile.underExclusiveLock(lockAnchor, PlanReviewBundle.LOCK_NAME, () -> {
-            Path r1ReceiptPath = round1Dir.resolve("receipt.json");
-            if (!Files.isRegularFile(r1ReceiptPath)) return null;
-            Map<String, Object> r1Receipt = Json.parseObjectStrictUtf8(Files.readAllBytes(r1ReceiptPath));
-            return r1Receipt.get("profile") instanceof String s ? s : null;
-        });
-        if (r1ReviewerProfile != null && !r1ReviewerProfile.equals(reviewerProfile.name())) {
+        List<Map<String, Object>> r1Receipts = PlanReviewStore.loadAcceptedReceipts(round1Dir);
+        Map<String, Object> pinned = r1Receipts.size() == 1 ? r1Receipts.getFirst() : Map.of();
+        if (!reviewerProfile.name().equals(pinned.get("profile"))
+                || !reviewProfileFingerprint(reviewerProfile).equals(pinned.get("profileFingerprint"))
+                || !Objects.equals(authorVendor, pinned.get("authorVendor"))) {
             return PlanReviewStore.fail("r2_reviewer_mismatch",
-                    "Round-2 reviewer must match pinned Round-1 reviewer '" + r1ReviewerProfile
-                            + "', got '" + reviewerProfile.name() + "'", runId);
+                    "Round-2 requires the same reviewer configuration and initial author vendor recorded in Round-1",
+                    runId);
         }
 
         // Step 5a: Prepare + single-flight R2 Author dispatch (launch #2).
@@ -585,6 +654,23 @@ public final class PlanReviewCliAdapter {
                 return new PreparedDispatch(false,
                         PlanReviewStore.fail(r1Loaded.errorCode(), r1Loaded.errorMessage(), runId),
                         null, null, null, null, null, Set.of());
+            }
+            if (Files.isRegularFile(authorReceiptPath)) {
+                Map<String, Object> assignment = Json.parseObjectStrictUtf8(
+                        Files.readAllBytes(round2Dir.resolve(PlanReviewBundle.AUTHOR_ASSIGNMENT_FILE)));
+                byte[] response = Files.readAllBytes(authorReceiptPath);
+                byte[] basePlan = Files.readAllBytes(round1Dir.resolve("input").resolve("plan.md"));
+                AuthorResponseValidator.Result validated = AuthorResponseValidator.validateRawBytes(
+                        response, expectedAuthorAssignment(assignment), basePlan);
+                if (!validated.valid()) {
+                    return new PreparedDispatch(false,
+                            buildHoldOnly(runId, 2, "author_response_invalid",
+                                    "stored Round-2 author response failed validation: " + validated.errors()),
+                            null, null, null, null, null, Set.of());
+                }
+                publishRound2Export(round1Dir, round2Dir, lockAnchor, runId, maxRounds, basePlan, validated.parsed(),
+                        PlanReviewBundle.sha256Hex(response), timestamp);
+                return new PreparedDispatch(false, null, null, null, null, null, null, Set.of());
             }
             Map<String, Object> r1Receipt = Json.parseObjectStrictUtf8(
                     Files.readAllBytes(round1Dir.resolve("receipt.json")));
@@ -660,6 +746,7 @@ public final class PlanReviewCliAdapter {
             intent.put("assignmentId", authorAssignmentId);
             intent.put("profile", authorProfile.name());
             intent.put("declaredVendor", Profile.canonicalVendor(authorProfile.independenceVendor()));
+            if (authorProfile.model() != null) intent.put("declaredModel", authorProfile.model());
             intent.put("authMode", authModeLabel);
             intent.put("scrubbedEnvKeys", List.copyOf(scrubbed));
             intent.put("accessMode", allowRepoRead ? "allow-repo-read" : "isolated-plan");
@@ -745,14 +832,20 @@ public final class PlanReviewCliAdapter {
                     return buildHoldOnly(runId, 2, "cli_response_invalid_decode", extracted.error());
                 }
 
+                String reportedAuthorModel = extracted.modelReported();
+                if (strictProvenance && (reportedAuthorModel == null || reportedAuthorModel.isBlank()
+                        || (authorProfile.model() != null && !modelsMatch(authorProfile.model(), reportedAuthorModel)))) {
+                    String reason = "Round-2 author transport did not confirm the configured model";
+                    PlanReviewStore.saveDiagnostic(round2Dir, diagnostics.size() + 1, Map.of(
+                            "importedAt", settledAt.toString(), "layer", "provenance",
+                            "slot", "author", "profile", authorProfile.name(), "errors", List.of(reason)));
+                    return buildHoldOnly(runId, 2, "strict_provenance_unproven", reason);
+                }
+
                 Map<String, Object> authorAssignment = Json.parseObjectStrictUtf8(
                         Files.readAllBytes(round2Dir.resolve(PlanReviewBundle.AUTHOR_ASSIGNMENT_FILE)));
                 byte[] r1PlanBytes = Files.readAllBytes(round1Dir.resolve("input").resolve("plan.md"));
-                AuthorResponseValidator.ExpectedAuthorAssignment expected =
-                        new AuthorResponseValidator.ExpectedAuthorAssignment(
-                                String.valueOf(authorAssignment.get("assignmentId")),
-                                String.valueOf(authorAssignment.get("decisionId")),
-                                String.valueOf(authorAssignment.get("baseRevisionHash")));
+                AuthorResponseValidator.ExpectedAuthorAssignment expected = expectedAuthorAssignment(authorAssignment);
                 AuthorResponseValidator.Result validation = AuthorResponseValidator.validateRawBytes(
                         extracted.payloadBytes(), expected, r1PlanBytes);
                 if (!validation.valid()) {
@@ -816,7 +909,7 @@ public final class PlanReviewCliAdapter {
             diffText = PlanReviewBundle.unifiedLineDiff(r1PlanText, r2PlanText, "round-1/plan.md", "round-2/plan.md");
             byte[] diffBytes = diffText.getBytes(StandardCharsets.UTF_8);
             diffSha = PlanReviewBundle.sha256Hex(diffBytes);
-            JsonFile.writeOnceBytesAtomically(round2Dir.resolve(PlanReviewBundle.PLAN_DIFF_FILE), diffBytes);
+            publishExportFile(round2Dir.resolve(PlanReviewBundle.PLAN_DIFF_FILE), diffBytes);
         } else {
             // REBUT: plan bytes and revisionHash remain identical to Round 1.
             r2PlanBytes = r1PlanBytes;
@@ -861,13 +954,13 @@ public final class PlanReviewCliAdapter {
         byte[] r2PromptBytes = r2Prompt.getBytes(StandardCharsets.UTF_8);
         String r2PromptHash = PlanReviewBundle.sha256Hex(r2PromptBytes);
 
-        JsonFile.writeOnceBytesAtomically(round2Dir.resolve("input").resolve("plan.md"), r2PlanBytes);
-        JsonFile.writeOnceBytesAtomically(round2Dir.resolve("rubric.json"), rubricBytes);
-        JsonFile.writeOnceBytesAtomically(round2Dir.resolve("schema.json"), r1SchemaBytes);
-        JsonFile.writeOnceBytesAtomically(round2Dir.resolve("context-manifest.json"), contextBytes);
-        JsonFile.writeOnceBytesAtomically(round2Dir.resolve("assignment.json"), assignmentBytes);
-        JsonFile.writeOnceBytesAtomically(round2Dir.resolve("origin.json"), r1OriginBytes);
-        JsonFile.writeOnceBytesAtomically(round2Dir.resolve("prompt.md"), r2PromptBytes);
+        publishExportFile(round2Dir.resolve("input").resolve("plan.md"), r2PlanBytes);
+        publishExportFile(round2Dir.resolve("rubric.json"), rubricBytes);
+        publishExportFile(round2Dir.resolve("schema.json"), r1SchemaBytes);
+        publishExportFile(round2Dir.resolve("context-manifest.json"), contextBytes);
+        publishExportFile(round2Dir.resolve("assignment.json"), assignmentBytes);
+        publishExportFile(round2Dir.resolve("origin.json"), r1OriginBytes);
+        publishExportFile(round2Dir.resolve("prompt.md"), r2PromptBytes);
 
         Map<String, Object> ready = new LinkedHashMap<>();
         ready.put("schemaVersion", (long) PlanReviewBundle.SCHEMA_VERSION);
@@ -883,6 +976,8 @@ public final class PlanReviewCliAdapter {
         files.put("assignment.json", assignmentHash);
         files.put("origin.json", PlanReviewBundle.sha256Hex(r1OriginBytes));
         files.put("prompt.md", r2PromptHash);
+        files.put(PlanReviewBundle.AUTHOR_RECEIPT_FILE, authorResponseSha);
+        if (diffSha != null) files.put(PlanReviewBundle.PLAN_DIFF_FILE, diffSha);
         ready.put("files", files);
         JsonFile.writeOnceBytesAtomically(round2Dir.resolve(PlanReviewBundle.READY_FILE),
                 PlanReviewBundle.canonicalJsonBytes(ready));
@@ -893,6 +988,24 @@ public final class PlanReviewCliAdapter {
             manifest.put("currentRound", 2L);
             JsonFile.writeBytesAtomically(lockAnchor, PlanReviewBundle.canonicalJsonBytes(manifest));
         }
+    }
+
+    private static AuthorResponseValidator.ExpectedAuthorAssignment expectedAuthorAssignment(
+            Map<String, Object> assignment) {
+        return new AuthorResponseValidator.ExpectedAuthorAssignment(
+                String.valueOf(assignment.get("assignmentId")),
+                String.valueOf(assignment.get("decisionId")),
+                String.valueOf(assignment.get("baseRevisionHash")));
+    }
+
+    private static void publishExportFile(Path path, byte[] bytes) throws IOException {
+        if (Files.isRegularFile(path)) {
+            if (!java.util.Arrays.equals(Files.readAllBytes(path), bytes)) {
+                throw new IOException("partial Round-2 export differs from its saved response: " + path.getFileName());
+            }
+            return;
+        }
+        JsonFile.writeOnceBytesAtomically(path, bytes);
     }
 
     private record ExtractedPayload(boolean ok, byte[] payloadBytes, String modelReported, String error) {}
@@ -1046,9 +1159,22 @@ public final class PlanReviewCliAdapter {
         return null;
     }
 
+    private static Path realPathWithMissingSuffix(Path path) throws IOException {
+        if (Files.notExists(path)) {
+            Path parent = path.getParent();
+            if (parent != null) return realPathWithMissingSuffix(parent).resolve(path.getFileName());
+        }
+        return path.toRealPath();
+    }
+
     private static Path isolatedWorkDirectory(boolean allowRepoRead, Path projectRoot) throws IOException {
         if (allowRepoRead) return projectRoot;
-        return Files.createTempDirectory("oseer-plan-review-");
+        Path temp = Files.createTempDirectory("oseer-plan-review-");
+        if (temp.toRealPath().startsWith(realPathWithMissingSuffix(projectRoot))) {
+            Files.delete(temp);
+            throw new IOException("the isolated plan-review temporary directory is inside the checkout");
+        }
+        return temp;
     }
 
     private static Path stageIsolatedInputs(Path workDir, Path promptSource, Path schemaSource,
@@ -1077,7 +1203,46 @@ public final class PlanReviewCliAdapter {
         }
     }
 
+    private static String reviewProfileFingerprint(Profile profile) {
+        Map<String, Object> identity = new LinkedHashMap<>();
+        identity.put("runner", profile.runner());
+        identity.put("vendor", profile.independenceVendor());
+        identity.put("model", profile.model());
+        identity.put("effort", profile.effort());
+        identity.put("command", profile.command());
+        identity.put("args", profile.args());
+        identity.put("authMode", profile.authMode());
+        identity.put("cliService", profile.cliService() == null ? null
+                : List.of(profile.cliService().service(), profile.cliService().account()));
+        identity.put("mcpConfig", profile.mcpConfig());
+        identity.put("promptDelivery", profile.promptDelivery());
+        identity.put("connection", profile.apiConnection() == null ? null : profile.apiFingerprint());
+        return PlanReviewBundle.sha256Hex(PlanReviewBundle.canonicalJsonBytes(identity));
+    }
+
     private record Provenance(String assurance, String status, String detail) {}
+
+    /**
+     * Model taken from the argv oseer executed ({@code -m} / {@code --model}), not from the
+     * review JSON. Codex and agy accept that flag and do not echo the served model.
+     */
+    static String launchModel(List<String> command) {
+        if (command == null) return null;
+        for (int index = command.size() - 1; index >= 1; index--) {
+            String arg = command.get(index);
+            if (arg == null) continue;
+            if ("-m".equals(arg) || "--model".equals(arg)) {
+                if (index + 1 < command.size()) {
+                    String value = command.get(index + 1);
+                    if (value != null && !value.isBlank() && !value.startsWith("-")) return value.strip();
+                }
+            } else if (arg.startsWith("--model=")) {
+                String value = arg.substring("--model=".length()).strip();
+                if (!value.isBlank()) return value;
+            }
+        }
+        return null;
+    }
 
     private static Provenance evaluateProvenance(Profile profile, String modelReported, String authorVendor) {
         if (modelReported == null || modelReported.isBlank()) {
@@ -1091,11 +1256,15 @@ public final class PlanReviewCliAdapter {
                     "reviewer profile '" + profile.name() + "' declared model '" + declaredModel
                             + "' but CLI reported '" + modelReported + "'");
         }
-        if (authorVendor == null || authorVendor.isBlank()) {
+        if (authorVendor == null || authorVendor.isBlank() || "unknown".equals(authorVendor)) {
             return new Provenance("unproven", "author_vendor_unknown",
                     "author vendor is unknown, so cross-vendor independence cannot be proved");
         }
         String reviewerVendor = Profile.canonicalVendor(profile.independenceVendor());
+        if (reviewerVendor == null || reviewerVendor.isBlank() || "unknown".equals(reviewerVendor)) {
+            return new Provenance("unproven", "reviewer_vendor_unknown",
+                    "reviewer vendor is unknown, so cross-vendor independence cannot be proved");
+        }
         if (Profile.canonicalVendor(authorVendor).equals(reviewerVendor)) {
             return new Provenance("same_vendor_unverified", "same_vendor",
                     "author vendor '" + authorVendor + "' matches reviewer vendor '" + reviewerVendor + "'");
