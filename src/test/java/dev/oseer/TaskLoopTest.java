@@ -335,6 +335,8 @@ public final class TaskLoopTest implements Suite {
             declaredWorkflowChecks(check, sandbox, home);
             repeatedStageEvidenceChecks(check, sandbox, home);
             pairedReviewChecks(check, sandbox, home);
+            secondOpinionFailoverChecks(check, sandbox, home);
+            secondOpinionRecheckChecks(check, sandbox, home);
             visualLoopChecks(check, sandbox, home);
             a11yReportChecks(check, sandbox);
 
@@ -2540,6 +2542,114 @@ public final class TaskLoopTest implements Suite {
      * reviewer's prompt, raw output and artifact overwrote the first's — leaving the ledger's
      * entry for the first pointing at the second's files, which is worse than losing them.
      */
+    /** A vendor failure from {@code name}'s executor, the way a dropped connection returns. */
+    private static dev.oseer.execution.RoleExecutor vendorDown(String code) {
+        return request -> {
+            Map<String, Object> body = new java.util.LinkedHashMap<>();
+            body.put("failure", code);
+            body.put("exit_code", -1L);
+            return new dev.oseer.execution.RoleExecutor.Result(false, code, Duration.ofMillis(5), "", null, body);
+        };
+    }
+
+    /**
+     * The second opinion's reader fails and the stage fails over. The successor must not be
+     * the profile that gave the first opinion on this very candidate.
+     */
+    @SuppressWarnings("unchecked")
+    private void secondOpinionFailoverChecks(Check check, Path sandbox, Path home) throws Exception {
+        Path project = newProject(sandbox, "second-failover", "medium");
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl", sandbox.resolve("second-failover-impl.count"), 1);
+        for (String name : List.of("a", "b", "c")) {
+            writeProfile(home, "loop-review-" + name, "reviewer", name + "vendor", true,
+                    "reviewer", "role, task_id, status, verdict, summary, findings",
+                    "review", sandbox.resolve("second-failover-" + name + ".count"), 1);
+        }
+        Files.writeString(home.resolve("policy.yaml"), """
+                version: 1
+                roles:
+                  implementer: { profiles: [loop-impl], strategy: first, require_independent_vendor: false }
+                  reviewer: { profiles: [loop-review-a, loop-review-b, loop-review-c], strategy: first, require_independent_vendor: true }
+                review: { required_for_risk: [medium, high] }
+                failover: { on_quota_exhausted: confirm, on_vendor_failure: auto, max_per_stage: 2 }
+                workflow:
+                  stages:
+                    - { stage: implement, run: role, role: implementer, on_fail: stop }
+                    - { stage: gates, run: machine_gates, on_fail: fix, recheck_after_fix: true }
+                    - { stage: review, run: role, role: reviewer, on_fail: stop }
+                    - { stage: review-second, run: role, role: reviewer, on_fail: stop }
+                """);
+        TaskLoop.Outcome run = new TaskLoop(new ProcessRunner()).withExecutors((profile, processes, git) ->
+                "loop-review-b".equals(profile.name()) ? vendorDown("role_local_endpoint_unreachable")
+                        : dev.oseer.execution.Executors.forProfile(profile, processes, git))
+                .run(new ConfigLoader().load(project, "hello"), UserConfig.load(home), "sf1", false);
+        check.that("the second opinion fails over and the run finishes: " + run.reason(), run.ok());
+        check.eq("the first reader read once", 1, counted(sandbox.resolve("second-failover-a.count")));
+        check.eq("the second opinion went to the third profile", 1,
+                counted(sandbox.resolve("second-failover-c.count")));
+        Map<String, Object> second = steps(run).stream()
+                .filter(step -> "review-second".equals(step.get("stage"))).findFirst().orElseThrow();
+        check.eq("from the reader that failed to the one that had not read it",
+                List.of("loop-review-b", "loop-review-c"),
+                ((List<Map<String, Object>>) second.get("vendor_attempts")).stream()
+                        .map(call -> call.get("profile")).toList());
+    }
+
+    /**
+     * A fix round moves the candidate and a writer failover takes the second reader's
+     * vendor. Rechecking the reviews must skip the second opinion it can no longer staff,
+     * exactly as the first pass would, instead of failing the run as reviewer_failed.
+     */
+    @SuppressWarnings("unchecked")
+    private void secondOpinionRecheckChecks(Check check, Path sandbox, Path home) throws Exception {
+        Path project = newProject(sandbox, "second-recheck", "medium");
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl", sandbox.resolve("second-recheck-impl.count"), 2);
+        writeProfile(home, "loop-impl-b", "implementer", "bvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl", sandbox.resolve("second-recheck-impl-b.count"), 1);
+        for (String name : List.of("a", "b")) {
+            writeProfile(home, "loop-review-" + name, "reviewer", name + "vendor", true,
+                    "reviewer", "role, task_id, status, verdict, summary, findings",
+                    "review", sandbox.resolve("second-recheck-" + name + ".count"), 1);
+        }
+        Files.writeString(home.resolve("policy.yaml"), """
+                version: 1
+                roles:
+                  implementer: { profiles: [loop-impl, loop-impl-b], strategy: first, require_independent_vendor: false }
+                  reviewer: { profiles: [loop-review-a, loop-review-b], strategy: first, require_independent_vendor: true }
+                review: { required_for_risk: [medium, high] }
+                failover: { on_quota_exhausted: confirm, on_vendor_failure: auto, max_per_stage: 2 }
+                workflow:
+                  stages:
+                    - { stage: implement, run: role, role: implementer, on_fail: stop }
+                    - { stage: review, run: role, role: reviewer, on_fail: stop, recheck_after_fix: true }
+                    - { stage: review-second, run: role, role: reviewer, on_fail: stop, recheck_after_fix: true }
+                    - { stage: gates, run: machine_gates, on_fail: fix }
+                """);
+        java.util.concurrent.atomic.AtomicInteger implCalls = new java.util.concurrent.atomic.AtomicInteger();
+        TaskLoop.Outcome run = new TaskLoop(new ProcessRunner()).withExecutors((profile, processes, git) -> {
+            dev.oseer.execution.RoleExecutor real = dev.oseer.execution.Executors.forProfile(profile, processes, git);
+            if (!"loop-impl".equals(profile.name())) return real;
+            return request -> implCalls.incrementAndGet() == 1 ? real.execute(request)
+                    : vendorDown("role_local_endpoint_unreachable").execute(request);
+        }).run(new ConfigLoader().load(project, "hello"), UserConfig.load(home), "sr-recheck", false);
+        check.that("the run is not failed by a second opinion nobody can give: " + run.reason()
+                + " " + run.summaryReport().get("skipped_stages"), run.ok());
+        check.that("the fix was written by the failover writer",
+                counted(sandbox.resolve("second-recheck-impl-b.count")) == 1);
+        check.that("the recheck skips the second opinion and says why",
+                String.valueOf(run.summaryReport().get("skipped_stages"))
+                        .contains("review-second, reason=second_opinion_unavailable")
+                        || String.valueOf(run.summaryReport().get("skipped_stages"))
+                        .contains("reason=second_opinion_unavailable, stage=review-second"));
+        check.eq("the second reader read only the first candidate", 1,
+                counted(sandbox.resolve("second-recheck-b.count")));
+    }
+
     private void pairedReviewChecks(Check check, Path sandbox, Path home) throws Exception {
         Path paired = newProject(sandbox, "workflow-paired", "medium");
         writeProfiles(home, sandbox, "workflow-paired", 1, 99);

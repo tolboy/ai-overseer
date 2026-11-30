@@ -429,7 +429,8 @@ public final class RoleRunner {
         String stageKey = stageName == null ? role : stageName;
         RoleFailoverCoordinator.DispatchState dispatchState = failover.beginDispatch(stageKey);
         RoleFailoverPolicy failoverPolicy = new RoleFailoverPolicy(user,
-                new RoleFailoverPolicy.Stage(role, stageName, effectiveWriters, assignments.overlay()),
+                new RoleFailoverPolicy.Stage(role, stageName, effectiveWriters, assignments.overlay(),
+                        alreadyReviewed),
                 failover.exclusions(), this::available);
 
         for (int attempt = 1; ; attempt++) {
