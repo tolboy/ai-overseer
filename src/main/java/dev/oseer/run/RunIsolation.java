@@ -305,8 +305,12 @@ public final class RunIsolation {
     }
 
     public static String parseIsolation(String[] args) {
-        for (int index = 0; index + 1 < args.length; index++) {
+        for (int index = 0; index < args.length; index++) {
             if ("--isolation".equals(args[index])) {
+                // A trailing flag is a mistake, not a request for the automatic choice.
+                if (index + 1 >= args.length) {
+                    throw new IllegalArgumentException("--isolation requires a value: git or orca");
+                }
                 String value = args[index + 1];
                 String asked = value.toLowerCase(Locale.ROOT);
                 if (!asked.equals("git") && !asked.equals("orca")) {

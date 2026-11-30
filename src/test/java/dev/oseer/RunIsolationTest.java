@@ -158,6 +158,9 @@ public final class RunIsolationTest implements Suite {
         check.rejects("an unknown backend is refused before a run starts",
                 "--isolation must be git, orca",
                 () -> RunIsolation.parseIsolation(new String[] {"run", "demo", "--isolation", "none"}));
+        check.rejects("a trailing --isolation with no value is refused, not read as automatic",
+                "--isolation requires a value",
+                () -> RunIsolation.parseIsolation(new String[] {"run", "demo", "--isolation"}));
     }
 
     /**
