@@ -58,6 +58,8 @@ final class WorkflowEngine {
     private final Continuation carried;
 
     private final List<Map<String, Object>> skipped = new ArrayList<>();
+    /** Reviewer profiles that already judged this candidate in an earlier stage of the same role. */
+    private final Set<String> readersThisCandidate = new LinkedHashSet<>();
     private final Set<String> completed = new LinkedHashSet<>();
     private final Set<String> staleAfterFix = new LinkedHashSet<>();
     private final Set<String> reusedStages = new LinkedHashSet<>();
@@ -119,6 +121,7 @@ final class WorkflowEngine {
         for (int index = 0; index < stages.size(); index++) {
             Workflow.Stage stage = stages.get(index);
             String reason = plan.skipReason(stage);
+            if (reason == null) reason = secondOpinionSkipReason(stage);
             if (reason != null) {
                 progress.line("[" + (index + 1) + "/" + stages.size() + "] "
                         + RunNarration.pad(stage.name(), 10) + "skipped: " + reason);
@@ -194,6 +197,7 @@ final class WorkflowEngine {
     }
 
     private void candidateAboutToChange() {
+        readersThisCandidate.clear();
         for (Workflow.Stage stage : workflow.stages()) {
             if (stage.kind() != Workflow.Kind.ROLE || stage.onFindings() == null) continue;
             if (!completed.remove(stage.name())) continue;
@@ -290,6 +294,21 @@ final class WorkflowEngine {
     private StageOutcome runRole(Workflow.Stage stage) throws Exception {
         roles.atStage(stage.name());
         String role = stage.role();
+        boolean laterOpinion = "reviewer".equals(role)
+                && workflow.stagesFor(role).size() > 1
+                && workflow.rotationPositionOf(stage) > 0
+                && !roles.pinnedForRouting(stage.name(), role)
+                && !roles.hasAuthorizedFailover(stage.name(), role);
+        roles.excludingPriorReaders(laterOpinion ? readersThisCandidate : Set.of());
+        try {
+            return runRoleBody(stage);
+        } finally {
+            roles.excludingPriorReaders(Set.of());
+        }
+    }
+
+    private StageOutcome runRoleBody(Workflow.Stage stage) throws Exception {
+        String role = stage.role();
         Map<String, Object> standing = takeReusableVerdict(stage, role);
         if (standing != null) {
             consumeReusableVerdict(stage, role, standing);
@@ -319,9 +338,42 @@ final class WorkflowEngine {
             return visualReview ? StageOutcome.Preview.INSTANCE : result;
         }
         candidateWriters.recordWriterOutcome(result.outcome());
+        recordReader(stage, result.outcome());
         stampFingerprint();
         baseline.requireUnchangedContract(loaded);
         return result;
+    }
+
+    private void recordReader(Workflow.Stage stage, RoleRunner.Outcome outcome) {
+        if (outcome == null || outcome.profile() == null) return;
+        if (!"reviewer".equals(stage.role()) || workflow.stagesFor(stage.role()).size() < 2) return;
+        readersThisCandidate.add(outcome.profile());
+    }
+
+    /**
+     * A later reviewer stage is not a second opinion if it would be the same profile
+     * that already judged this candidate. Skip it rather than label a repeat as rotation.
+     * A pin still runs: the operator named the profile.
+     */
+    private String secondOpinionSkipReason(Workflow.Stage stage) {
+        if (stage.kind() != Workflow.Kind.ROLE || !"reviewer".equals(stage.role())) return null;
+        if (workflow.stagesFor(stage.role()).size() < 2) return null;
+        if (workflow.rotationPositionOf(stage) <= 0) return null;
+        if (readersThisCandidate.isEmpty()) return null;
+        if (roles.pinnedForRouting(stage.name(), stage.role())) return null;
+        if (roles.hasAuthorizedFailover(stage.name(), stage.role())) return null;
+        RoleResolver.Writers avoid = "implementer".equals(stage.role())
+                ? RoleResolver.Writers.NONE : candidateWriters.readersAvoid();
+        roles.excludingPriorReaders(readersThisCandidate);
+        try {
+            if (roles.canFill(user, stage.name(), stage.role(), avoid,
+                    workflow.rotationPositionOf(stage))) {
+                return null;
+            }
+            return "second_opinion_unavailable";
+        } finally {
+            roles.excludingPriorReaders(Set.of());
+        }
     }
 
     private Map<String, Object> takeReusableVerdict(Workflow.Stage stage, String role) {
@@ -347,6 +399,9 @@ final class WorkflowEngine {
         entry.put("attempt", (long) attempt);
         steps.add(entry);
         if ("implementer".equals(role)) candidateWriters.recordReusedWriter(standing);
+        else if ("reviewer".equals(role) && standing.get("profile") instanceof String profile) {
+            if (workflow.stagesFor(role).size() > 1) readersThisCandidate.add(profile);
+        }
         reusedStages.add(stage.name());
         summary.put("reused_judgements", Map.of("from", carried.fromRunId(),
                 "stages", List.copyOf(reusedStages)));

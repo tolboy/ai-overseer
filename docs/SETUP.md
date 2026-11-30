@@ -527,6 +527,12 @@ partial patch is saved under the run's `raw/` directory. Set `failover.continue_
 true` to keep the previous handover (the successor is told to finish the leftover edits).
 A spent subscription still hands the tree over: that work may already be the product.
 
+Two reviewer stages are a second opinion, not the same profile twice. After the writer is
+known, a later reviewer stage skips a profile that already judged this candidate if another
+eligible vendor remains; if none remains, the stage is skipped as `second_opinion_unavailable`
+rather than labelled a rotation. Put a third verified reviewer (for example `grok-review`) in
+the reviewer roster so a writer failover still leaves two independent readings.
+
 API transport failures additionally require `roles.<role>.api_fallback_profiles`, an ordered
 subset of that role's `profiles`. It is empty by default. Only network, timeout, rate-limit
 and provider failures may use it; auth, identity, cancellation and configuration errors stop.

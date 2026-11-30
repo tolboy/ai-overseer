@@ -2443,6 +2443,11 @@ public final class TaskLoopTest implements Suite {
                 "impl-grows", sandbox.resolve("workflow-stage-evidence-impl.count"), 1);
         writeEyesProfile(home, sandbox, "workflow-stage-evidence", 1);
         policyWithEyes(home);
+        writeProfile(home, "loop-review-2", "reviewer", "secondvendor", true,
+                "reviewer", "role, task_id, status, verdict, summary, findings",
+                "review", sandbox.resolve("workflow-stage-evidence-review2.count"), 1);
+        Files.writeString(home.resolve("policy.yaml"), Files.readString(home.resolve("policy.yaml"))
+                .replace("profiles: [loop-review]", "profiles: [loop-review, loop-review-2]"));
         Files.writeString(home.resolve("policy.yaml"), """
                 workflow:
                   stages:

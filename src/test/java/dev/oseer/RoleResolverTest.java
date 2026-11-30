@@ -40,6 +40,25 @@ public final class RoleResolverTest implements Suite {
                 "openai", 0, profile -> !profile.name().equals("grok"));
         check.eq("unavailable profile is skipped", "claude", fallback.selected().name());
 
+        RoleResolver.Resolution second = resolver.resolve("reviewer", policy, profiles,
+                RoleResolver.Writers.of("openai"), 1, profile -> true,
+                java.util.Set.of(), java.util.Set.of(), java.util.Set.of(), java.util.Set.of("grok"));
+        check.eq("a later reviewer stage does not reuse the first profile", "claude", second.selected().name());
+        check.eq("and names why grok is out", "already_reviewed_this_run", second.rejected().get("grok"));
+        Policy tight = Policy.parse("""
+                version: 1
+                roles:
+                  reviewer:
+                    profiles: [codex, grok]
+                    strategy: rotate
+                    require_independent_vendor: true
+                """, "tight.yaml");
+        check.rejects("one remaining independent reviewer is not a second opinion",
+                "no eligible profile",
+                () -> resolver.resolve("reviewer", tight, profiles,
+                        RoleResolver.Writers.of("openai"), 1, profile -> true,
+                        java.util.Set.of(), java.util.Set.of(), java.util.Set.of(), java.util.Set.of("grok")));
+
         profiles.put("claude", profile("claude", "anthropic", null));
         check.rejects("independence and verification fail closed", "no eligible profile", () ->
                 resolver.resolve("reviewer", policy, profiles, "openai", 0,

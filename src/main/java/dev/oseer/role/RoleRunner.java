@@ -116,6 +116,7 @@ public final class RoleRunner {
     };
     private Executors.Factory executors = Executors::forProfile;
     private RoleResolver.Availability availability;
+    private Set<String> alreadyReviewed = Set.of();
     private int evidenceDispatch = 1;
     private int nextEvidenceSerial = 1;
     private String evidenceSerialKey;
@@ -160,6 +161,16 @@ public final class RoleRunner {
 
     public RoleRunner observing(Consumer<ExecutionActivity> sink) {
         this.activity = sink == null ? event -> { } : sink;
+        return this;
+    }
+
+    /**
+     * Profiles that already reviewed this candidate in an earlier stage of the same role.
+     * A second opinion is not the same profile again. Cleared by the caller when the
+     * candidate changes.
+     */
+    public RoleRunner excludingPriorReaders(Set<String> profiles) {
+        this.alreadyReviewed = profiles == null || profiles.isEmpty() ? Set.of() : Set.copyOf(profiles);
         return this;
     }
 
@@ -237,11 +248,15 @@ public final class RoleRunner {
     public List<RoleResolver.Candidate> routingCandidates(UserConfig user, String role,
                                                           RoleResolver.Writers writers) {
         return new RoleResolver().candidates(role, user.policy(), user.profiles(), writers,
-                this::available, failover.exhaustedMutable(), Set.of(), failover.unavailableMutable());
+                this::available, failover.exhaustedMutable(), Set.of(), failover.unavailableMutable(), alreadyReviewed);
     }
 
     public boolean pinnedForRouting(String stage, String role) {
         return assignments.pinFor(stage, role, failover::isUsable) != null;
+    }
+
+    public boolean hasAuthorizedFailover(String stage, String role) {
+        return failover.hasAuthorizedFailover(stage, role);
     }
 
     public void excludeForRouting(String profile) {
@@ -272,7 +287,7 @@ public final class RoleRunner {
                     : new RoleResolver().resolve(role, user.policy(), user.profiles(), known,
                             stagePosition >= 0 ? stagePosition : RotationStore.nextRotation(root, role, true),
                             this::available, failover.exhaustedMutable(), Set.of(),
-                            failover.unavailableMutable()).selected();
+                            failover.unavailableMutable(), alreadyReviewed).selected();
             return assignments.overlay().adapt(stage, selected, user.profiles());
         } catch (Exception nobody) {
             LOG.debug("peek found no profile for stage=" + stage + " role=" + role, nobody);
@@ -318,7 +333,7 @@ public final class RoleRunner {
         }
         new RoleResolver().resolve(role, user.policy(), user.profiles(), known,
                 Math.max(0, rotation), this::available, failover.exhaustedMutable(),
-                Set.of(), failover.unavailableMutable());
+                Set.of(), failover.unavailableMutable(), alreadyReviewed);
     }
 
     // ------------------------------------------------------------------ execution overloads
@@ -592,7 +607,7 @@ public final class RoleRunner {
                         assignments.pinnedByOperator(stageName, role), failover.exclusions(), this::available)
                 : new RoleResolver().resolve(role, user.policy(), user.profiles(), writers, rotation,
                         this::available, failover.exhaustedMutable(),
-                        failover.vendorFailedMutable(), failover.unavailableMutable());
+                        failover.vendorFailedMutable(), failover.unavailableMutable(), alreadyReviewed);
     }
 
     private RoleResolver.Unresolvable checkAdaptedProfile(String role, Profile chosen,
