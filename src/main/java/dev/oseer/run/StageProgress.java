@@ -18,7 +18,8 @@ final class StageProgress {
     private final TaskSpec.ResolvedTask task;
     private final boolean dryRun;
 
-    private Heartbeat heartbeat = Heartbeat.none();
+    /** Volatile: vendor activity arrives from the executor's observer thread. */
+    private volatile Heartbeat heartbeat = Heartbeat.none();
     private BinaryOperator<String> heartbeatNote;
     /** The first stage a preview saw fail, with its code; null while none has. */
     private String previewStop;
@@ -117,6 +118,12 @@ final class StageProgress {
      * beat leaves the builder null and this is a no-op rather than a sentence attached
      * to a stage that has already ended.
      */
+    /** A projection event from the vendor that holds the beat; lossy, never evidence. */
+    void saw(dev.oseer.execution.ExecutionActivity event) {
+        if (event == null || event.update() == null) return;
+        heartbeat.saw(event.update().kind());
+    }
+
     void named(String profile, String vendor) {
         heartbeat.filledBy(profile, vendor);
         BinaryOperator<String> note = heartbeatNote;

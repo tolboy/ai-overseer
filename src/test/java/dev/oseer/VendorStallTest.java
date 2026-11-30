@@ -22,6 +22,9 @@ public final class VendorStallTest implements Suite {
         check.eq("Grok encodes /tmp the way session folders are named",
                 "%2Ftmp", GrokSessionActivity.encode("/tmp"));
         check.eq("and decodes it back", "/tmp", GrokSessionActivity.decode("%2Ftmp"));
+        check.eq("a trailing escape decodes too", "/tmp/", GrokSessionActivity.decode("%2Ftmp%2F"));
+        check.eq("non-ASCII paths round-trip as UTF-8", "C:\\Users\\Анатолий",
+                GrokSessionActivity.decode(GrokSessionActivity.encode("C:\\Users\\Анатолий")));
 
         Path sandbox = Files.createTempDirectory("oseer-vendor-stall-");
         Path grokHome = sandbox.resolve("grok-home");
@@ -38,9 +41,26 @@ public final class VendorStallTest implements Suite {
         Files.writeString(updates, "{}\n");
         GrokSessionActivity growing = new GrokSessionActivity(project, grokHome.toString());
         long started = growing.activityNanos();
-        Thread.sleep(30);
+        Thread.sleep(300);
         Files.writeString(updates, "{}\n{}\n");
         check.that("a growing session file counts as activity", growing.activityNanos() > started);
+
+        java.util.List<dev.oseer.execution.ExecutionActivity.Update> seen = new java.util.ArrayList<>();
+        long[] clock = {5};
+        java.util.function.LongSupplier probe = dev.oseer.execution.DirectCliExecutor.sessionProgress(
+                () -> clock[0], seen::add);
+        probe.getAsLong();
+        probe.getAsLong();
+        check.eq("an unchanged session log is not news", 0, seen.size());
+        clock[0] = 9;
+        check.eq("the probe still answers the stall loop", 9L, probe.getAsLong());
+        check.eq("a moved session log is projected once", 1, seen.size());
+        check.eq("as session progress", dev.oseer.execution.ExecutionActivity.Kind.SESSION_PROGRESS,
+                seen.get(0).kind());
+        java.util.function.LongSupplier hostile = dev.oseer.execution.DirectCliExecutor.sessionProgress(
+                () -> clock[0]++, update -> { throw new IllegalStateException("ui gone"); });
+        hostile.getAsLong();
+        check.that("a sink that throws does not break the stall probe", hostile.getAsLong() > 0);
 
         Path stdout = sandbox.resolve("out.txt");
         Path stderr = sandbox.resolve("err.txt");

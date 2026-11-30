@@ -50,16 +50,20 @@ public final class Heartbeat implements AutoCloseable {
     private final Thread thread;
     private final AtomicBoolean beating;
     private final AtomicReference<Who> who;
+    private final AtomicReference<Sign> sign;
 
-    private Heartbeat(Thread thread, AtomicBoolean beating, AtomicReference<Who> who) {
+    private Heartbeat(Thread thread, AtomicBoolean beating, AtomicReference<Who> who,
+                      AtomicReference<Sign> sign) {
         this.thread = thread;
         this.beating = beating;
         this.who = who;
+        this.sign = sign;
     }
 
     /** No beats. What a dry run gets, and what any caller can use in place of a null check. */
     public static Heartbeat none() {
-        return new Heartbeat(null, new AtomicBoolean(false), new AtomicReference<>(new Who("")));
+        return new Heartbeat(null, new AtomicBoolean(false), new AtomicReference<>(new Who("")),
+                new AtomicReference<>(Sign.NONE));
     }
 
     public static Heartbeat over(String who, Progress progress, Workspace workspace) {
@@ -71,6 +75,7 @@ public final class Heartbeat implements AutoCloseable {
         long started = System.nanoTime();
         AtomicBoolean beating = new AtomicBoolean(true);
         AtomicReference<Who> name = new AtomicReference<>(new Who(who));
+        AtomicReference<Sign> sign = new AtomicReference<>(Sign.NONE);
         Thread thread = Thread.ofVirtual().start(() -> {
             try {
                 while (true) {
@@ -79,7 +84,7 @@ public final class Heartbeat implements AutoCloseable {
                     // inside that minute, and a beat written after it ended is a beat that
                     // contradicts the result printed underneath it.
                     if (!beating.get()) return;
-                    beat(name.get(), (System.nanoTime() - started) / 1_000_000L, progress, workspace);
+                    beat(name.get(), sign.get(), System.nanoTime(), started, progress, workspace);
                 }
             } catch (InterruptedException stageIsOver) {
                 // close() is the only way out of that loop, and the line that follows this one
@@ -87,7 +92,41 @@ public final class Heartbeat implements AutoCloseable {
                 Thread.currentThread().interrupt();
             }
         });
-        return new Heartbeat(thread, beating, name);
+        return new Heartbeat(thread, beating, name, sign);
+    }
+
+    /**
+     * What the vendor last did that the loop could see: bytes on its pipes, a tool event,
+     * or (for Grok, whose pipes stay empty) growth of its own session log. The beat then
+     * says how long ago that was, so "still working" with a fresh session log reads
+     * differently from "still working" with nothing at all for twelve minutes (L15). A new dispatch, such as a failover, starts the count again.
+     */
+    public void saw(dev.oseer.execution.ExecutionActivity.Kind kind) {
+        if (thread == null || kind == null) return;
+        long now = System.nanoTime();
+        switch (kind) {
+            case DISPATCHING -> sign.set(new Sign(null, now));
+            case OUTPUT, TOOL_STARTED, TOOL_FINISHED, MESSAGE -> sign.set(new Sign("output", now));
+            case SESSION_PROGRESS -> sign.set(new Sign("session log", now));
+            default -> { }
+        }
+    }
+
+    /**
+     * The tail of a beat: `, last output 40s ago`, `, session log grew 2m10s ago`, or
+     * `, no output yet` once a vendor was dispatched. Empty when nothing was dispatched,
+     * which is every stage that runs no vendor.
+     */
+    static String lastSign(Sign sign, long now) {
+        if (sign == null || sign.at() == Long.MIN_VALUE) return "";
+        long ago = Math.max(0, (now - sign.at()) / 1_000_000L);
+        if (sign.what() == null) return ", no output yet (" + Progress.elapsed(ago) + ")";
+        String verb = "session log".equals(sign.what()) ? "session log grew " : "last output ";
+        return ", " + verb + Progress.elapsed(ago) + " ago";
+    }
+
+    record Sign(String what, long at) {
+        static final Sign NONE = new Sign(null, Long.MIN_VALUE);
     }
 
     /**
@@ -138,9 +177,11 @@ public final class Heartbeat implements AutoCloseable {
      */
     private static final OseerLog LOG = OseerLog.of(Heartbeat.class);
 
-    private static void beat(Who who, long millis, Progress progress, Workspace workspace) {
+    private static void beat(Who who, Sign sign, long now, long started, Progress progress, Workspace workspace) {
+        long millis = (now - started) / 1_000_000L;
         try {
-            progress.line("      ... " + Progress.elapsed(millis) + "   " + who.spoken() + " still working");
+            progress.line("      ... " + Progress.elapsed(millis) + "   " + who.spoken() + " still working"
+                    + lastSign(sign, now));
             workspace.working(who.tab(), millis);
         } catch (RuntimeException | Error notOurProblem) {
             if (notOurProblem instanceof Error error) Preconditions.rethrowIfFatal(error);

@@ -63,19 +63,20 @@ public final class GrokSessionActivity {
     }
 
     public static String decode(String encoded) {
-        StringBuilder out = new StringBuilder();
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
         for (int i = 0; i < encoded.length(); ) {
             char c = encoded.charAt(i);
-            if (c == '%' && i + 2 < encoded.length()) {
+            if (c == '%' && i + 3 <= encoded.length()) {
                 try {
-                    out.append((char) Integer.parseInt(encoded.substring(i + 1, i + 3), 16));
+                    out.write(Integer.parseInt(encoded.substring(i + 1, i + 3), 16));
                     i += 3;
                     continue;
                 } catch (NumberFormatException ignored) { }
             }
-            out.append(c);
+            byte[] literal = String.valueOf(c).getBytes(StandardCharsets.UTF_8);
+            out.write(literal, 0, literal.length);
             i++;
         }
-        return out.toString();
+        return out.toString(StandardCharsets.UTF_8);
     }
 }

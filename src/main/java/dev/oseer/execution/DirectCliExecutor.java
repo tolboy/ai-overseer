@@ -95,7 +95,7 @@ public final class DirectCliExecutor implements RoleExecutor {
             java.util.function.LongSupplier extraActivity = null;
             if (GrokIsolation.applies(profile)) {
                 GrokSessionActivity session = new GrokSessionActivity(request.projectRoot());
-                extraActivity = session::activityNanos;
+                extraActivity = sessionProgress(session::activityNanos, activity);
                 evidence.put("grok_session_root", session.sessionRoot().toString());
             }
             process = vendorProcesses.runVendor(built.command(), request.projectRoot(),
@@ -259,5 +259,24 @@ public final class DirectCliExecutor implements RoleExecutor {
 
     public static void collectTelemetry(Map<String, Object> envelope, Map<String, Object> evidence) {
         CliProtocolParser.collectTelemetry(envelope, evidence);
+    }
+
+    /**
+     * The stall probe, plus a projection event each time the session log moves, so the
+     * narration can say "session log grew 40s ago" instead of only "still working"
+     * while Grok's pipes stay empty (L15). The sink is lossy and guarded.
+     */
+    public static java.util.function.LongSupplier sessionProgress(java.util.function.LongSupplier probe,
+                                                         Consumer<ExecutionActivity.Update> sink) {
+        long[] seen = {Long.MIN_VALUE};
+        return () -> {
+            long at = probe.getAsLong();
+            if (seen[0] != Long.MIN_VALUE && at != seen[0] && sink != null) {
+                try { sink.accept(ExecutionActivity.Update.of(ExecutionActivity.Kind.SESSION_PROGRESS)); }
+                catch (RuntimeException ignored) { }
+            }
+            seen[0] = at;
+            return at;
+        };
     }
 }

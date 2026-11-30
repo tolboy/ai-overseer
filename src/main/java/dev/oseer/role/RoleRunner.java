@@ -165,6 +165,22 @@ public final class RoleRunner {
     }
 
     /**
+     * A second projection listener beside {@link #observing}: the stage heartbeat, so its
+     * beat can say when the vendor last moved. Each listener is guarded on its own, so a
+     * board that throws does not silence the beat and the other way round.
+     */
+    public RoleRunner alsoObserving(Consumer<ExecutionActivity> tap) {
+        if (tap == null) return this;
+        Consumer<ExecutionActivity> first = this.activity;
+        this.activity = event -> {
+            try { first.accept(event); }
+            catch (RuntimeException ignored) { LOG.debug("activity sink failed", ignored); }
+            tap.accept(event);
+        };
+        return this;
+    }
+
+    /**
      * Profiles that already reviewed this candidate in an earlier stage of the same role.
      * A second opinion is not the same profile again. Cleared by the caller when the
      * candidate changes.

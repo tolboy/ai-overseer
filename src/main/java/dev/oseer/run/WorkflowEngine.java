@@ -101,6 +101,7 @@ final class WorkflowEngine {
         this.briefings = new BriefingComposer(task, budget, reviews);
         this.repairGuard = new RepairGuard(plan, budget, roles, candidateWriters, progress, summary);
         roles.occupying(progress::named);
+        roles.alsoObserving(progress::saw);
     }
 
     int attempt() {

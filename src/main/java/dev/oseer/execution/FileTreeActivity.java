@@ -16,6 +16,9 @@ final class FileTreeActivity {
     private final Map<String, Long> signatures = new HashMap<>();
     private long lastActivity = System.nanoTime();
     private long lastBytes;
+    /** The stall loop asks ten times a second; a session tree is walked four times a second at most. */
+    static final long POLL_EVERY_NANOS = 250_000_000L;
+    private long lastPoll = Long.MIN_VALUE;
 
     FileTreeActivity(Path root) {
         this.root = root;
@@ -27,7 +30,11 @@ final class FileTreeActivity {
 
     /** Nanoseconds of the last observed growth, or of construction if nothing has grown yet. */
     synchronized long activityNanos() {
-        poll();
+        long now = System.nanoTime();
+        if (lastPoll == Long.MIN_VALUE || now - lastPoll >= POLL_EVERY_NANOS) {
+            lastPoll = now;
+            poll();
+        }
         return lastActivity;
     }
 

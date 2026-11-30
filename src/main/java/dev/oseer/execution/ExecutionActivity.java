@@ -7,7 +7,9 @@ import java.util.Map;
 public record ExecutionActivity(Attempt attempt, Update update, long elapsedMillis) {
     public enum Kind {
         DISPATCHING, OUTPUT, TOOL_STARTED, TOOL_FINISHED, MESSAGE, PROVIDER_ERROR,
-        OBSERVER_UNAVAILABLE, ATTEMPT_FINISHED
+        OBSERVER_UNAVAILABLE, ATTEMPT_FINISHED,
+        /** The vendor's own session log grew while its pipes stayed silent (Grok). */
+        SESSION_PROGRESS
     }
 
     public record Attempt(String stage, String role, String profile, String vendor,
@@ -53,6 +55,7 @@ public record ExecutionActivity(Attempt attempt, Update update, long elapsedMill
             case PROVIDER_ERROR -> "provider error event";
             case OBSERVER_UNAVAILABLE -> "live output unavailable";
             case ATTEMPT_FINISHED -> "attempt returned";
+            case SESSION_PROGRESS -> "session log grew";
         };
         return label(attempt.role()) + " · " + label(attempt.vendor()) + "/"
                 + label(attempt.modelRequested()) + " " + label(attempt.effortRequested())
