@@ -12,7 +12,8 @@ import java.util.stream.Stream;
  * whole call and still be writing {@code updates.jsonl}; stall detection has to see that.
  */
 final class FileTreeActivity {
-    private final Path root;
+    private Path root;
+    private final java.util.function.Supplier<Path> locate;
     private final Map<String, Long> signatures = new HashMap<>();
     private long lastActivity = System.nanoTime();
     private long lastBytes;
@@ -21,10 +22,16 @@ final class FileTreeActivity {
     private long lastPoll = Long.MIN_VALUE;
 
     FileTreeActivity(Path root) {
-        this.root = root;
+        this(root, null);
     }
 
-    Path root() { return root; }
+    /** {@code locate} finds the root again while it does not exist yet. */
+    FileTreeActivity(Path root, java.util.function.Supplier<Path> locate) {
+        this.root = root;
+        this.locate = locate;
+    }
+
+    synchronized Path root() { return root; }
 
     synchronized long lastBytes() { return lastBytes; }
 
@@ -39,6 +46,14 @@ final class FileTreeActivity {
     }
 
     private void poll() {
+        if ((root == null || !Files.isDirectory(root)) && locate != null) {
+            try {
+                Path found = locate.get();
+                if (found != null) root = found;
+            } catch (RuntimeException unresolved) {
+                // Keep the last answer; the next poll asks again.
+            }
+        }
         if (root == null || !Files.isDirectory(root)) return;
         long total = 0;
         boolean grew = false;
@@ -46,15 +61,23 @@ final class FileTreeActivity {
             for (Path file : (Iterable<Path>) walk.filter(Files::isRegularFile)::iterator) {
                 String name = file.getFileName().toString();
                 if (name.endsWith(".lock")) continue;
-                long size = Files.size(file);
-                long mtime = Files.getLastModifiedTime(file).toMillis();
+                long size;
+                long mtime;
+                try {
+                    size = Files.size(file);
+                    mtime = Files.getLastModifiedTime(file).toMillis();
+                } catch (IOException vanished) {
+                    // A temp file gone between listing and reading, or one Windows has
+                    // locked: skip it, not the growth already seen in the others.
+                    continue;
+                }
                 total += size;
                 long signature = size * 1_000_000_003L + mtime;
                 Long previous = signatures.put(file.toString(), signature);
                 if (previous == null || previous != signature) grew = true;
             }
-        } catch (IOException ignored) {
-            return;
+        } catch (IOException | java.io.UncheckedIOException partial) {
+            // A directory vanished mid-walk. What was seen before it still counts.
         }
         lastBytes = total;
         if (grew) lastActivity = System.nanoTime();

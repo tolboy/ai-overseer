@@ -45,6 +45,43 @@ public final class VendorStallTest implements Suite {
         Files.writeString(updates, "{}\n{}\n");
         check.that("a growing session file counts as activity", growing.activityNanos() > started);
 
+        // A fresh worktree: Grok makes its session folder only after it starts, and names it
+        // after the directory as it resolved it.
+        Path realTree = Files.createDirectories(sandbox.resolve("real-tree"));
+        Path linkedTree = sandbox.resolve("linked-tree");
+        boolean symlinked;
+        try {
+            Files.createSymbolicLink(linkedTree, realTree);
+            symlinked = true;
+        } catch (Exception unsupported) {
+            symlinked = false;
+        }
+        Path lateHome = sandbox.resolve("late-grok-home");
+        GrokSessionActivity late = new GrokSessionActivity(symlinked ? linkedTree : realTree, lateHome.toString());
+        long beforeSession = late.activityNanos();
+        Path lateUpdates = lateHome.resolve("sessions")
+                .resolve(GrokSessionActivity.encode(realTree.toRealPath().toString()))
+                .resolve("sid").resolve("updates.jsonl");
+        Files.createDirectories(lateUpdates.getParent());
+        Files.writeString(lateUpdates, "{}\n");
+        Thread.sleep(300);
+        check.that("a session folder made after the watcher started is followed"
+                + (symlinked ? ", under the real path of a linked checkout" : ""),
+                late.activityNanos() > beforeSession);
+        check.eq("and is the folder Grok made", lateUpdates.getParent().getParent(), late.sessionRoot());
+
+        Path caseHome = sandbox.resolve("case-grok-home");
+        String upper = project.toAbsolutePath().normalize().toString().toUpperCase(java.util.Locale.ROOT)
+                .replace('/', '\\');
+        Path upperFolder = Files.createDirectories(caseHome.resolve("sessions")
+                .resolve(GrokSessionActivity.encode(upper).replace("%2F", "%2f")));
+        check.eq("on Windows a folder spelled with other case and separators is the same tree",
+                upperFolder, GrokSessionActivity.sessionRoot(project, caseHome, true));
+        check.that("but elsewhere case is significant",
+                !GrokSessionActivity.samePath("/Tmp/A", "/tmp/a", false));
+        check.that("and C:\\Repo\\ equals c:/repo on Windows",
+                GrokSessionActivity.samePath("C:\\Repo\\", "c:/repo", true));
+
         java.util.List<dev.oseer.execution.ExecutionActivity.Update> seen = new java.util.ArrayList<>();
         long[] clock = {5};
         java.util.function.LongSupplier probe = dev.oseer.execution.DirectCliExecutor.sessionProgress(
