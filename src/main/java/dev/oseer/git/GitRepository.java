@@ -451,8 +451,22 @@ public final class GitRepository {
      * not only in a killed vendor's memory. Capped so a runaway tree cannot fill the run log.
      */
     public void writeWorkingTreePatch(Path dest) throws IOException, InterruptedException {
+        writeWorkingTreePatch(dest, null);
+    }
+
+    /** At most this many bytes of patch are written; the rest is named, not kept. */
+    static final int MAX_PATCH_CHARS = 8 * 1024 * 1024;
+
+    /**
+     * As {@link #writeWorkingTreePatch(Path)}, diffed against {@code baseline}'s HEAD, so a
+     * commit the stalled writer made before it stalled is in the patch rather than lost when
+     * the restore moves HEAD back.
+     */
+    public void writeWorkingTreePatch(Path dest, WorkingTreeSnapshot baseline)
+            throws IOException, InterruptedException {
         StringBuilder patch = new StringBuilder();
-        ProcessRunner.Result diff = gitRaw(List.of("diff", "--binary", "HEAD"));
+        String base = baseline != null && baseline.head != null ? baseline.head : "HEAD";
+        ProcessRunner.Result diff = gitRaw(List.of("diff", "--binary", base));
         patch.append(diff.stdout() == null ? "" : diff.stdout());
         for (String path : changedPaths()) {
             Path file = resolveInside(path);
@@ -475,6 +489,12 @@ public final class GitRepository {
             } catch (IOException binary) {
                 patch.append("(unreadable untracked file)\n");
             }
+        }
+        if (patch.length() > MAX_PATCH_CHARS) {
+            int total = patch.length();
+            patch.setLength(MAX_PATCH_CHARS);
+            patch.append("\n(patch truncated: ").append(total).append(" characters, first ")
+                    .append(MAX_PATCH_CHARS).append(" kept)\n");
         }
         Path parent = dest.getParent();
         if (parent != null) Files.createDirectories(parent);

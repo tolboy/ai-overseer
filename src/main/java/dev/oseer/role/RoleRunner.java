@@ -418,7 +418,8 @@ public final class RoleRunner {
 
         long rotation = RotationStore.rotationFor(root, role, stagePosition, dryRun);
         String fingerprintAtStart = git.fingerprint(mergeBase);
-        GitRepository.WorkingTreeSnapshot baseline = git.snapshotWorkingTree();
+        // A dry run dispatches nobody and restores nothing; it need not read every dirty file.
+        GitRepository.WorkingTreeSnapshot baseline = dryRun ? null : git.snapshotWorkingTree();
 
         List<Map<String, Object>> attempts = new ArrayList<>();
         double spent = 0;
@@ -468,11 +469,16 @@ public final class RoleRunner {
 
             boolean dirty = !git.fingerprint(mergeBase).equals(fingerprintAtStart);
             boolean restoredToBaseline = false;
-            if (attempt > 1 && dirty && restoresPartialTree(attempts, user)) {
-                String previous = evidenceDispatch <= 2 ? role : role + ".attempt-" + (evidenceDispatch - 1);
+            String savedPatch = null;
+            if (attempt > 1 && dirty && restoresPartialTree(attempts, user) && baseline != null) {
+                // Named after the attempt that left the tree, so a third attempt does not
+                // overwrite the second's patch, and attached only when this restore wrote it.
+                int previousSerial = nextEvidenceSerial - 1;
+                String previous = previousSerial <= 1 ? role : role + ".attempt-" + previousSerial;
                 Path patch = ledger.runDirectory().resolve("raw").resolve(previous + ".partial.diff");
                 try {
-                    git.writeWorkingTreePatch(patch);
+                    git.writeWorkingTreePatch(patch, baseline);
+                    savedPatch = "raw/" + previous + ".partial.diff";
                 } catch (Exception unreadable) {
                     // The restore is the contract; a missing patch must not leave the dirty tree.
                 }
@@ -509,12 +515,7 @@ public final class RoleRunner {
                     mergeBase, attachments, attempt, rateLimitPauses);
             if (restoredToBaseline) {
                 report.put("restored_to_baseline", true);
-                if (Files.isRegularFile(ledger.runDirectory().resolve("raw")
-                        .resolve((evidenceDispatch <= 2 ? role : role + ".attempt-" + (evidenceDispatch - 1))
-                                + ".partial.diff"))) {
-                    report.put("partial_diff", "raw/" + (evidenceDispatch <= 2 ? role : role + ".attempt-" + (evidenceDispatch - 1))
-                            + ".partial.diff");
-                }
+                if (savedPatch != null) report.put("partial_diff", savedPatch);
             }
 
             if (dryRun) {

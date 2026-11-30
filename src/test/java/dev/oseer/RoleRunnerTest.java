@@ -780,6 +780,41 @@ public final class RoleRunnerTest implements Suite {
         check.that("the successor prompt does not describe leftover unreviewed edits",
                 !secondPrompt.contains("unreviewed"));
 
+        // Two stalls in one dispatch: each attempt's patch keeps its own name, and a commit
+        // the first writer made before stalling is in its patch, not lost with the reset.
+        Files.deleteIfExists(project.resolve("src/result.txt"));
+        writeProfile(home, "stub-commit-impl", "implementer", "commitvendor",
+                "hang-after-commit", false, "implementer",
+                "role, task_id, status, summary, files_changed");
+        Path committing = home.resolve("profiles/stub-commit-impl.yaml");
+        Files.writeString(committing, Files.readString(committing)
+                .replace("limits: { wall_clock_minutes: 2 }",
+                        "limits: { wall_clock_minutes: 2, stall_seconds: 5 }"));
+        String singleStall = Files.readString(home.resolve("policy.yaml"));
+        writePolicy(home, "stub-review", "stub-commit-impl, stub-hang-impl, stub-impl");
+        Files.writeString(home.resolve("policy.yaml"), Files.readString(home.resolve("policy.yaml"))
+                .replace("failover: { on_quota_exhausted: auto }",
+                        "failover: { on_quota_exhausted: auto, on_vendor_failure: auto, max_per_stage: 2 }"));
+        String headBefore = new ProcessRunner().run(List.of("git", "rev-parse", "HEAD"), project,
+                java.time.Duration.ofSeconds(30)).stdout().strip();
+        RoleRunner.Outcome twice = runRole(project, home, "implementer", "restore-twice", null, null, false);
+        check.that("the third writer finishes after two stalls", twice.ok());
+        Path firstPatch = project.resolve(".oseer/runs/restore-twice/raw/implementer.partial.diff");
+        Path secondPatch = project.resolve(".oseer/runs/restore-twice/raw/implementer.attempt-2.partial.diff");
+        check.contains("the first patch holds what the first writer committed before stalling",
+                Files.isRegularFile(firstPatch) ? Files.readString(firstPatch) : "(missing)",
+                "committed before the stall");
+        check.contains("the second patch is its own file, with the second writer's edit",
+                Files.isRegularFile(secondPatch) ? Files.readString(secondPatch) : "(missing)",
+                "half of a change");
+        check.eq("the report names the patch this restore wrote", "raw/implementer.attempt-2.partial.diff",
+                readJson(project.resolve(".oseer/runs/restore-twice/role-implementer.json")).get("partial_diff"));
+        check.eq("and the stalled writer's commit was moved back off HEAD", headBefore,
+                new ProcessRunner().run(List.of("git", "rev-parse", "HEAD"), project,
+                        java.time.Duration.ofSeconds(30)).stdout().strip());
+        Files.writeString(home.resolve("policy.yaml"), singleStall);
+        restore(project);
+
         Files.deleteIfExists(project.resolve("src/result.txt"));
         Files.writeString(home.resolve("policy.yaml"), Files.readString(home.resolve("policy.yaml"))
                 .replace("max_per_stage: 1 }",
