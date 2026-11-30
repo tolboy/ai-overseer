@@ -123,7 +123,15 @@ public record TaskSpec(
      *                          stopped run spends waiting for a person is not counted.
      */
     public record Budget(long maxRoleRuns, double maxCostUsd, Long maxElapsedMinutes,
-                         Long gateTtlHours, String costCap) {
+                         Long gateTtlHours, String costCap, Long maxTokens) {
+        /**
+         * Without {@code max_tokens}. A token ceiling binds subscription calls that print no
+         * price (Codex, agy): the dollar ceiling cannot see them at all (L27).
+         */
+        public Budget(long maxRoleRuns, double maxCostUsd, Long maxElapsedMinutes,
+                      Long gateTtlHours, String costCap) {
+            this(maxRoleRuns, maxCostUsd, maxElapsedMinutes, gateTtlHours, costCap, null);
+        }
         public Budget(long maxRoleRuns, double maxCostUsd) {
             this(maxRoleRuns, maxCostUsd, null, null, "threshold");
         }
@@ -159,7 +167,8 @@ public record TaskSpec(
     private static final Set<String> VISUAL_KEYS =
             Set.of("required", "scenarios", "start", "url", "evidence");
     private static final Set<String> BUDGET_KEYS =
-            Set.of("max_role_runs", "max_cost_usd", "max_elapsed_minutes", "gate_ttl_hours", "cost_cap");
+            Set.of("max_role_runs", "max_cost_usd", "max_elapsed_minutes", "gate_ttl_hours", "cost_cap",
+                    "max_tokens");
 
     public static TaskSpec parse(String yamlText, String source) {
         Values root = Values.of(Yaml.parse(yamlText), source);
@@ -229,7 +238,11 @@ public record TaskSpec(
                 // separate, bounded life of the human gate itself. Omitted, a gate never expires.
                 budgetNode.has("gate_ttl_hours")
                         ? budgetNode.optInt("gate_ttl_hours", 72, 1, 720) : null,
-                budgetNode.requireEnum("cost_cap", COST_CAPS, budgetNode.has("max_cost_usd") ? "threshold" : "off"));
+                budgetNode.requireEnum("cost_cap", COST_CAPS, budgetNode.has("max_cost_usd") ? "threshold" : "off"),
+                // Input plus output tokens the chain may use, as the vendors report them.
+                // Counts subscription calls the dollar ceiling cannot see. Omitted, none.
+                budgetNode.has("max_tokens")
+                        ? budgetNode.optInt("max_tokens", 2_000_000L, 1_000L, 10_000_000_000L) : null);
 
         Long maxFixAttempts = root.has("max_fix_attempts")
                 ? Long.valueOf(root.optInt("max_fix_attempts", 2, 0, 10)) : null;

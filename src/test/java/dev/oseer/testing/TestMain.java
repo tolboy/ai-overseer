@@ -56,6 +56,8 @@ public final class TestMain {
                 new dev.oseer.PlannerTest(),
                 new dev.oseer.PreparationHardeningTest(),
                 new dev.oseer.run.PreparationAccountingTest(),
+                new dev.oseer.run.TokenCeilingTest(),
+                new dev.oseer.dashboard.OverviewKpiUiTest(),
                 new dev.oseer.run.InterruptionGuardTest(),
                 new dev.oseer.ShutdownResumeTest(),
                 new dev.oseer.run.VendorCallFailedWordingTest(),

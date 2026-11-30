@@ -138,8 +138,18 @@ final class DashboardShell {
             const badge=el('tab-overview');let count=badge.querySelector('.count');if(pending.length){if(!count){count=make('span',null,'count');badge.append(count)}count.textContent=pending.length}else if(count)count.remove();
             el('kpi-active-value').textContent=active.length;el('kpi-active-note').textContent=active.length?active.map(a=>(a.stage??a.role)+' · '+(a.vendor??a.profile)).join(', '):'{{t:shell.no_agents_running}}';
             const last=runs[0];el('kpi-last-value').textContent=last?runLabel(last):'—';el('kpi-last-note').textContent=last?(last.task_id??last.run_id)+(last.reason?' · '+last.reason:''):'{{t:shell.no_runs_yet}}';
-            let cost=0,unpriced=0;for(const r of runs){cost+=Number(r.total_cost_usd??0);unpriced+=Number(r.unpriced_calls??0)}
-            el('kpi-cost-value').textContent=runs.length?(unpriced>0&&cost===0?costText(0,unpriced):money(cost)):'—';el('kpi-cost-note').textContent=runs.length?(runs.length+' {{t:shell.run_s}}'+(unpriced?' · '+unpriced+' {{t:shell.unpriced_call_s_total_is}}':' {{t:shell.all_calls_priced}}')):''}
+            const spend=costKpi(runs,active);el('kpi-cost-value').textContent=spend.value;el('kpi-cost-note').textContent=spend.note}
+            /*kpi:start*/
+            // L17: "$0.0000 · all calls priced" while a subscription call was still
+            // running and had not reported anything. A call in flight is not yet priced, and $0
+            // with nothing priced is "no call reported a price", not "all calls priced".
+            function costKpi(runs,active){if(!runs.length)return {value:'—',note:''};let cost=0,unpriced=0,priced=0;
+            for(const r of runs){const c=Number(r.total_cost_usd??0);cost+=c;unpriced+=Number(r.unpriced_calls??0);if(c>0)priced++}
+            const inflight=(active||[]).length>0||runs.some(r=>r.state==='running');
+            const value=unpriced>0&&cost===0?costText(0,unpriced):inflight&&cost===0?'{{t:dash.cost_is_unknown}}':money(cost);
+            const tail=unpriced?' · '+unpriced+' {{t:shell.unpriced_call_s_total_is}}':inflight?' · {{t:shell.calls_in_flight_cost_not_final}}':priced?' {{t:shell.all_calls_priced}}':' · {{t:shell.no_call_reported_a_price}}';
+            return {value,note:runs.length+' {{t:shell.run_s}}'+tail}}
+            /*kpi:end*/
             function runLabel(r){if(r.state==='running')return '{{t:shell.in_progress}}';if(r.state==='controller_stopped')return '{{t:dash.controller_stopped_agent_unchecked}}';if(r.state==='no_summary')return '{{t:shell.no_results}}';if(r.ok===true)return '{{t:shell.ready_for_decision}}';if(r.ok===false)return '{{t:shell.stopped}}';return '—'}
             function strip(steps){const s=make('div',null,'strip');s.setAttribute('aria-hidden','true');for(const step of steps||[]){const i=make('i',null,stepStatus(step));i.title=(step.stage??step.step)+' · '+(statusText[stepStatus(step)]??'');s.append(i)}return s}
             function drawRecent(){const list=el('overview-recent');list.replaceChildren();const runs=(data.runs||[]).slice(0,8);el('overview-recent-empty').hidden=runs.length>0;list.hidden=!runs.length;

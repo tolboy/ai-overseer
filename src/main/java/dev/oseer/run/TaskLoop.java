@@ -427,7 +427,7 @@ public final class TaskLoop {
         String contractHash = OverseerTree.digest(configSnapshot);
 
         RunBudget budget = new RunBudget(task.budget().maxRoleRuns(), task.budget().enforcedMaxCostUsd(),
-                task.budget().maxElapsedMinutes(), config.clock());
+                task.budget().maxElapsedMinutes(), task.budget().maxTokens(), config.clock());
         budget.alreadySpent(prior.roleRuns(), prior.costUsd(), prior.unpriced());
         if (carried.continuesRun() && carried.reuseJudgements()) {
             budget.inherit(RunChain.after(root, carried.fromRunId()));
@@ -584,6 +584,9 @@ public final class TaskLoop {
             @Override public void reserve(Double declaredBound) { budget.reserveSelected(declaredBound); }
             @Override public void settleAttempt(Object costUsd, Double declaredBound) {
                 budget.settleAttempt(costUsd, declaredBound);
+            }
+            @Override public void settleAttempt(Object costUsd, Double declaredBound, Long tokens) {
+                budget.settleAttempt(costUsd, declaredBound, tokens);
             }
             @Override public void release() { budget.releaseRoleRun(); }
         };
@@ -768,6 +771,7 @@ public final class TaskLoop {
             summary.put("cost_cap_unpriced_charge_usd", budget.unpricedCharge());
         }
         summary.put("cost_ceiling_binding", budget.chainUnpriced() == 0);
+        RunBudgetSummary.tokens(summary, budget);
         RunChain.describe(summary, budget, runId, task, attempt);
         List<String> stale = StepQueries.staleJudgements(steps);
         if (!stale.isEmpty()) summary.put("stale_judgements", stale);

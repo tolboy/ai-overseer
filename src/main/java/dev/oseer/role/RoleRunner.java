@@ -80,6 +80,11 @@ public final class RoleRunner {
 
         default void settleAttempt(Object costUsd, Double declaredBound) { }
 
+        /** With the tokens the attempt reported (input plus output), or null when none. */
+        default void settleAttempt(Object costUsd, Double declaredBound, Long tokens) {
+            settleAttempt(costUsd, declaredBound);
+        }
+
         default void release() { }
     }
 
@@ -540,7 +545,8 @@ public final class RoleRunner {
             attempts.add(attemptRow);
             if (report.get("cost_usd") instanceof Number number) spent += number.doubleValue();
             RoleAttemptEvidence.journal(ledger, role, roleInvocationId, report, attemptRow);
-            if (charged) gate.settleAttempt(report.get("cost_usd"), profile.maxCostUsd());
+            if (charged) gate.settleAttempt(report.get("cost_usd"), profile.maxCostUsd(),
+                    attemptTokens(attemptRow.get("tokens")));
             else gate.release();
 
             if (Boolean.FALSE.equals(result.evidence().get("process_tree_settled"))) {
@@ -864,4 +870,16 @@ public final class RoleRunner {
         return "role_timeout".equals(code) || "role_stalled".equals(code);
     }
 
+
+    /** Input plus output tokens an attempt reported ({@code total} when given), or null. */
+    public static Long attemptTokens(Object body) {
+        if (!(body instanceof Map<?, ?> tokens)) return null;
+        if (tokens.get("total") instanceof Number total && total.longValue() > 0) return total.longValue();
+        long sum = 0;
+        boolean any = false;
+        for (String key : new String[] {"input", "output"}) {
+            if (tokens.get(key) instanceof Number n) { sum += Math.max(0, n.longValue()); any = true; }
+        }
+        return any ? sum : null;
+    }
 }

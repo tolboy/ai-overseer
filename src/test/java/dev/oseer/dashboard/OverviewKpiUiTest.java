@@ -1,0 +1,98 @@
+package dev.oseer.dashboard;
+
+import dev.oseer.json.Json;
+import dev.oseer.process.ProcessRunner;
+import dev.oseer.testing.Check;
+import dev.oseer.testing.Suite;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Executes the Overview's KPI functions in Node, without a browser. First live loop run findings:
+ * L17 ("all calls priced" at $0 while a subscription call ran).
+ */
+public final class OverviewKpiUiTest implements Suite {
+    @Override public String name() { return "overview-kpi-ui"; }
+
+    @Override public void run(Check check) throws Exception {
+        String shell = Messages.render(DashboardShell.SCRIPT, "en");
+        String page;
+        try (var in = DashboardShell.class.getResourceAsStream("/dev/oseer/dashboard/dashboard.html")) {
+            page = Messages.render(new String(in.readAllBytes(), StandardCharsets.UTF_8), "en");
+        }
+        check.contains("the KPI block is marked for extraction", shell, "/*kpi:start*/");
+        ProcessRunner runner = new ProcessRunner();
+        try {
+            if (!runner.run(List.of("node", "--version"), Path.of("."), Duration.ofSeconds(5)).ok()) {
+                System.out.println("skip  overview-kpi-ui execution: Node unavailable");
+                return;
+            }
+        } catch (IOException missing) {
+            System.out.println("skip  overview-kpi-ui execution: Node unavailable");
+            return;
+        }
+        String costText = line(page, "function costText(");
+        String kpi = between(shell, "/*kpi:start*/", "/*kpi:end*/");
+        String script = "'use strict';\n" + costText + "\nconst money=v=>costText(v,0);\n" + kpi + """
+
+                const out={};
+                out.inflight=costKpi([{state:'running',total_cost_usd:0,unpriced_calls:0}],[]);
+                out.attempt=costKpi([{state:'finished',ok:true,total_cost_usd:0,unpriced_calls:0}],[{view_state:'running'}]);
+                out.unpriced=costKpi([{state:'finished',total_cost_usd:0,unpriced_calls:4}],[]);
+                out.nothing=costKpi([{state:'finished',total_cost_usd:0,unpriced_calls:0}],[]);
+                out.priced=costKpi([{state:'finished',total_cost_usd:0.42,unpriced_calls:0}],[]);
+                out.none=costKpi([],[]);
+                console.log(JSON.stringify(out));
+                """;
+        Path scratch = Files.createTempDirectory("oseer-kpi-ui-");
+        Path file = scratch.resolve("kpi.cjs");
+        try {
+            Files.writeString(file, script);
+            var result = runner.run(List.of("node", file.toAbsolutePath().toString()), scratch, Duration.ofSeconds(10));
+            if (!result.ok()) throw new IllegalStateException(result.stderr() + result.stdout());
+            Map<String, Object> data = Json.parseObject(result.stdout());
+            check.contains("a running run at $0 is not 'all calls priced'", note(data, "inflight"), "calls in flight");
+            check.that("and does not claim the calls are priced", !note(data, "inflight").contains("all calls priced"));
+            check.eq("its cost is unknown, not $0", "cost unknown", value(data, "inflight"));
+            check.contains("a running attempt counts as in flight too", note(data, "attempt"), "calls in flight");
+            check.contains("unpriced calls are named", note(data, "unpriced"), "4 unpriced call(s)");
+            check.contains("and the value is unknown", value(data, "unpriced"), "cost unknown");
+            check.contains("$0 with nothing priced is not 'all calls priced'", note(data, "nothing"), "no call reported a price");
+            check.contains("a priced run still says so", note(data, "priced"), "all calls priced");
+            check.eq("no runs, no figure", "—", value(data, "none"));
+        } finally {
+            Files.deleteIfExists(file);
+            Files.deleteIfExists(scratch);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String note(Map<String, Object> data, String key) {
+        return String.valueOf(((Map<String, Object>) data.get(key)).get("note"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String value(Map<String, Object> data, String key) {
+        return String.valueOf(((Map<String, Object>) data.get(key)).get("value"));
+    }
+
+    static String between(String source, String start, String end) {
+        int a = source.indexOf(start);
+        int b = source.indexOf(end, a + start.length());
+        if (a < 0 || b < 0) throw new IllegalStateException("missing UI extraction markers " + start);
+        return source.substring(a + start.length(), b);
+    }
+
+    static String line(String source, String start) {
+        int a = source.indexOf(start);
+        if (a < 0) throw new IllegalStateException("missing " + start);
+        int b = source.indexOf('\n', a);
+        return source.substring(a, b < 0 ? source.length() : b);
+    }
+}

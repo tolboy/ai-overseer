@@ -287,6 +287,18 @@ public final class ConfigTest implements Suite {
                         budgets:
                           max_elapsed_minutes: 45
                         """, "task.yaml").budget().maxElapsedMinutes());
+        check.eq("a task without a token ceiling declares none", null,
+                TaskSpec.parse(freshTask, "task.yaml").budget().maxTokens());
+        check.eq("a declared token ceiling is carried", 3_000_000L,
+                TaskSpec.parse(freshTask + """
+                        budgets:
+                          max_tokens: 3000000
+                        """, "task.yaml").budget().maxTokens());
+        check.rejects("a token ceiling below a thousand is refused", "max_tokens",
+                () -> TaskSpec.parse(freshTask + """
+                        budgets:
+                          max_tokens: 10
+                        """, "task.yaml"));
         check.rejects("a deadline of no time at all is refused", "max_elapsed_minutes",
                 () -> TaskSpec.parse(freshTask + """
                         budgets:

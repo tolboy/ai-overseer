@@ -138,6 +138,7 @@ final class LoopSettlement {
             summary.put("cost_cap_unpriced_charge_usd", budget.unpricedCharge());
         }
         summary.put("cost_ceiling_binding", budget.chainUnpriced() == 0);
+        RunBudgetSummary.tokens(summary, budget);
         RunChain.describe(summary, budget, String.valueOf(summary.get("run_id")), null, attempt);
         summary.put("steps", steps);
         RunCompletion.describeCompletion(summary);

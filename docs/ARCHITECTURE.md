@@ -444,6 +444,13 @@ time — `budget_plan.time_reserve` says so.
 `max_cost_usd` is still a threshold on reported spend. The preview says so in as many words,
 because a Codex call reports no price and spends nothing against it.
 
+`max_tokens` (optional) is the ceiling that binds those calls. It counts the input plus
+output tokens each charged attempt reported (`total` when the vendor gives it), summed over
+the chain like the other limits; Codex input includes cached tokens, so size it from a
+measured run (one pilot-project implement call was ~1.88M). A stop is `budget_exhausted`
+with `budget_limit_hit: max_tokens`. A call that reported neither a price nor a token count is
+`unmetered_calls` and `token_ceiling_binding` is then false, rather than treating it as free.
+
 ## What a carried verdict has to prove
 
 Reusing a verdict across runs rests on two claims, and until recently only one was checked.

@@ -65,7 +65,15 @@ final class SafeNextStep {
     private static String budget(StopFacts facts) {
         if ("max_elapsed_minutes".equals(facts.limitHit())) return elapsedCeiling(facts);
         if ("max_cost_usd".equals(facts.limitHit())) return costCeiling(facts);
+        if ("max_tokens".equals(facts.limitHit())) return tokenCeiling(facts);
         return callCeiling(facts);
+    }
+
+    private static String tokenCeiling(StopFacts facts) {
+        return "raise budgets.max_tokens in .oseer/tasks/" + facts.taskId + ".yaml — "
+                + facts.budgetStop() + " — then: " + facts.carryOn
+                + ". Raising max_role_runs or max_cost_usd would not change where this run stopped"
+                + VERDICTS_KEPT;
     }
 
     private static String elapsedCeiling(StopFacts facts) {

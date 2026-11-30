@@ -724,6 +724,9 @@ public final class Preparation {
         @Override public void settleAttempt(Object costUsd, Double declaredBound) {
             chain.settleAttempt(costUsd, declaredBound);
         }
+        @Override public void settleAttempt(Object costUsd, Double declaredBound, Long tokens) {
+            chain.settleAttempt(costUsd, declaredBound, tokens);
+        }
         @Override public void release() { chain.release(); }
 
         void grantProtocolRetry() {

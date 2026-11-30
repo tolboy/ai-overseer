@@ -29,7 +29,8 @@ import java.util.Map;
  */
 record RunChain(List<String> runs, long roleRuns, double costUsd, long unpricedCalls,
              long fixAttempts, long elapsedSeconds, boolean elapsedKnown,
-             long blockingReviewsSeen, long escalationRung, double unpricedChargeUsd) {
+             long blockingReviewsSeen, long escalationRung, double unpricedChargeUsd,
+             long tokens) {
     /**
      * What an amendment spent, written by the supervisor into the directory of the run that
      * stopped for it: the planner's calls belong to that run's chain, and {@link #after}
@@ -37,7 +38,14 @@ record RunChain(List<String> runs, long roleRuns, double costUsd, long unpricedC
      */
     static final String AMENDMENT_RECEIPT = "contract-amendment.json";
 
-    static final RunChain NONE = new RunChain(List.of(), 0, 0, 0, 0, 0, true, 0, 0, 0);
+    static final RunChain NONE = new RunChain(List.of(), 0, 0, 0, 0, 0, true, 0, 0, 0, 0);
+
+    RunChain(List<String> runs, long roleRuns, double costUsd, long unpricedCalls,
+             long fixAttempts, long elapsedSeconds, boolean elapsedKnown,
+             long blockingReviewsSeen, long escalationRung, double unpricedChargeUsd) {
+        this(runs, roleRuns, costUsd, unpricedCalls, fixAttempts, elapsedSeconds, elapsedKnown,
+                blockingReviewsSeen, escalationRung, unpricedChargeUsd, 0);
+    }
 
     RunChain(List<String> runs, long roleRuns, double costUsd, long unpricedCalls,
           long fixAttempts, long elapsedSeconds, boolean elapsedKnown) {
@@ -63,7 +71,8 @@ record RunChain(List<String> runs, long roleRuns, double costUsd, long unpricedC
                         !Boolean.FALSE.equals(chain.get("elapsed_known")),
                         number(chain.get("blocking_reviews_seen")),
                         number(chain.get("escalation_rung")),
-                        decimal(chain.get("cost_cap_unpriced_charge_usd"))).withAmendment(receipt);
+                        decimal(chain.get("cost_cap_unpriced_charge_usd")),
+                        number(chain.get("tokens"))).withAmendment(receipt);
             }
             // Written before chains were recorded: the run's own totals are the chain.
             return new RunChain(List.of(runId), number(prior.get("role_runs")),
@@ -95,7 +104,8 @@ record RunChain(List<String> runs, long roleRuns, double costUsd, long unpricedC
                 costUsd + decimal(spent.get("cost_usd")),
                 unpricedCalls + number(spent.get("unpriced_calls")), fixAttempts,
                 elapsedSeconds + number(spent.get("elapsed_seconds")), elapsedKnown,
-                blockingReviewsSeen, escalationRung, unpricedChargeUsd);
+                blockingReviewsSeen, escalationRung, unpricedChargeUsd,
+                tokens + number(spent.get("tokens")));
     }
 
     private static long number(Object value) {
@@ -126,6 +136,7 @@ record RunChain(List<String> runs, long roleRuns, double costUsd, long unpricedC
         chain.put("role_runs", earlier.roleRuns());
         chain.put("cost_usd", earlier.costUsd());
         chain.put("unpriced_calls", earlier.unpricedCalls());
+        if (earlier.tokens() > 0) chain.put("tokens", earlier.tokens());
         if (earlier.unpricedChargeUsd() > 0) {
             chain.put("cost_cap_unpriced_charge_usd", earlier.unpricedChargeUsd());
         }
@@ -162,6 +173,7 @@ record RunChain(List<String> runs, long roleRuns, double costUsd, long unpricedC
         chain.put("role_runs", budget.chainRuns());
         chain.put("cost_usd", budget.chainSpent());
         chain.put("unpriced_calls", budget.chainUnpriced());
+        chain.put("tokens", budget.chainTokens());
         if (budget.chainUnpricedCharge() > 0) {
             chain.put("cost_cap_unpriced_charge_usd", budget.chainUnpricedCharge());
         }
@@ -173,6 +185,7 @@ record RunChain(List<String> runs, long roleRuns, double costUsd, long unpricedC
             chain.put("max_cost_usd", task.budget().maxCostUsd());
             chain.put("max_fix_attempts", task.maxFixAttempts());
             chain.put("max_elapsed_minutes", task.budget().maxElapsedMinutes());
+            if (task.budget().maxTokens() != null) chain.put("max_tokens", task.budget().maxTokens());
         }
         chain.put("calls_remaining", budget.remaining() == Integer.MAX_VALUE
                 ? null : (long) budget.remaining());
