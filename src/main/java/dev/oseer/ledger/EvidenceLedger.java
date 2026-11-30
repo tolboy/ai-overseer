@@ -295,8 +295,8 @@ public final class EvidenceLedger {
         reservation.put("controller_pid", self.pid());
         reservation.remove("controller_started_at");
         self.info().startInstant().ifPresent(at -> reservation.put("controller_started_at", at.toString()));
-        Files.writeString(marker, Json.writePretty(reservation) + System.lineSeparator(),
-                StandardCharsets.UTF_8, StandardOpenOption.TRUNCATE_EXISTING);
+        // Replaced, not truncated in place: the dashboard polls this file while it changes.
+        dev.oseer.json.JsonFile.writeAtomically(marker, reservation);
         return reservation;
     }
 
