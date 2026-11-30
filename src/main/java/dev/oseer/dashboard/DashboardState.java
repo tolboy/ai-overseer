@@ -105,14 +105,36 @@ final class DashboardState {
         }).reversed());
         for (Map<String, Object> row : all) {
             if (!(row.get("task_id") instanceof String id) || id.isBlank()) continue;
+            // A run file is read, not trusted: a task id that is a path, or a task file that
+            // links out of .oseer/tasks, is not followed. The newest run's task is the cast;
+            // when it is gone the cast is the whole roster rather than an older run's task.
+            Path file = taskFileFor(project, id);
+            if (file == null) return null;
             try {
-                var loaded = new dev.oseer.config.ConfigLoader().load(project, id);
+                var loaded = new dev.oseer.config.ConfigLoader().load(project, file.toString());
                 return new CastTask(id, loaded.resolved());
             } catch (IOException | RuntimeException unreadable) {
                 return null;
             }
         }
         return null;
+    }
+
+    private static final java.util.regex.Pattern TASK_ID =
+            java.util.regex.Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
+
+    /** The task file a run's {@code task_id} names, inside {@code .oseer/tasks}, or null. */
+    static Path taskFileFor(Path project, String id) {
+        if (!TASK_ID.matcher(id).matches() || id.contains("..")) return null;
+        Path tasks = project.resolve(".oseer/tasks");
+        Path file = tasks.resolve(id.endsWith(".yaml") ? id : id + ".yaml");
+        try {
+            if (!Files.isRegularFile(file)) return null;
+            if (!file.toRealPath().startsWith(tasks.toRealPath())) return null;
+        } catch (IOException | SecurityException unreadable) {
+            return null;
+        }
+        return file;
     }
 
     record CastTask(String id, dev.oseer.config.TaskSpec.ResolvedTask task) {}
