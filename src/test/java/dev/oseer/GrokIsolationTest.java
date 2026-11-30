@@ -77,6 +77,18 @@ public final class GrokIsolationTest implements Suite {
                 List.of("grok", "--prompt-file", "/p", "--sandbox"), false);
         check.eq("a --sandbox with no value is refused, not completed with a second flag",
                 "role_sandbox_disabled", dangling.refusal());
+        // Round-2 review M3: an end-of-options marker or another flag is not a sandbox name.
+        var beforeMarker = GrokIsolation.plan(profile("implementer", false, "", ""),
+                List.of("grok", "--sandbox", "--", "literal"), false);
+        check.eq("--sandbox followed by -- is a missing value and is refused",
+                "role_sandbox_disabled", beforeMarker.refusal());
+        var beforeFlag = GrokIsolation.plan(profile("implementer", false, "", ""),
+                List.of("grok", "--sandbox", "--prompt-file", "/p"), false);
+        check.eq("--sandbox followed by another flag is refused too",
+                "role_sandbox_disabled", beforeFlag.refusal());
+        var named = GrokIsolation.plan(profile("implementer", false, "", ""),
+                List.of("grok", "--sandbox", "workspace", "-p", "x"), false);
+        check.eq("a real value followed by another flag is still accepted", null, named.refusal());
         var positional = GrokIsolation.plan(profile("implementer", false, "", ""),
                 List.of("grok", "--prompt-file", "/p", "--", "literal"), false);
         check.eq("injected flags go before --, never into the positional tail",

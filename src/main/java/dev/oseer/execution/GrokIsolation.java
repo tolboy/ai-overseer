@@ -120,7 +120,15 @@ public final class GrokIsolation {
             String argument = command.get(i);
             if ("--".equals(argument)) break;
             if (argument.equals("--sandbox")) {
-                found.add(i + 1 < command.size() ? command.get(i + 1) : null);
+                // `--sandbox --`, `--sandbox --other` and a trailing `--sandbox` name no profile:
+                // they are recorded as missing values, which the plan refuses.
+                String value = i + 1 < command.size() ? command.get(i + 1) : null;
+                if (value == null || value.startsWith("-")) {
+                    found.add(null);
+                } else {
+                    found.add(value);
+                    i++;
+                }
             } else if (argument.startsWith("--sandbox=")) {
                 found.add(argument.substring("--sandbox=".length()));
             }
