@@ -17,6 +17,7 @@ that exists in code but has never been run live says so.
 
 ### Changed
 
+- **Breaking:** `.oseer/runs/.gitignore` written by `init` now ignores everything (it used to keep `*.json`/`*.jsonl` trackable), and `init` plus every run reservation add `/.oseer/runs/` to the repository's local `info/exclude` (shared by linked worktrees, never committed), so run evidence no longer shows up in `git status` or Git-driven repository-wide lint. Suite `runs-exclusion`. Fixes #42.
 - Renamed the project to AI Overseer, the CLI to `oseer`, Java packages to
   `dev.oseer`, configuration directories to `.oseer`, and application environment
   variables to `OSEER_*`. Existing installations require an explicit

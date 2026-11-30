@@ -580,6 +580,13 @@ name the reviewed base such as `origin/main`. The command creates:
 <project>/.oseer/runs/.gitignore
 ```
 
+Run evidence is never part of the product: `runs/.gitignore` ignores everything in it, and
+`init` (and every run reservation) adds `/.oseer/runs/` to the repository's local
+`info/exclude`, shared by all linked worktrees and never committed. `git status` and
+Git-driven tools then skip it. A linter that reads only its own ignore file (`prettier
+--check .` reads the root `.gitignore`/`.prettierignore`) still needs `.oseer/` there, or a
+gate scoped to the product paths.
+
 `init` recognises npm, a Gradle wrapper, Maven, Cargo and Make, and writes a conservative
 starter contract. **Its inferred check commands are a review starting point, not policy** —
 read every one and replace the placeholder goal. A directory with files but no recognised

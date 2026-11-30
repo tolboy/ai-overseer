@@ -153,15 +153,19 @@ public final class ProjectInitializer {
         return scopes;
     }
 
+    /**
+     * Run evidence is never part of the product: everything under runs/ is ignored (it used
+     * to keep *.json and *.jsonl trackable, which put them in front of every repository-wide
+     * linter, #42), and the repository's local exclude names the directory too, so tools that
+     * read only the root ignore files or Git's own index skip it as well.
+     */
     private static void writeRunsIgnore(Path oseer) throws IOException {
         Files.writeString(oseer.resolve("runs/.gitignore"), """
                 *
-                !*/
-                !*.json
-                !*.jsonl
                 !.gitignore
                 """,
                 StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
+        dev.oseer.git.RunsExclusion.ensure(oseer.getParent());
     }
 
     private Detection detect(Path root) throws IOException {

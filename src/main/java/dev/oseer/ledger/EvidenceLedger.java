@@ -131,6 +131,8 @@ public final class EvidenceLedger {
      *              and identity fields stay Overseer's.
      */
     public Path reserveWorkflowRun(String taskId, Map<String, Object> extra) throws IOException {
+        // Run evidence is not product code: keep it out of repository-wide tools (#42).
+        dev.oseer.git.RunsExclusion.ensure(projectRoot);
         Path marker = runDirectory.resolve("run.json");
         Map<String, Object> reservation = new LinkedHashMap<>();
         reservation.put("schema_version", 1L);

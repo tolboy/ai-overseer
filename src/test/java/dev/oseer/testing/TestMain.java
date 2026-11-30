@@ -21,6 +21,7 @@ public final class TestMain {
                 new dev.oseer.ConfigTest(),
                 new dev.oseer.config.ConfigFileStoreTest(),
                 new dev.oseer.config.ProfileWarningsTest(),
+                new dev.oseer.git.RunsExclusionTest(),
                 new dev.oseer.RuntimeTest(),
                 new dev.oseer.WorktreeLeaseTest(),
                 new dev.oseer.DirectCaptureTest(),
