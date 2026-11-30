@@ -18,6 +18,7 @@ that exists in code but has never been run live says so.
   identities and imported Windows vault references remain supported.
 
 ### Fixed
+- A writer cut off by a stall or timeout no longer leaves its half-finished tree for the next vendor: the partial diff is saved under `raw/`, then the worktree is restored to the pre-attempt snapshot unless `failover.continue_partial` is set. Direct CLI roles stall after five quiet minutes by default (API stays off). Grok session files count as progress, so a silent pipe is not a hang while `updates.jsonl` is growing. Not yet run live. Suites `vendor stall` and `role runner`.
 - A headless Grok role no longer runs with the operator's MCP servers and no sandbox. A direct `vendor: grok` role gets `--sandbox workspace` (writer) or `--sandbox read-only` unless the profile chose one, `--deny mcp__*` unless it declares its own `mcp.config`, and Claude/Cursor/Codex/managed MCP discovery off in the child; `--sandbox off` is refused as `role_sandbox_disabled`. Model-check pings get the same. Windows has no Grok sandbox, so there the flag is skipped and evidence says `sandbox_profile: unavailable`. User-scope servers are still spawned by the CLI, only uncallable. Not yet run live. Suite `grok isolation`.
 
 - `oseer run` isolates like `oseer do`: it cuts a `git worktree` (or an Orca worktree when

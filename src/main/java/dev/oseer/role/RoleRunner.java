@@ -382,6 +382,7 @@ public final class RoleRunner {
 
         long rotation = RotationStore.rotationFor(root, role, stagePosition, dryRun);
         String fingerprintAtStart = git.fingerprint(mergeBase);
+        GitRepository.WorkingTreeSnapshot baseline = git.snapshotWorkingTree();
 
         List<Map<String, Object>> attempts = new ArrayList<>();
         double spent = 0;
@@ -428,8 +429,21 @@ public final class RoleRunner {
                 return RoleReportBuilder.authorityDenied(ledger, role, profile, resolution, roleInvocationId);
             }
 
-            boolean inheritsUnfinishedWork = attempt > 1
-                    && !git.fingerprint(mergeBase).equals(fingerprintAtStart);
+            boolean dirty = !git.fingerprint(mergeBase).equals(fingerprintAtStart);
+            boolean restoredToBaseline = false;
+            if (attempt > 1 && dirty && restoresPartialTree(attempts, user)) {
+                String previous = evidenceDispatch <= 2 ? role : role + ".attempt-" + (evidenceDispatch - 1);
+                Path patch = ledger.runDirectory().resolve("raw").resolve(previous + ".partial.diff");
+                try {
+                    git.writeWorkingTreePatch(patch);
+                } catch (Exception unreadable) {
+                    // The restore is the contract; a missing patch must not leave the dirty tree.
+                }
+                git.restoreWorkingTree(baseline);
+                dirty = false;
+                restoredToBaseline = true;
+            }
+            boolean inheritsUnfinishedWork = attempt > 1 && dirty;
             int evidenceSerial = nextEvidenceSerial++;
             String evidenceName = evidenceSerial <= 1 ? role : role + ".attempt-" + evidenceSerial;
             String reportStem = evidenceDispatch <= 1 ? role : role + ".attempt-" + evidenceDispatch;
@@ -456,6 +470,15 @@ public final class RoleRunner {
                     runId, workflowRunId, stageName, role, task, user, spec, resolution, profile,
                     pinned, effectiveWriters, rotation, roleInvocationId, prompt, root, promptFile,
                     mergeBase, attachments, attempt, rateLimitPauses);
+            if (restoredToBaseline) {
+                report.put("restored_to_baseline", true);
+                if (Files.isRegularFile(ledger.runDirectory().resolve("raw")
+                        .resolve((evidenceDispatch <= 2 ? role : role + ".attempt-" + (evidenceDispatch - 1))
+                                + ".partial.diff"))) {
+                    report.put("partial_diff", "raw/" + (evidenceDispatch <= 2 ? role : role + ".attempt-" + (evidenceDispatch - 1))
+                            + ".partial.diff");
+                }
+            }
 
             if (dryRun) {
                 return RoleReportBuilder.dryRunOutcome(ledger, role, evidenceName, profile, resolution, report);
@@ -796,4 +819,18 @@ public final class RoleRunner {
     public static boolean executableFound(ProcessRunner processes, Profile profile) {
         return ExecutableProbe.isAvailable(processes, profile);
     }
+
+    /**
+     * A timeout or stall left an incomplete tree. The next vendor starts from the snapshot
+     * taken at the beginning of this dispatch, unless the operator asked to keep the partial.
+     * Quota exhaustion still hands the tree over: that work may already be the product.
+     */
+    static boolean restoresPartialTree(java.util.List<java.util.Map<String, Object>> attempts,
+                                       dev.oseer.config.UserConfig user) {
+        if (user != null && user.policy() != null && user.policy().continuePartial()) return false;
+        if (attempts == null || attempts.isEmpty()) return false;
+        Object code = attempts.get(attempts.size() - 1).get("code");
+        return "role_timeout".equals(code) || "role_stalled".equals(code);
+    }
+
 }

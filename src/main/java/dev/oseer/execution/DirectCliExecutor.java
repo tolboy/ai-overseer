@@ -92,9 +92,16 @@ public final class DirectCliExecutor implements RoleExecutor {
         ProcessRunner.Result process;
         try (LiveCliOutput live = LiveCliOutput.follow(stdoutFile, stderrFile, activity)) {
             Objects.requireNonNull(live);
+            java.util.function.LongSupplier extraActivity = null;
+            if (GrokIsolation.applies(profile)) {
+                GrokSessionActivity session = new GrokSessionActivity(request.projectRoot());
+                extraActivity = session::activityNanos;
+                evidence.put("grok_session_root", session.sessionRoot().toString());
+            }
             process = vendorProcesses.runVendor(built.command(), request.projectRoot(),
                     Duration.ofMinutes(profile.wallClockMinutes()), PREVIEW_BYTES, built.stdinText(),
-                    stdoutFile, stderrFile, ProcessRunner.DEFAULT_RAW_BYTES, profile.stallTimeout());
+                    stdoutFile, stderrFile, ProcessRunner.DEFAULT_RAW_BYTES, profile.stallTimeout(),
+                    extraActivity);
         } catch (ProcessRunner.CaptureException incomplete) {
             recordEffortTransmission(profile, evidence);
             String code = incomplete.settled() ? "role_output_capture_failed" : "role_process_unsettled";

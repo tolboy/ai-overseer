@@ -512,10 +512,20 @@ CLI is not replaced by a paid API of the same family. `failover.on_pinned` defau
 `stop`, so a stage passed with `--use` does not take a vendor-failure failover unless you
 set `confirm` or `auto`. A spent subscription still follows `on_quota_exhausted`.
 
-`limits.stall_seconds` is how long a call may sit with no new bytes. It is off until you
-set it (`0` also means off): API calls use `stream: false`, so a healthy review call can
-return its first byte only when it is done, after several minutes. The stop is `role_stalled` and can fail over under
+`limits.stall_seconds` is how long a call may sit with no new progress. Direct CLI roles
+default to 300 seconds; `0` turns the bound off, and an explicit value keeps it. Progress is
+raw stdout and stderr, and for a Grok CLI also its session tree
+(`~/.grok/sessions/<encoded-cwd>/updates.jsonl`): that CLI can write nothing to the pipes
+for the whole call while still working. API calls stay off unless you set the key, because
+they use `stream: false` and a healthy review can return its first byte only when it is
+done, after several minutes. The stop is `role_stalled` and can fail over under
 `on_vendor_failure`. The wall clock still wins when it expires first.
+
+After a `role_timeout` or `role_stalled` on a writer, the next vendor starts from the
+tree as it was at the beginning of that dispatch, not from the half-finished diff. The
+partial patch is saved under the run's `raw/` directory. Set `failover.continue_partial:
+true` to keep the previous handover (the successor is told to finish the leftover edits).
+A spent subscription still hands the tree over: that work may already be the product.
 
 API transport failures additionally require `roles.<role>.api_fallback_profiles`, an ordered
 subset of that role's `profiles`. It is empty by default. Only network, timeout, rate-limit

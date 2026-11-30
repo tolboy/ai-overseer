@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.LinkedHashSet;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 /** Runs a bounded child process and always settles, including when descendants keep pipes open. */
 public final class ProcessRunner {
@@ -260,17 +261,34 @@ public final class ProcessRunner {
     public Result runVendor(List<String> command, Path workingDirectory, Duration timeout, int captureBytes,
                             String stdinText, Path stdoutFile, Path stderrFile, long rawBytes, Duration idle)
             throws IOException, InterruptedException {
+        return runVendor(command, workingDirectory, timeout, captureBytes, stdinText,
+                stdoutFile, stderrFile, rawBytes, idle, null);
+    }
+
+    public Result runVendor(List<String> command, Path workingDirectory, Duration timeout, int captureBytes,
+                            String stdinText, Path stdoutFile, Path stderrFile, long rawBytes, Duration idle,
+                            LongSupplier extraActivity)
+            throws IOException, InterruptedException {
         if (rawBytes < 1) throw new IllegalArgumentException("raw output limit must be positive");
         try (OutputStream stdout = Files.newOutputStream(stdoutFile);
              OutputStream stderr = Files.newOutputStream(stderrFile)) {
             return runCaptured(command, workingDirectory, timeout, captureBytes, stdinText,
-                    stdout, stderr, rawBytes, true, idle);
+                    stdout, stderr, rawBytes, true, idle, extraActivity);
         }
     }
 
     private Result runCaptured(List<String> command, Path workingDirectory, Duration timeout,
                                int captureBytes, String stdinText, OutputStream stdoutFile,
                                OutputStream stderrFile, long rawBytes, boolean vendor, Duration idle)
+            throws IOException, InterruptedException {
+        return runCaptured(command, workingDirectory, timeout, captureBytes, stdinText,
+                stdoutFile, stderrFile, rawBytes, vendor, idle, null);
+    }
+
+    private Result runCaptured(List<String> command, Path workingDirectory, Duration timeout,
+                               int captureBytes, String stdinText, OutputStream stdoutFile,
+                               OutputStream stderrFile, long rawBytes, boolean vendor, Duration idle,
+                               LongSupplier extraActivity)
             throws IOException, InterruptedException {
         long started = System.nanoTime();
         ProcessBuilder builder = new ProcessBuilder(command).directory(workingDirectory.toFile());
@@ -319,7 +337,7 @@ public final class ProcessRunner {
             try {
                 wait = await(process, timeout, descendants, vendor,
                         () -> stdout.exceeded() || stderr.exceeded() || stdout.failed() || stderr.failed(),
-                        idle, stdout, stderr);
+                        idle, stdout, stderr, extraActivity);
             } catch (InterruptedException interrupted) {
                 // Cancellation is not permission to orphan a vendor CLI or its descendants.
                 terminateTree(process, descendants, Duration.ofSeconds(2), vendor);
@@ -409,7 +427,7 @@ public final class ProcessRunner {
 
     private static Wait await(Process process, Duration timeout, Map<Long, ProcessHandle> descendants,
                               boolean vendor, java.util.function.BooleanSupplier stop, Duration idle,
-                              LimitedBuffer stdout, LimitedBuffer stderr)
+                              LimitedBuffer stdout, LimitedBuffer stderr, LongSupplier extraActivity)
             throws InterruptedException, IOException {
         long started = System.nanoTime();
         long budget = Math.max(0, timeout.toNanos());
@@ -421,7 +439,15 @@ public final class ProcessRunner {
             long now = System.nanoTime();
             long remaining = budget - (now - started);
             if (remaining <= 0 || stop.getAsBoolean()) return new Wait(false, false);
-            long quiet = now - Math.max(stdout.activity(), stderr.activity());
+            long last = Math.max(stdout.activity(), stderr.activity());
+            if (extraActivity != null) {
+                try {
+                    last = Math.max(last, extraActivity.getAsLong());
+                } catch (RuntimeException ignored) {
+                    // A progress probe must not turn a healthy call into a stall or a crash.
+                }
+            }
+            long quiet = now - last;
             if (quiet >= idleNanos) return new Wait(false, true);
             long slice = Math.min(remaining, Math.min(TimeUnit.MILLISECONDS.toNanos(100), idleNanos - quiet));
             process.waitFor(Math.max(1, slice), TimeUnit.NANOSECONDS);

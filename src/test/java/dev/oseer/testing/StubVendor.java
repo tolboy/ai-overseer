@@ -735,6 +735,13 @@ public final class StubVendor {
                         + "because it is not currently available in your location");
                 System.exit(1);
             }
+            case "sleep-brief" -> Thread.sleep(2_000);
+            case "hang-after-edit" -> {
+                Path target = Path.of("src", "result.txt");
+                Files.createDirectories(target.getParent());
+                Files.writeString(target, "half of a change", StandardCharsets.UTF_8);
+                Thread.sleep(180_000);
+            }
             case "quota", "quota-after-edit" -> {
                 if (mode.equals("quota-after-edit")) {
                     Path target = Path.of("src", "result.txt");

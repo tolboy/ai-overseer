@@ -446,6 +446,41 @@ public final class GitRepository {
      * cannot be shown to match the captured HEAD and fingerprint — a retry on a tree the
      * writer still holds would re-baseline the read-only check after the mutation.
      */
+    /**
+     * The writer's unreviewed delta, saved before a failover restore so the partial work is
+     * not only in a killed vendor's memory. Capped so a runaway tree cannot fill the run log.
+     */
+    public void writeWorkingTreePatch(Path dest) throws IOException, InterruptedException {
+        StringBuilder patch = new StringBuilder();
+        ProcessRunner.Result diff = gitRaw(List.of("diff", "--binary", "HEAD"));
+        patch.append(diff.stdout() == null ? "" : diff.stdout());
+        for (String path : changedPaths()) {
+            Path file = resolveInside(path);
+            if (!Files.isRegularFile(file)) continue;
+            ProcessRunner.Result tracked = gitRaw(List.of("ls-files", "--error-unmatch", "--", path));
+            if (tracked.ok()) continue;
+            long size = Files.size(file);
+            patch.append("diff --git a/").append(path).append(" b/").append(path).append('\n');
+            patch.append("new file\n");
+            if (size > 256 * 1024) {
+                patch.append("(omitted untracked file, ").append(size).append(" bytes)\n");
+                continue;
+            }
+            patch.append("--- /dev/null\n+++ b/").append(path).append('\n');
+            try {
+                String text = Files.readString(file);
+                for (String line : text.split("\\R", -1)) {
+                    patch.append('+').append(line).append('\n');
+                }
+            } catch (IOException binary) {
+                patch.append("(unreadable untracked file)\n");
+            }
+        }
+        Path parent = dest.getParent();
+        if (parent != null) Files.createDirectories(parent);
+        Files.writeString(dest, patch.toString());
+    }
+
     public void restoreWorkingTree(WorkingTreeSnapshot before) throws IOException, InterruptedException {
         if (before == null) {
             throw new IOException("no working-tree snapshot; refusing to reset a tree Overseer did not capture");

@@ -175,19 +175,25 @@ public record Profile(
     }
 
     /**
-     * How long a call may sit with no new bytes before it is given up, while the wall clock
-     * still has time left. Null means only the wall clock applies.
+     * How long a call may sit with no new progress before it is given up, while the wall
+     * clock still has time left. Null means only the wall clock applies.
      *
-     * Off unless the profile names {@code limits.stall_seconds}. API calls are sent with
-     * {@code stream: false}, so a healthy reasoning model can return no byte at all until it
-     * has finished: measured review calls took 5–16 minutes (GLM) and 8.5 minutes (DeepSeek)
-     * and succeeded. A default shorter than that would stop exactly the calls that work. Set
-     * the key per profile when the provider is known to send headers or keep-alive bytes
-     * early, or to bound a provider that is known to hang. Zero is the explicit off switch.
+     * Direct CLI roles default to {@link #DEFAULT_DIRECT_STALL_SECONDS}: a silent hang should
+     * not occupy the whole wall clock (L15). Progress is raw stdout/stderr,
+     * and for Grok also {@code ~/.grok/sessions/.../updates.jsonl}, because that CLI writes
+     * nothing to the pipes. API calls stay off unless the profile names
+     * {@code limits.stall_seconds}: they are sent with {@code stream: false}, so a healthy
+     * reasoning model can return no byte until it has finished (measured 5–16 minutes). Zero
+     * is the explicit off switch on any runner.
      */
+    public static final int DEFAULT_DIRECT_STALL_SECONDS = 300;
+
     public java.time.Duration stallTimeout() {
         if (stallSeconds != null) {
             return stallSeconds == 0 ? null : java.time.Duration.ofSeconds(stallSeconds);
+        }
+        if (runner == null || "direct".equals(runner)) {
+            return java.time.Duration.ofSeconds(DEFAULT_DIRECT_STALL_SECONDS);
         }
         return null;
     }

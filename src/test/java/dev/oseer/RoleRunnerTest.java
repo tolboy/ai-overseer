@@ -417,6 +417,7 @@ public final class RoleRunnerTest implements Suite {
 
             modelPlaceholderChecks(check);
             quotaFailoverChecks(check, project, home);
+            timeoutFailoverRestoreChecks(check, project, home);
             turnCeilingChecks(check, project, home);
             promptDeliveryChecks(check, project, home);
         } finally {
@@ -741,6 +742,60 @@ public final class RoleRunnerTest implements Suite {
     }
 
     // ------------------------------------------------------------------ helpers
+
+
+    /**
+     * A writer cut off by a stall or timeout leaves a half-made tree. The next vendor starts
+     * from the snapshot taken at the beginning of the dispatch, unless the policy keeps the
+     * partial on purpose. Quota handover above is unchanged: that work may already be the product.
+     */
+    private void timeoutFailoverRestoreChecks(Check check, Path project, Path home) throws Exception {
+        Files.deleteIfExists(project.resolve("src/result.txt"));
+        writeProfile(home, "stub-hang-impl", "implementer", "hangvendor",
+                "hang-after-edit", false, "implementer",
+                "role, task_id, status, summary, files_changed");
+        Path hanging = home.resolve("profiles/stub-hang-impl.yaml");
+        Files.writeString(hanging, Files.readString(hanging)
+                .replace("limits: { wall_clock_minutes: 2 }",
+                        "limits: { wall_clock_minutes: 2, stall_seconds: 5 }"));
+        writePolicy(home, "stub-review", "stub-hang-impl, stub-impl");
+        Files.writeString(home.resolve("policy.yaml"), Files.readString(home.resolve("policy.yaml"))
+                .replace("failover: { on_quota_exhausted: auto }",
+                        "failover: { on_quota_exhausted: auto, on_vendor_failure: auto, max_per_stage: 1 }"));
+        RoleRunner.Outcome restored = runRole(project, home, "implementer", "restore-stall", null, null, false);
+        check.that("the successor still finishes after a stall", restored.ok());
+        check.eq("and it is a different profile", "stub-impl", restored.profile());
+        Map<String, Object> restoredReport =
+                readJson(project.resolve(".oseer/runs/restore-stall/role-implementer.json"));
+        check.eq("the tree was put back before the successor ran",
+                Boolean.TRUE, restoredReport.get("restored_to_baseline"));
+        check.that("the successor was not told it was finishing a half-made tree",
+                restoredReport.get("inherited_unfinished_work") == null);
+        Path patch = project.resolve(".oseer/runs/restore-stall/raw/implementer.partial.diff");
+        check.that("the partial diff was saved as evidence", Files.isRegularFile(patch));
+        check.contains("and it has the first writer's unfinished file",
+                Files.readString(patch), "half of a change");
+        String secondPrompt = Files.readString(
+                project.resolve(".oseer/runs/restore-stall/prompts/implementer.attempt-2.md"));
+        check.that("the successor prompt does not describe leftover unreviewed edits",
+                !secondPrompt.contains("unreviewed"));
+
+        Files.deleteIfExists(project.resolve("src/result.txt"));
+        Files.writeString(home.resolve("policy.yaml"), Files.readString(home.resolve("policy.yaml"))
+                .replace("max_per_stage: 1 }",
+                        "max_per_stage: 1, continue_partial: true }"));
+        RoleRunner.Outcome kept = runRole(project, home, "implementer", "keep-partial", null, null, false);
+        check.that("continue_partial still lets the successor finish", kept.ok());
+        Map<String, Object> keptReport =
+                readJson(project.resolve(".oseer/runs/keep-partial/role-implementer.json"));
+        check.eq("and records that it inherited the unfinished tree",
+                Boolean.TRUE, keptReport.get("inherited_unfinished_work"));
+        String keptPrompt = Files.readString(
+                project.resolve(".oseer/runs/keep-partial/prompts/implementer.attempt-2.md"));
+        check.contains("the successor is told the tree already holds unreviewed edits",
+                keptPrompt, "unreviewed");
+        restore(project);
+    }
 
     private void jsonlRecoveryChecks(Check check) {
         String jsonl = """

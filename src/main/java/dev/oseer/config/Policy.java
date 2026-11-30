@@ -33,13 +33,18 @@ import java.util.Set;
  * is the explicit escape. {@code on_pinned} defaults to {@code stop}: a stage the operator
  * named with {@code --use} does not silently take a vendor-failure failover. A spent
  * subscription still follows {@code on_quota_exhausted}, because that profile cannot answer.
+ *
+ * {@code continue_partial} defaults to {@code false}: after a {@code role_timeout} or
+ * {@code role_stalled} the next vendor starts from the pre-attempt tree, not the half-finished
+ * diff. Set {@code true} to keep today's handover.
  */
 public record Policy(Map<String, RoleSpec> roles, Set<String> reviewRequiredForRisk,
                      Workflow workflow, boolean workflowDeclared, String failoverMode,
                      String repairReserve, Escalation escalation, RateLimitRetry rateLimitRetry,
                      Set<String> repairSeverities, String contractGaps,
                      String vendorFailureMode, int maxVendorFailovers,
-                     String subscriptionToSameFamilyApi, String onPinned) {
+                     String subscriptionToSameFamilyApi, String onPinned,
+                     boolean continuePartial) {
 
     /**
      * What a reader's `contract_gap` finding on a passing candidate leads to.
@@ -59,7 +64,7 @@ public record Policy(Map<String, RoleSpec> roles, Set<String> reviewRequiredForR
                   Set<String> repairSeverities, String contractGaps) {
         this(roles, reviewRequiredForRisk, workflow, workflowDeclared, failoverMode,
                 repairReserve, escalation, rateLimitRetry, repairSeverities, contractGaps,
-                "stop", 1, "never", "stop");
+                "stop", 1, "never", "stop", false);
     }
 
     public Policy(Map<String, RoleSpec> roles, Set<String> reviewRequiredForRisk,
@@ -257,7 +262,7 @@ public record Policy(Map<String, RoleSpec> roles, Set<String> reviewRequiredForR
     private static final Set<String> RUNG_KEYS = Set.of("implementer", "reviewer");
     private static final Set<String> FAILOVER_KEYS = Set.of(
             "on_quota_exhausted", "on_vendor_failure", "max_per_stage", "note",
-            "subscription_to_same_family_api", "on_pinned");
+            "subscription_to_same_family_api", "on_pinned", "continue_partial");
     public static final Set<String> FAMILY_API_FAILOVER = Set.of("never", "allow");
     private static final Set<String> BUDGET_KEYS = Set.of("repair_reserve", "note");
 
@@ -400,6 +405,7 @@ public record Policy(Map<String, RoleSpec> roles, Set<String> reviewRequiredForR
         // A --use pin is a person naming the profile. Vendor-failure auto used to leave that
         // profile anyway and the summary then named only the successor.
         String onPinned = failover.requireEnum("on_pinned", FAILOVER_MODES, "stop");
+        boolean continuePartial = failover.optBool("continue_partial", false);
 
         Values budget = root.optMap("budget").rejectUnknownKeys(BUDGET_KEYS);
         String repairReserve = budget.requireEnum("repair_reserve", REPAIR_RESERVES, "full");
@@ -449,7 +455,8 @@ public record Policy(Map<String, RoleSpec> roles, Set<String> reviewRequiredForR
         root.throwIfAny();
         return new Policy(roles, Set.copyOf(requiredForRisk), workflow, workflowDeclared,
                 failoverMode, repairReserve, escalation, rateLimitRetry, Set.copyOf(repairSeverities),
-                contractGaps, vendorFailureMode, maxVendorFailovers, subscriptionToSameFamilyApi, onPinned);
+                contractGaps, vendorFailureMode, maxVendorFailovers, subscriptionToSameFamilyApi, onPinned,
+                continuePartial);
     }
 
     public boolean reviewRequired(String risk) {

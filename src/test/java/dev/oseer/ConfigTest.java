@@ -399,7 +399,7 @@ public final class ConfigTest implements Suite {
         check.eq("runner defaults to direct", "direct", reviewer.runner());
         check.eq("non-visual legacy profile needs no vision capability", null, reviewer.vision());
         check.that("unverified profile is flagged", !reviewer.verified());
-        check.eq("a direct CLI omits the idle bound", null, reviewer.stallTimeout());
+        check.eq("a direct CLI stalls after five quiet minutes by default", java.time.Duration.ofSeconds(300), reviewer.stallTimeout());
         Profile stalledCli = Profile.parse("""
                 version: 1
                 profile: grok-review
