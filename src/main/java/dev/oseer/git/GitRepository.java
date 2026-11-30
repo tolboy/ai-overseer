@@ -464,11 +464,25 @@ public final class GitRepository {
      */
     public void writeWorkingTreePatch(Path dest, WorkingTreeSnapshot baseline)
             throws IOException, InterruptedException {
+        writeWorkingTreePatch(dest, baseline, MAX_PATCH_CHARS);
+    }
+
+    /**
+     * @param maxChars the cap; once the patch reaches it no further untracked file is read,
+     *                 so a writer that left thousands of files does not fill the heap first
+     */
+    public void writeWorkingTreePatch(Path dest, WorkingTreeSnapshot baseline, int maxChars)
+            throws IOException, InterruptedException {
         StringBuilder patch = new StringBuilder();
+        int notRead = 0;
         String base = baseline != null && baseline.head != null ? baseline.head : "HEAD";
         ProcessRunner.Result diff = gitRaw(List.of("diff", "--binary", base));
         patch.append(diff.stdout() == null ? "" : diff.stdout());
         for (String path : changedPaths()) {
+            if (patch.length() >= maxChars) {
+                notRead++;
+                continue;
+            }
             Path file = resolveInside(path);
             if (!Files.isRegularFile(file)) continue;
             ProcessRunner.Result tracked = gitRaw(List.of("ls-files", "--error-unmatch", "--", path));
@@ -490,11 +504,15 @@ public final class GitRepository {
                 patch.append("(unreadable untracked file)\n");
             }
         }
-        if (patch.length() > MAX_PATCH_CHARS) {
+        if (patch.length() > maxChars || notRead > 0) {
             int total = patch.length();
-            patch.setLength(MAX_PATCH_CHARS);
-            patch.append("\n(patch truncated: ").append(total).append(" characters, first ")
-                    .append(MAX_PATCH_CHARS).append(" kept)\n");
+            if (total > maxChars) patch.setLength(maxChars);
+            patch.append("\n(patch truncated: ").append(total).append(" characters read, first ")
+                    .append(Math.min(total, maxChars)).append(" kept");
+            if (notRead > 0) {
+                patch.append("; ").append(notRead).append(" further changed path(s) not read");
+            }
+            patch.append(")\n");
         }
         Path parent = dest.getParent();
         if (parent != null) Files.createDirectories(parent);
