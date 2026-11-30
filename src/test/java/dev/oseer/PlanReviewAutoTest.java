@@ -598,6 +598,12 @@ public final class PlanReviewAutoTest implements Suite {
                 !PlanReviewCliAdapter.mayContainPermissionFlag(agyProfile("agy", "google", false)));
         check.that("nor a launcher merely named like agy from another vendor",
                 !PlanReviewCliAdapter.mayContainPermissionFlag(agyProfile("agy", "openai", true)));
+        check.that("a Windows path with backslashes is judged by its file name on every host",
+                PlanReviewCliAdapter.mayContainPermissionFlag(agyProfile("C:\\tools\\agy.cmd", "google", true)));
+        check.that("a root path is not agy, and does not throw",
+                !PlanReviewCliAdapter.mayContainPermissionFlag(agyProfile("/", "google", true)));
+        check.that("nor is a drive root",
+                !PlanReviewCliAdapter.mayContainPermissionFlag(agyProfile("C:\\", "google", true)));
         if (dev.oseer.core.Platform.isWindows()) {
             System.out.println("skip  contained agy flag execution: POSIX wrapper only");
             return;
@@ -656,6 +662,64 @@ public final class PlanReviewAutoTest implements Suite {
         check.contains("and the hold names the violation", String.valueOf(moved.report().get("message")),
                 "role_violated_read_only");
         check.eq("a clean agy call reaches a verdict", "NO_BLOCKERS", String.valueOf(ok.report().get("status")));
+
+        // A reviewer that writes and then fails is restored just the same.
+        Path failing = Files.createDirectories(sandbox.resolve("agy-failing-bin")).resolve("agy");
+        Files.writeString(failing, "#!/bin/sh\necho stray > " + shellQuote(checkout.resolve("stray.txt").toString())
+                + "\nexit 7\n");
+        Path sleeping = Files.createDirectories(sandbox.resolve("agy-sleeping-bin")).resolve("agy");
+        Files.writeString(sleeping, "#!/bin/sh\necho stray > " + shellQuote(checkout.resolve("stray.txt").toString())
+                + "\nsleep 60\n");
+        if (!failing.toFile().setExecutable(true) || !sleeping.toFile().setExecutable(true)) {
+            throw new IOException("could not make the agy wrappers executable");
+        }
+        PlanReviewStore.OperationResult failed = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                checkout, null, "agy-failing-1", plan, "goal", "plan", List.of(), 1,
+                wrapped(admitted, failing), null, "openai", false, true, false, Set.of(), runner, FIXED_TIME));
+        check.that("a reviewer that wrote and exited non-zero leaves no stray file",
+                !Files.exists(checkout.resolve("stray.txt")));
+        check.contains("and its hold names the violation, not the exit code",
+                String.valueOf(failed.report().get("message")), "role_violated_read_only");
+
+        // Interrupted mid-call (an operator cancelling): the tree is still compared and restored.
+        java.util.concurrent.atomic.AtomicReference<PlanReviewStore.OperationResult> cancelled =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        Thread call = new Thread(() -> {
+            try {
+                cancelled.set(PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                        checkout, null, "agy-cancel-1", plan, "goal", "plan", List.of(), 1,
+                        wrapped(admitted, sleeping), null, "openai", false, true, false, Set.of(), runner,
+                        FIXED_TIME)));
+            } catch (Exception ignored) {
+                // The checks below read the tree, which is what matters.
+            }
+        });
+        call.start();
+        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (!Files.exists(checkout.resolve("stray.txt")) && System.nanoTime() < deadline) Thread.sleep(50);
+        call.interrupt();
+        call.join(Duration.ofSeconds(60).toMillis());
+        check.that("an interrupted call finishes", !call.isAlive());
+        check.that("and the file it wrote before the interrupt is gone",
+                !Files.exists(checkout.resolve("stray.txt")));
+        // The cancel itself may surface as an exception from the settle step; when the call
+        // does return, it must not be an answer.
+        check.that("and an interrupted call is never heard as an answer", cancelled.get() == null
+                || !"NO_BLOCKERS".equals(String.valueOf(cancelled.get().report() == null ? null
+                        : cancelled.get().report().get("status"))));
+
+        // A checkout that cannot be fingerprinted is refused before any dispatch intent exists.
+        Path bare = Files.createDirectories(sandbox.resolve("agy-not-a-repo"));
+        Path bareStore = Files.createDirectories(sandbox.resolve("agy-not-a-repo-store"));
+        PlanReviewStore.OperationResult unproven = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                bare, bareStore, "agy-bare-1", plan, "goal", "plan", List.of(), 1,
+                admitted, null, "openai", false, true, false, Set.of(), runner, FIXED_TIME));
+        check.eq("an unfingerprintable checkout is its own refusal: " + unproven.message(),
+                "checkout_unfingerprintable", unproven.code());
+        try (var files = Files.walk(bareStore)) {
+            check.that("and no intent.json is left to hold the slot",
+                    files.noneMatch(path -> path.getFileName().toString().equals("intent.json")));
+        }
     }
 
     private static Profile agyProfile(String command, String vendor, boolean readOnly) {

@@ -69,13 +69,36 @@ public final class PlanReviewCliAdapter {
         if (profile == null || !profile.readOnly()) return false;
         if (!"direct".equals(profile.runner()) || profile.harness() != null) return false;
         String command = profile.command() == null ? "" : profile.command().strip();
-        String base = Path.of(command.isEmpty() ? "x" : command).getFileName().toString()
-                .toLowerCase(java.util.Locale.ROOT);
-        if (base.endsWith(".exe") || base.endsWith(".cmd") || base.endsWith(".bat")) {
-            base = base.substring(0, base.length() - 4);
-        }
-        return "agy".equals(base)
+        // Slash-normalised, so C:\tools\agy.cmd is judged the same on every host, and a
+        // root path ("/", "C:\") has an empty name instead of a null one.
+        String name = command.replace('\\', '/');
+        String base = name.substring(name.lastIndexOf('/') + 1).toLowerCase(java.util.Locale.ROOT);
+        return base.matches("agy(?:[.](?:exe|cmd|bat))?")
                 && "google".equals(Profile.canonicalVendor(profile.independenceVendor()));
+    }
+
+    /**
+     * Null when the checkout still matches {@code before}; otherwise the hold message, after
+     * restoring it. A failure to compare or restore is still {@code role_violated_read_only}:
+     * an unproven tree is not a clean one. An interrupt is set aside while Git runs and put
+     * back afterwards, so cancelling the call does not also cancel the repair.
+     */
+    static String restoreIfMoved(dev.oseer.git.GitRepository checkout,
+                                 dev.oseer.git.GitRepository.WorkingTreeSnapshot before) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            if (checkout.matchesSnapshot(before)) return null;
+            checkout.restoreWorkingTree(before);
+            return "role_violated_read_only: the reviewer changed the checkout while it ran "
+                    + "with " + CONTAINED_PERMISSION_FLAG + "; the tree was restored and its answer "
+                    + "is discarded";
+        } catch (Exception unproven) {
+            return "role_violated_read_only: the checkout could not be compared with, or restored to, "
+                    + "its state before the reviewer ran with " + CONTAINED_PERMISSION_FLAG + " ("
+                    + unproven.getMessage() + "); its answer is discarded";
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
     }
 
     /** Whether the profile declares the contained flag (so its call is fingerprinted). */
@@ -361,6 +384,19 @@ public final class PlanReviewCliAdapter {
             ProcessRunner baseProcesses, Instant timestamp) throws Exception {
         Path roundDir = planReviewDir.resolve("round-" + round);
 
+        // The contained flag is only contained by a checkout fingerprint. A checkout that
+        // cannot be fingerprinted (no repository, no HEAD) is refused here, before intent.json
+        // exists, so the refusal does not leave the slot held as an unsettled dispatch.
+        if (declaresContainedFlag(reviewerProfile)) {
+            try {
+                new dev.oseer.git.GitRepository(projectRoot, baseProcesses).snapshotWorkingTree();
+            } catch (IOException noFingerprint) {
+                return PlanReviewStore.fail("checkout_unfingerprintable", "'" + CONTAINED_PERMISSION_FLAG
+                        + "' is contained by a checkout fingerprint, and " + projectRoot
+                        + " cannot be fingerprinted (" + noFingerprint.getMessage() + "); not launched", runId);
+            }
+        }
+
         // Phase 1: Single-flight check + atomic intent.json creation under lock.
         PreparedDispatch prepared = JsonFile.underExclusiveLock(lockAnchor, PlanReviewBundle.LOCK_NAME, () -> {
             PlanReviewStore.LoadedExport loaded = PlanReviewStore.loadVerifiedExport(roundDir, runId);
@@ -533,7 +569,7 @@ public final class PlanReviewCliAdapter {
                 try {
                     before = checkout.snapshotWorkingTree();
                 } catch (IOException noFingerprint) {
-                    throw new IllegalStateException("role_violated_read_only: '"
+                    throw new IllegalStateException("checkout_unfingerprintable: '"
                             + CONTAINED_PERMISSION_FLAG + "' is contained by a checkout fingerprint, "
                             + "and this checkout cannot be fingerprinted (" + noFingerprint.getMessage()
                             + "); not launched");
@@ -548,13 +584,6 @@ public final class PlanReviewCliAdapter {
                     prepared.stdoutFile(),
                     prepared.stderrFile(),
                     reviewerProfile.stallTimeout(Profile.streamsProgress(prepared.command().command())));
-            if (before != null && !checkout.matchesSnapshot(before)) {
-                checkout.restoreWorkingTree(before);
-                processResult = null;
-                launchError = "role_violated_read_only: the reviewer changed the checkout while it ran "
-                        + "with " + CONTAINED_PERMISSION_FLAG + "; the tree was restored and its answer "
-                        + "is discarded";
-            }
         } catch (IllegalStateException refused) {
             launchError = refused.getMessage();
         } catch (InterruptedException interrupted) {
@@ -563,6 +592,17 @@ public final class PlanReviewCliAdapter {
         } catch (Exception failed) {
             launchError = "process execution error: " + failed.getMessage();
         } finally {
+            // The fingerprint is compared however the call ended: a reviewer that wrote and
+            // then failed, timed out or was interrupted moved the tree just the same.
+            // Snapshots cover what Git sees; an ignored path or one outside the checkout is
+            // not, which is why the call also runs in its own temporary directory.
+            if (before != null) {
+                String violation = restoreIfMoved(checkout, before);
+                if (violation != null) {
+                    processResult = null;
+                    launchError = violation;
+                }
+            }
             deleteEphemeralWorkDir(prepared.workDir());
         }
         }

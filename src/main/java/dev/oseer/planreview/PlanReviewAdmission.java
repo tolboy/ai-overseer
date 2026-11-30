@@ -90,6 +90,7 @@ public final class PlanReviewAdmission {
                     + "' must use a read-only direct CLI or API runner for plan-review");
         }
         for (String arg : profile.args()) {
+            if (arg == null) continue;
             String flag = arg.strip().toLowerCase(Locale.ROOT).split("=", 2)[0];
             if (PlanReviewCliAdapter.UNSAFE_PERMISSION_FLAGS.contains(flag)) {
                 // The bundled agy-plan-review needs this one flag to read at all; it is
