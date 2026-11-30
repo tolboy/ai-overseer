@@ -34,7 +34,8 @@ public record TaskSpec(
         List<String> manualVerification,
         List<String> priorWriters,
         String mode,
-        AcceptanceEvidence acceptanceEvidence) {
+        AcceptanceEvidence acceptanceEvidence,
+        String baseRef) {
 
     /**
      * Task modes: named presets for the shape of a piece of work, borrowed from the way people
@@ -70,7 +71,7 @@ public record TaskSpec(
                     RunOverride use, List<String> manualVerification, List<String> priorWriters) {
         this(id, goal, nonGoals, risk, scope, checks, acceptance, reproduce, authority, visualQa,
                 budget, maxFixAttempts, timeoutMinutes, reviewAssurance, use, manualVerification,
-                priorWriters, null, null);
+                priorWriters, null, null, null);
     }
 
     public TaskSpec {
@@ -87,7 +88,7 @@ public record TaskSpec(
                     RunOverride use, List<String> manualVerification) {
         this(id, goal, nonGoals, risk, scope, checks, acceptance, reproduce, authority, visualQa,
                 budget, maxFixAttempts, timeoutMinutes, reviewAssurance, use, manualVerification,
-                List.of(), null, null);
+                List.of(), null, null, null);
     }
 
     /**
@@ -162,7 +163,7 @@ public record TaskSpec(
             "version", "id", "goal", "non_goals", "risk", "scope", "checks", "acceptance", "reproduce",
             "authority", "visual_qa", "budgets", "max_fix_attempts", "timeout_minutes",
             "review_assurance", "use", "manual_verification", "prior_writers", "mode",
-            "acceptance_evidence");
+            "acceptance_evidence", "base_ref");
     private static final Set<String> AUTHORITY_KEYS = Set.of("workspace_write", "network", "land");
     private static final Set<String> VISUAL_KEYS =
             Set.of("required", "scenarios", "start", "url", "evidence");
@@ -183,6 +184,13 @@ public record TaskSpec(
         List<String> nonGoals = root.optStringList("non_goals", List.of());
         String risk = root.requireEnum("risk", ProjectConfig.RISK_LEVELS, null);
         String mode = root.requireEnum("mode", MODES, null);
+        // The branch this task's candidate is judged against, when it differs from the
+        // project's: a pull request whose base is another feature branch, say. Without it
+        // every such PR needed its own project.yaml (#34).
+        String baseRef = root.optString("base_ref", null);
+        if (baseRef != null && (baseRef.isBlank() || !RepoPath.isSafeRef(baseRef))) {
+            root.collector().add("base_ref is not a safe git revision name: " + baseRef);
+        }
         if ("refactor".equals(mode) && "low".equals(risk)) {
             root.collector().add("mode: refactor is reviewed work; risk must be medium or high, got low");
         }
@@ -287,7 +295,7 @@ public record TaskSpec(
         if (risk == null && "quick".equals(mode)) risk = "low";
         return new TaskSpec(id, goal, List.copyOf(nonGoals), risk, scope, checks, acceptance, reproduce,
                 authority, visualQa, budget, maxFixAttempts, timeoutMinutes, reviewAssurance, use,
-                manualVerification, List.copyOf(priorWriters), mode, acceptanceEvidence);
+                manualVerification, List.copyOf(priorWriters), mode, acceptanceEvidence, baseRef);
     }
 
     /**
@@ -452,7 +460,7 @@ public record TaskSpec(
                 risk != null ? risk
                         : "refactor".equals(mode) && "low".equals(project.defaultRisk()) ? "medium"
                         : project.defaultRisk(),
-                project.baseRef(),
+                baseRef != null ? baseRef : project.baseRef(),
                 List.copyOf(paths),
                 List.copyOf(baselineCommands),
                 List.copyOf(commands),

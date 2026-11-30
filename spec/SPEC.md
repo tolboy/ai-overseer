@@ -172,6 +172,12 @@ vendors is refused and any other is `independent`. Without it that tree is
 `unknown_preexisting_candidate` and every reading is `unproven`. When non-empty it
 participates in `acceptance_sha256` (sorted, joined by NUL).
 
+Optional task `base_ref: <ref>` overrides the project's `base_ref` for that task: the diff
+base, the blast radius and every role's diff are measured from its merge base. It is for a
+pull request whose base is another feature branch, so one `project.yaml` serves stacked and
+`main`-based PRs alike. It must be a safe revision name, and it is part of
+`acceptance_sha256`. `oseer run --base-ref` still only chooses where a new worktree is cut.
+
 A gate command that cannot run on this machine — the shell cannot find it, Node cannot
 resolve a bare package (`Cannot find module 'x'`, `Cannot find package 'x'`), or a child
 cannot be spawned (`spawn x ENOENT`) — is `gate_environment_error`, at the baseline or

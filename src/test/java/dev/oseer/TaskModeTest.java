@@ -152,6 +152,19 @@ public final class TaskModeTest implements Suite {
         check.eq("choosing no mode removes it from the task", null, next.describe("hello").get("mode"));
         unknown.put("revision", next.describe("hello").get("revision"));
         check.rejects("an unknown mode is refused by the editor", "mode must be one of", () -> editor.preview(unknown));
+
+        // #34: a task may name its own base; without one it inherits the project's.
+        check.eq("a task without base_ref inherits the project's", "HEAD",
+                quick.resolve(lowNoBaseline, "q.yaml").baseRef());
+        TaskSpec stacked = TaskSpec.parse(task("base_ref: origin/feature/parent"), "s.yaml");
+        check.eq("the task records its base", "origin/feature/parent", stacked.baseRef());
+        var stackedResolved = stacked.resolve(lowNoBaseline, "s.yaml");
+        check.eq("a task's base_ref overrides the project's", "origin/feature/parent", stackedResolved.baseRef());
+        check.that("the base a candidate is judged against is part of its acceptance terms",
+                !stackedResolved.acceptanceFingerprint().equals(
+                        TaskSpec.parse(task(""), "t.yaml").resolve(lowNoBaseline, "t.yaml").acceptanceFingerprint()));
+        check.rejects("an unsafe base_ref is refused", "base_ref is not a safe git revision name",
+                () -> TaskSpec.parse(task("base_ref: \"--upload-pack=x\""), "u.yaml"));
     }
 
     private static String task(String extra) {
