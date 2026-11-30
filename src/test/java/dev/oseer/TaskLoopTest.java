@@ -3542,6 +3542,38 @@ public final class TaskLoopTest implements Suite {
                         .filter(step -> "review-second".equals(step.get("stage")))
                         .map(step -> step.get("profile")).toList());
 
+        // Round-2 review M2: an authorized successor that is spent too does not hand the
+        // second opinion back to the first reader on the next hop.
+        Path hop = newProject(sandbox, "infra-switch-hop");
+        writeProfiles(home, sandbox, "infra-switch-hop", 1, 1);
+        writeProfile(home, "loop-review-2", "reviewer", "secondvendor", true,
+                "reviewer", "role, task_id, status, verdict, summary, findings",
+                "quota", sandbox.resolve("infra-switch-hop-review2.count"), 1);
+        writeProfile(home, "loop-review-3", "reviewer", "thirdvendor", true,
+                "reviewer", "role, task_id, status, verdict, summary, findings",
+                "quota", sandbox.resolve("infra-switch-hop-review3.count"), 1);
+        pairedReviewPolicy(home, "confirm");
+        Files.writeString(home.resolve("policy.yaml"), Files.readString(home.resolve("policy.yaml"))
+                .replace("[loop-review, loop-review-2]", "[loop-review, loop-review-2, loop-review-3]"));
+        TaskLoop.Outcome hopAsked = loop(hop, home, "ih1");
+        check.eq("the spent second reader asks to switch",
+                "failover_requires_confirmation", hopAsked.reason());
+        dev.oseer.approval.ApprovalStore hopStore = new dev.oseer.approval.ApprovalStore(hop);
+        hopStore.resolve("ih1", hopStore.read("ih1").updatedAt().toString(), "switch", "operator", "");
+        Continuation.Carried hopCarried = Continuation.continuation(hop, "ih1");
+        check.eq("to the third reader", Map.of("review-second", "loop-review-3"), hopCarried.failover());
+        TaskLoop.Outcome hopped = new TaskLoop(new ProcessRunner())
+                .run(new ConfigLoader().load(hop, "hello"), UserConfig.load(home), "ih2",
+                        false, hopCarried.failover(), hopCarried.continuation());
+        Map<String, Object> nextHop = hopped.summaryReport().get("failover_pending") instanceof Map<?, ?> m
+                ? (Map<String, Object>) m : null;
+        check.that("when the third reader is spent too, the next hop is not the first reader: "
+                        + nextHop,
+                nextHop == null || !"loop-review".equals(nextHop.get("to_profile")));
+        check.that("and the first reader never gives the second opinion",
+                steps(hopped).stream().noneMatch(step -> "review-second".equals(step.get("stage"))
+                        && "loop-review".equals(step.get("profile"))));
+
         // The other direction. The reader objected, the repair it asked for was rate limited,
         // and the objection must still be answered on the retry rather than carried as a pass.
         // The reader keeps objecting: a reader that dropped its P1 on the same bytes would be

@@ -309,11 +309,14 @@ final class WorkflowEngine {
     private StageOutcome runRole(Workflow.Stage stage) throws Exception {
         roles.atStage(stage.name());
         String role = stage.role();
+        // An authorized failover still dispatches the profile the person chose (a pinned
+        // profile resolves without this set), but if that one fails too, the next hop must
+        // not land on a profile that already read this candidate.
         boolean laterOpinion = "reviewer".equals(role)
                 && workflow.stagesFor(role).size() > 1
                 && workflow.rotationPositionOf(stage) > 0
-                && !roles.pinnedForRouting(stage.name(), role)
-                && !roles.hasAuthorizedFailover(stage.name(), role);
+                && (!roles.pinnedForRouting(stage.name(), role)
+                        || roles.hasAuthorizedFailover(stage.name(), role));
         roles.excludingPriorReaders(laterOpinion ? readersThisCandidate : Set.of());
         try {
             return runRoleBody(stage);
