@@ -94,6 +94,13 @@ public final class RunIsolation {
      * live only on disk ({@code .oseer/project.yaml} and {@code .oseer/tasks/}), so a run
      * that isolated would otherwise fail to find the task it was asked to run. Runs and other
      * evidence stay in the tree that created them.
+     *
+     * <p>Only files the worktree lacks are copied, and only {@code project.yaml} and
+     * {@code tasks/*.yaml}. An uncommitted edit to a file the branch already tracks (a raised
+     * budget, an added check) is not carried over, and nothing else under {@code .oseer}, such
+     * as visual QA scenarios, is seeded: commit those before an isolated run, or run with
+     * {@code --in-place}. A task named by a path outside the project is copied in; see
+     * {@link #taskFileIn}.
      */
     public static void seedProjectConfig(Path project, Path worktree) throws IOException {
         Path from = project.toAbsolutePath().normalize();
