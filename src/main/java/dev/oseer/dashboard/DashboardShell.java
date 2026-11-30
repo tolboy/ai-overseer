@@ -119,7 +119,7 @@ final class DashboardShell {
             let next=null;if(e.key==='ArrowRight')next=(i+1)%panels.length;else if(e.key==='ArrowLeft')next=(i-1+panels.length)%panels.length;else if(e.key==='Home')next=0;else if(e.key==='End')next=panels.length-1;
             if(next==null)return;e.preventDefault();history.replaceState(null,'','#tab-'+panels[next]);show(panels[next],true)});
             addEventListener('hashchange',route);
-            const statusText={passed:'{{t:shell.passed}}',failed:'{{t:shell.failed}}',running:'{{t:shell.in_progress}}',skipped:'{{t:shell.skipped}}',unknown:'{{t:next.unknown}}',completed:'{{t:shell.completed}}',pending:'{{t:shell.still_open}}',not_reached:'{{t:shell.not_reached}}',earlier_candidate:'{{t:shell.earlier_candidate}}',finished:'{{t:shell.completed_2}}',stopped:'{{t:shell.stopped_without_results}}',no_summary:'{{t:shell.no_results}}',controller_stopped:'{{t:dash.controller_stopped_agent_unchecked}}'};
+            const statusText={passed:'{{t:shell.passed}}',failed:'{{t:shell.failed}}',running:'{{t:shell.in_progress}}',skipped:'{{t:shell.skipped}}',unknown:'{{t:next.unknown}}',completed:'{{t:shell.completed}}',pending:'{{t:shell.still_open}}',not_reached:'{{t:shell.not_reached}}',earlier_candidate:'{{t:shell.earlier_candidate}}',finished:'{{t:shell.completed_2}}',stopped:'{{t:shell.stopped_without_results}}',no_summary:'{{t:shell.no_results}}',starting:'{{t:shell.starting}}',awaiting_decision:'{{t:shell.ready_for_decision}}',controller_stopped:'{{t:dash.controller_stopped_agent_unchecked}}'};
             const roleText={implementer:'{{t:shell.implementer}}',reviewer:'{{t:shell.review}}',planner:'{{t:shell.planning}}',plan_reviewer:'{{t:shell.plan_review}}',visual_qa:'{{t:shell.visual_qa}}'};
             const money=v=>costText(v,0);
             function duration(ms){if(ms==null)return '—';if(ms<1000)return Math.round(ms)+' {{t:shell.ms}}';if(ms<10000)return (ms/1000).toFixed(1).replace('.',',')+' {{t:next.s}}';const s=Math.round(ms/1000);if(s<60)return s+' {{t:next.s}}';const m=Math.floor(s/60);if(m<60)return m+' {{t:shell.min}} '+(s%60)+' {{t:next.s}}';return Math.floor(m/60)+' {{t:shell.h}} '+(m%60)+' {{t:shell.min}}'}
@@ -136,7 +136,7 @@ final class DashboardShell {
             function drawKpis(){const pending=data.pending_decisions||[],runs=data.runs||[],active=(data.attempts||[]).filter(a=>a.view_state==='running');
             el('kpi-decisions-value').textContent=pending.length;el('kpi-decisions').classList.toggle('attention',pending.length>0);el('kpi-decisions-note').textContent=pending.length?'{{t:shell.list_and_buttons_further_down}}':'{{t:shell.no_open_questions}}';
             const badge=el('tab-overview');let count=badge.querySelector('.count');if(pending.length){if(!count){count=make('span',null,'count');badge.append(count)}count.textContent=pending.length}else if(count)count.remove();
-            el('kpi-active-value').textContent=active.length;el('kpi-active-note').textContent=active.length?active.map(a=>(a.stage??a.role)+' · '+(a.vendor??a.profile)).join(', '):'{{t:shell.no_agents_running}}';
+            const busy=activeKpi(active,runs);el('kpi-active-value').textContent=busy.value;el('kpi-active-note').textContent=busy.note;
             const last=runs[0];el('kpi-last-value').textContent=last?runLabel(last):'—';el('kpi-last-note').textContent=last?(last.task_id??last.run_id)+(last.reason?' · '+last.reason:''):'{{t:shell.no_runs_yet}}';
             const spend=costKpi(runs,active);el('kpi-cost-value').textContent=spend.value;el('kpi-cost-note').textContent=spend.note}
             /*kpi:start*/
@@ -145,17 +145,23 @@ final class DashboardShell {
             // with nothing priced is "no call reported a price", not "all calls priced".
             function costKpi(runs,active){if(!runs.length)return {value:'—',note:''};let cost=0,unpriced=0,priced=0;
             for(const r of runs){const c=Number(r.total_cost_usd??0);cost+=c;unpriced+=Number(r.unpriced_calls??0);if(c>0)priced++}
-            const inflight=(active||[]).length>0||runs.some(r=>r.state==='running');
+            const inflight=(active||[]).length>0||runs.some(r=>r.state==='running'||r.state==='starting');
             const value=unpriced>0&&cost===0?costText(0,unpriced):inflight&&cost===0?'{{t:dash.cost_is_unknown}}':money(cost);
             const tail=unpriced?' · '+unpriced+' {{t:shell.unpriced_call_s_total_is}}':inflight?' · {{t:shell.calls_in_flight_cost_not_final}}':priced?' {{t:shell.all_calls_priced}}':' · {{t:shell.no_call_reported_a_price}}';
             return {value,note:runs.length+' {{t:shell.run_s}}'+tail}}
+            // L7: during model checks and the baseline no vendor is dispatched,
+            // so the card said "0 · No agents running" and the run "no results". A reserved run
+            // whose process is alive is `starting`, and says so.
+            function activeKpi(active,runs){active=active||[];if(active.length)return {value:active.length,note:active.map(a=>(a.stage??a.role)+' · '+(a.vendor??a.profile)).join(', ')};
+            const starting=(runs||[]).filter(r=>r.state==='starting');
+            return {value:0,note:starting.length?'{{t:shell.run_starting_no_agent_yet}} '+starting.map(r=>r.task_id??r.run_id).join(', '):'{{t:shell.no_agents_running}}'}}
+            function runLabel(r){if(r.state==='running')return '{{t:shell.in_progress}}';if(r.state==='starting')return '{{t:shell.starting}}';if(r.state==='controller_stopped')return '{{t:dash.controller_stopped_agent_unchecked}}';if(r.state==='no_summary')return '{{t:shell.no_results}}';if(r.ok===true)return '{{t:shell.ready_for_decision}}';if(r.ok===false)return '{{t:shell.stopped}}';return '—'}
             /*kpi:end*/
-            function runLabel(r){if(r.state==='running')return '{{t:shell.in_progress}}';if(r.state==='controller_stopped')return '{{t:dash.controller_stopped_agent_unchecked}}';if(r.state==='no_summary')return '{{t:shell.no_results}}';if(r.ok===true)return '{{t:shell.ready_for_decision}}';if(r.ok===false)return '{{t:shell.stopped}}';return '—'}
             function strip(steps){const s=make('div',null,'strip');s.setAttribute('aria-hidden','true');for(const step of steps||[]){const i=make('i',null,stepStatus(step));i.title=(step.stage??step.step)+' · '+(statusText[stepStatus(step)]??'');s.append(i)}return s}
             function drawRecent(){const list=el('overview-recent');list.replaceChildren();const runs=(data.runs||[]).slice(0,8);el('overview-recent-empty').hidden=runs.length>0;list.hidden=!runs.length;
             for(const r of runs){const li=make('li');const id=make('div');id.append(make('div',r.task_id??'—','id'),make('div',r.run_id,'sub'));
-            const label=runLabel(r);const cls=r.state==='running'?'chip running':r.ok===true?'chip passed':r.ok===false?'chip failed':'chip unknown';
-            const verdict=make('div');verdict.append(make('span',label,cls),make('div',r.state==='running'?'{{t:shell.agent_running}}':(r.reason??''),'sub'));
+            const label=runLabel(r);const cls=r.state==='running'||r.state==='starting'?'chip running':r.ok===true?'chip passed':r.ok===false?'chip failed':'chip unknown';
+            const verdict=make('div');verdict.append(make('span',label,cls),make('div',r.state==='running'?'{{t:shell.agent_running}}':r.state==='starting'?'{{t:shell.no_agent_dispatched_yet}}':(r.reason??''),'sub'));
             const open=make('button','{{t:dash.timeline}}');open.type='button';open.addEventListener('click',()=>{location.hash='run/'+encodeURIComponent(r.run_id)});
             li.append(id,verdict,strip(r.steps),open);list.append(li)}}
             let detailRun=null,detailJob=null,detailTimer=null,detailGeneration=0;

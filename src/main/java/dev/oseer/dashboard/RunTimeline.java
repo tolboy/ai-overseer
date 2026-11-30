@@ -106,7 +106,8 @@ public final class RunTimeline {
                 steps.add(row);
             }
             result.put("state", running ? "running" : controllerStopped ? "controller_stopped"
-                    : summary != null ? "stopped" : "no_summary");
+                    : summary != null ? "stopped"
+                    : reserved != null && DashboardState.controllerAlive(reserved) ? "starting" : "no_summary");
             if (summary != null) {
                 copyScalar(result, summary, "ok");
                 copyScalar(result, summary, "reason");

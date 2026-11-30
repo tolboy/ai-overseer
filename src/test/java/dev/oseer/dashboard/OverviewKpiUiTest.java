@@ -15,7 +15,8 @@ import java.util.Map;
 
 /**
  * Executes the Overview's KPI functions in Node, without a browser. First live loop run findings:
- * L17 ("all calls priced" at $0 while a subscription call ran).
+ * L17 ("all calls priced" at $0 while a subscription call ran) and L7 ("0 agents" and
+ * "no results" during model checks and the baseline).
  */
 public final class OverviewKpiUiTest implements Suite {
     @Override public String name() { return "overview-kpi-ui"; }
@@ -48,6 +49,12 @@ public final class OverviewKpiUiTest implements Suite {
                 out.nothing=costKpi([{state:'finished',total_cost_usd:0,unpriced_calls:0}],[]);
                 out.priced=costKpi([{state:'finished',total_cost_usd:0.42,unpriced_calls:0}],[]);
                 out.none=costKpi([],[]);
+                out.startingCost=costKpi([{state:'starting'}],[]);
+                out.startingActive=activeKpi([],[{state:'starting',task_id:'s1-01-env-recorder'}]);
+                out.idle=activeKpi([],[{state:'finished',ok:true}]);
+                out.busy=activeKpi([{stage:'implement',vendor:'codex'}],[]);
+                out.startingLabel=runLabel({state:'starting'});
+                out.deadLabel=runLabel({state:'no_summary'});
                 console.log(JSON.stringify(out));
                 """;
         Path scratch = Files.createTempDirectory("oseer-kpi-ui-");
@@ -66,6 +73,14 @@ public final class OverviewKpiUiTest implements Suite {
             check.contains("$0 with nothing priced is not 'all calls priced'", note(data, "nothing"), "no call reported a price");
             check.contains("a priced run still says so", note(data, "priced"), "all calls priced");
             check.eq("no runs, no figure", "—", value(data, "none"));
+            // L7: model checks and baseline, before any vendor.
+            check.contains("a starting run is in flight for the cost card", note(data, "startingCost"), "calls in flight");
+            check.contains("the active card says a run is starting", note(data, "startingActive"), "run starting");
+            check.contains("and names its task", note(data, "startingActive"), "s1-01-env-recorder");
+            check.eq("idle says no agents", "No agents running", note(data, "idle"));
+            check.eq("a dispatched agent is listed", "implement · codex", note(data, "busy"));
+            check.eq("a starting run is labelled starting", "starting", data.get("startingLabel"));
+            check.eq("a dead reservation still has no results", "no results", data.get("deadLabel"));
         } finally {
             Files.deleteIfExists(file);
             Files.deleteIfExists(scratch);

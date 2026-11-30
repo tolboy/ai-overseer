@@ -603,6 +603,10 @@ public final class HomeCorpusTest implements Suite {
         Files.writeString(draftHome.resolve("ledger"), "not-a-directory");
         EvidenceLedger prepared = new EvidenceLedger(draftProject, "do-draft", draftHome);
         prepared.reserveWorkflowRun("hello", Map.of("prepare", "always"));
+        Map<String, Object> reservation = dev.oseer.json.Json.parseObject(Files.readString(
+                draftProject.resolve(".oseer/runs/do-draft/run.json")));
+        check.eq("the reservation names the process that holds it (L7)", ProcessHandle.current().pid(),
+                ((Number) reservation.get("controller_pid")).longValue());
         prepared.markPrepared(1, 0, 0);
         Map<String, Object> drafted = new LinkedHashMap<>();
         drafted.put("ok", true);

@@ -226,6 +226,19 @@ public final class RunTimelineTest implements Suite {
         Files.writeString(liveStep.resolve("view-implementer.json"), Json.write(Map.of("stage", "implement",
                 "view_state", "running", "controller_pid", -1L)));
         check.eq("a dead controller has its own state", "controller_stopped", RunTimeline.read(root, live).get("state"));
+        // L7: reserved, no vendor yet, and its process is alive.
+        String starting = "run-starting";
+        Files.createDirectories(runs.resolve(starting));
+        Files.writeString(runs.resolve(starting + "/run.json"), Json.write(Map.of("run_id", starting, "task_id", "demo",
+                "controller_pid", self.pid(), "controller_started_at", self.info().startInstant().orElseThrow().toString())));
+        check.eq("a reserved run whose process is alive is starting, not 'no results'", "starting",
+                RunTimeline.read(root, starting).get("state"));
+        Files.writeString(runs.resolve(starting + "/run.json"), Json.write(Map.of("run_id", starting, "task_id", "demo",
+                "controller_pid", -1L)));
+        check.eq("a reservation whose process is gone still has no results", "no_summary",
+                RunTimeline.read(root, starting).get("state"));
+        Files.writeString(runs.resolve(starting + "/run.json"), Json.write(Map.of("run_id", starting, "task_id", "demo",
+                "controller_pid", self.pid(), "controller_started_at", self.info().startInstant().orElseThrow().toString())));
         String similar = live + "--second";
         Files.createDirectories(runs.resolve(similar));
         Files.writeString(runs.resolve(similar + "/run.json"), Json.write(Map.of("run_id", similar, "task_id", "demo")));
@@ -307,6 +320,11 @@ public final class RunTimelineTest implements Suite {
             List<?> open = (List<?>) state.get("open_runs");
             check.that("a reserved run without a summary is listed as open", open.stream().anyMatch(r -> live.equals(((Map<?, ?>) r).get("run_id"))));
             check.that("a summarised run is not listed as open", open.stream().noneMatch(r -> id.equals(((Map<?, ?>) r).get("run_id"))));
+            List<?> listed = (List<?>) state.get("runs");
+            check.eq("the overview lists the starting run as starting", "starting", listed.stream()
+                    .map(r -> (Map<?, ?>) r).filter(r -> starting.equals(r.get("run_id")))
+                    .map(r -> r.get("state")).findFirst().orElse(null));
+            check.that("and the reservation's pid is not published", !Json.write(state).contains("controller_pid"));
         }
     }
 

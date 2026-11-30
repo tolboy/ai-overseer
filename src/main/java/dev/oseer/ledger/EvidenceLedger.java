@@ -139,6 +139,12 @@ public final class EvidenceLedger {
         reservation.put("project_id", projectId);
         reservation.put("task_id", taskId);
         reservation.put("reserved_at", Instant.now().toString());
+        // Who holds the reservation, so the dashboard can tell a run that is still in its
+        // model checks or baseline (no vendor dispatched yet) from one whose process died
+        // before it wrote anything (L7). Same pair the live role views carry.
+        ProcessHandle self = ProcessHandle.current();
+        reservation.put("controller_pid", self.pid());
+        self.info().startInstant().ifPresent(at -> reservation.put("controller_started_at", at.toString()));
         if (extra != null) extra.forEach(reservation::put);
         try {
             Files.writeString(marker, Json.writePretty(reservation) + System.lineSeparator(),

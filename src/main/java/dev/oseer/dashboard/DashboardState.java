@@ -141,6 +141,7 @@ final class DashboardState {
                                 open.put("run_id", directoryName);
                                 copyScalar(open, reserved, "task_id");
                                 copyScalar(open, reserved, "reserved_at");
+                                if (controllerAlive(reserved)) open.put("controller_alive", true);
                                 open.put("updated_at", Files.getLastModifiedTime(directory).toInstant().toString());
                                 openRuns.add(open);
                             }
@@ -386,7 +387,7 @@ final class DashboardState {
      * tick as a dead controller, and the run then disappeared from the runs list. A recycled
      * pid starts at a different moment, not a tick later.
      */
-    private static boolean controllerAlive(Map<String, Object> source) {
+    static boolean controllerAlive(Map<String, Object> source) {
         if (!(source.get("controller_pid") instanceof Number pid)) return false;
         var handle = ProcessHandle.of(pid.longValue()).filter(ProcessHandle::isAlive);
         if (handle.isEmpty()) return false;
@@ -433,6 +434,9 @@ final class DashboardState {
             String state = view.get(id);
             if ("running".equals(state)) row.put("state", "running");
             else if ("unknown_controller_stopped".equals(state)) row.put("state", "controller_stopped");
+            // No vendor yet, and the process that reserved the run is alive: model checks,
+            // baseline or reproduction gates. Not "no results" (L7).
+            else if (Boolean.TRUE.equals(open.get("controller_alive"))) row.put("state", "starting");
             else row.put("state", "no_summary");
             runs.add(row);
         }
