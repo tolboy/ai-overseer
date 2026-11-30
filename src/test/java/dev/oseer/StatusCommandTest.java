@@ -42,6 +42,7 @@ public final class StatusCommandTest implements Suite {
             approveInstructionIsPasteable(check, sandbox);
             porcelainIgnoresBare(check);
             statusIncludesNextStepWhenPresent(check, sandbox);
+            activeRunsAreListed(check, sandbox);
         } finally {
             deleteTree(sandbox);
         }
@@ -495,6 +496,84 @@ public final class StatusCommandTest implements Suite {
                     + "): " + result.stderr());
         }
         return Json.parseObject(stdout);
+    }
+
+    /**
+     * #45: thirty seconds into a run, status answered {@code decisions: []} and nothing else.
+     * A reservation whose controller is alive and that has no summary yet is in flight.
+     */
+    private void activeRunsAreListed(Check check, Path sandbox) throws Exception {
+        Path project = sandbox.resolve("in-flight");
+        Files.createDirectories(project.resolve(".oseer/runs"));
+        Files.writeString(project.resolve(".oseer/project.yaml"), "version: 1\nproject: fixture\n");
+        ProcessHandle self = ProcessHandle.current();
+        Map<String, Object> live = new LinkedHashMap<>();
+        live.put("schema_version", 1L);
+        live.put("run_id", "run-live");
+        live.put("task_id", "hello");
+        live.put("reserved_at", Instant.now().minusSeconds(90).toString());
+        live.put("controller_pid", self.pid());
+        live.put("controller_started_at", self.info().startInstant().orElseThrow().toString());
+        Path liveDir = project.resolve(".oseer/runs/run-live");
+        Files.createDirectories(liveDir);
+        Files.createDirectories(project.resolve(".oseer/runs/run-live--implement-1")); // stage dirs are siblings
+        Files.writeString(liveDir.resolve("run.json"), Json.writePretty(live));
+
+        Process gone = new ProcessBuilder(java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-version").redirectErrorStream(true).start();
+        gone.getInputStream().readAllBytes();
+        gone.waitFor();
+        Map<String, Object> dead = new LinkedHashMap<>(live);
+        dead.put("run_id", "run-dead");
+        dead.put("controller_pid", gone.pid());
+        Path deadDir = project.resolve(".oseer/runs/run-dead");
+        Files.createDirectories(deadDir);
+        Files.writeString(deadDir.resolve("run.json"), Json.writePretty(dead));
+
+        Map<String, Object> done = new LinkedHashMap<>(live);
+        done.put("run_id", "run-done");
+        Path doneDir = project.resolve(".oseer/runs/run-done");
+        Files.createDirectories(doneDir);
+        Files.writeString(doneDir.resolve("run.json"), Json.writePretty(done));
+        Files.writeString(doneDir.resolve("task-run.json"), "{\"task_id\":\"hello\",\"ok\":true,\"steps\":[]}");
+
+        var status = dev.oseer.cli.ActiveRuns.status(new StatusCommand(new ProcessRunner()), project,
+                new String[] {"status"});
+        check.eq("status with a run in flight exits 0", 0, status.exit());
+        List<?> active = (List<?>) status.report().get("active_runs");
+        check.eq("only the run whose controller is alive and unfinished is in flight", 1, active.size());
+        Map<?, ?> row = (Map<?, ?>) active.get(0);
+        check.eq("the row names the run", "run-live", row.get("run_id"));
+        check.eq("and its task", "hello", row.get("task_id"));
+        check.eq("and the worktree it lives in", project.toString(), row.get("worktree"));
+        check.that("and how long it has been going", row.get("elapsed_seconds") instanceof Number seconds
+                && seconds.longValue() >= 60);
+        check.eq("and the stage that is running now", "implement",
+                ((Map<?, ?>) row.get("current")).get("stage"));
+        check.eq("decisions are still listed beside it", List.of(), status.report().get("decisions"));
+
+        var one = dev.oseer.cli.ActiveRuns.status(new StatusCommand(new ProcessRunner()), project,
+                new String[] {"status", "run-live"});
+        check.eq("status of a run still working is not unknown_run", 0, one.exit());
+        check.eq("it answers with the live row", "run-live",
+                ((Map<?, ?>) one.report().get("active_run")).get("run_id"));
+        var unknown = dev.oseer.cli.ActiveRuns.status(new StatusCommand(new ProcessRunner()), project,
+                new String[] {"status", "run-missing"});
+        check.eq("a run that does not exist is still unknown_run", "unknown_run", unknown.report().get("code"));
+
+        var timeout = dev.oseer.cli.ActiveRuns.waitFor(project,
+                new String[] {"wait", "--timeout-minutes", "0", "run-live"});
+        check.eq("wait on a live run past its timeout exits 1", 1, timeout.exit());
+        check.eq("and says it timed out", "wait_timeout", timeout.report().get("code"));
+        var settled = dev.oseer.cli.ActiveRuns.waitFor(project, new String[] {"wait", "run-dead"});
+        check.eq("wait on a run whose controller died returns at once", 0, settled.exit());
+        check.eq("with the state it ended in", "no_summary", settled.report().get("state"));
+        var finished = dev.oseer.cli.ActiveRuns.waitFor(project, new String[] {"wait", "run-done"});
+        check.eq("wait on a finished run exits 0", 0, finished.exit());
+        check.eq("wait on a missing run exits 2", 2,
+                dev.oseer.cli.ActiveRuns.waitFor(project, new String[] {"wait", "run-missing"}).exit());
+        check.rejects("wait without a run id is refused", "run id",
+                () -> dev.oseer.cli.ActiveRuns.waitFor(project, new String[] {"wait"}));
     }
 
     private static void git(Path cwd, String... args) throws Exception {

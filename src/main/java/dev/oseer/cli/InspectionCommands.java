@@ -68,11 +68,21 @@ final class InspectionCommands {
         return 0;
     }
 
-    /** Pending and resolved human decisions are Overseer state, not terminal prose. */
+    /**
+     * Pending and resolved human decisions are Overseer state, not terminal prose. Runs still
+     * in flight are listed beside them as {@code active_runs} (#45).
+     */
     static int status(String[] args) throws Exception {
-        StatusCommand.Outcome outcome = new StatusCommand(new ProcessRunner()).run(Path.of("."), args);
-        CliOutput.json(outcome.report());
-        return outcome.ok() ? 0 : 1;
+        ActiveRuns.Result result = ActiveRuns.status(new StatusCommand(new ProcessRunner()), Path.of("."), args);
+        CliOutput.json(result.report());
+        return result.exit();
+    }
+
+    /** {@code oseer wait <run-id>}: see {@link ActiveRuns#waitFor}. */
+    static int waitFor(String[] args) throws Exception {
+        ActiveRuns.Result result = ActiveRuns.waitFor(Path.of("."), args);
+        CliOutput.json(result.report());
+        return result.exit();
     }
 
     private record LedgerOptions(boolean global, boolean compare, boolean text, String projectId,

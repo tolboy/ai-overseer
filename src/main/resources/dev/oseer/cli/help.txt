@@ -201,6 +201,11 @@
                 oseer status [run-id]       show pending/resolved human decisions
                                              --worktrees lists pending decisions across
                                              every worktree of this repository
+                                             active_runs lists runs still in flight (stage,
+                                             role, elapsed); `status <run-id>` shows one
+                oseer wait <run-id> [--timeout-minutes N] [--interval-seconds S]
+                                             block until the run reaches its gate, stops or
+                                             loses its controller; exit 1 on timeout
                 oseer approve <run-id> --decision <choice>
                                              record a decision; never lands changes.
                                              Must be run from the worktree the run lives in.
