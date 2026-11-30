@@ -3511,7 +3511,14 @@ public final class TaskLoopTest implements Suite {
         writeProfile(home, "loop-review-2", "reviewer", "secondvendor", true,
                 "reviewer", "role, task_id, status, verdict, summary, findings",
                 "quota", sandbox.resolve("infra-switch-review2.count"), 1);
+        // The successor is a third reader: the first reader already gave this candidate its
+        // reading, and a second opinion that fails over must not land on it (review finding R4).
+        writeProfile(home, "loop-review-3", "reviewer", "thirdvendor", true,
+                "reviewer", "role, task_id, status, verdict, summary, findings",
+                "review", sandbox.resolve("infra-switch-review3.count"), 1);
         pairedReviewPolicy(home, "confirm");
+        Files.writeString(home.resolve("policy.yaml"), Files.readString(home.resolve("policy.yaml"))
+                .replace("[loop-review, loop-review-2]", "[loop-review, loop-review-2, loop-review-3]"));
         TaskLoop.Outcome asked = loop(switched, home, "is1");
         check.eq("a spent second reader with a successor asks who should read",
                 "failover_requires_confirmation", asked.reason());
@@ -3519,8 +3526,8 @@ public final class TaskLoopTest implements Suite {
         switchStore.resolve("is1", switchStore.read("is1").updatedAt().toString(), "switch",
                 "operator", "");
         Continuation.Carried carried = Continuation.continuation(switched, "is1");
-        check.eq("the switch authorises the named successor",
-                Map.of("review-second", "loop-review"), carried.failover());
+        check.eq("the switch authorises the named successor, not the first reader",
+                Map.of("review-second", "loop-review-3"), carried.failover());
         check.that("and asks the loop to keep what was already judged",
                 carried.continuation().reuseJudgements());
         TaskLoop.Outcome afterSwitch = new TaskLoop(new ProcessRunner())
@@ -3530,7 +3537,7 @@ public final class TaskLoopTest implements Suite {
         check.eq("without paying the writer or the first reader again",
                 Map.of("from", "is1", "stages", List.of("implement", "review")),
                 afterSwitch.summaryReport().get("reused_judgements"));
-        check.eq("the second reading is the successor's", List.of("loop-review"),
+        check.eq("the second reading is the successor's", List.of("loop-review-3"),
                 steps(afterSwitch).stream()
                         .filter(step -> "review-second".equals(step.get("stage")))
                         .map(step -> step.get("profile")).toList());
@@ -3578,6 +3585,9 @@ public final class TaskLoopTest implements Suite {
                 "reviewer", "role, task_id, status, verdict, summary, findings",
                 "quota-once", sandbox.resolve("infra-failover-retry-review2.count"), 2);
         pairedReviewPolicy(home, "confirm");
+        // The successor on offer is the third reader, not the one that already read (R4).
+        Files.writeString(home.resolve("policy.yaml"), Files.readString(home.resolve("policy.yaml"))
+                .replace("[loop-review, loop-review-2]", "[loop-review, loop-review-2, loop-review-3]"));
         TaskLoop.Outcome askedAgain = loop(waited, home, "fr1");
         check.eq("a spent second reader with a successor asks who should read",
                 "failover_requires_confirmation", askedAgain.reason());
