@@ -58,11 +58,13 @@ public final class DirectCliExecutor implements RoleExecutor {
         if (!isolation.evidence().isEmpty()) evidence.put("vendor_isolation", isolation.evidence());
         if (isolation.refusal() != null) {
             evidence.put("failure", isolation.refusal());
+            // Refused before launch: nothing ran, so nothing is charged.
+            evidence.put("vendor_turn_started", false);
             return new Result(false, isolation.refusal(), Duration.ZERO, "", null, evidence);
         }
         if (isolation.command() != built.command()) {
             List<String> sanitized = new java.util.ArrayList<>(built.sanitizedCommand());
-            sanitized.addAll(isolation.command().subList(built.command().size(), isolation.command().size()));
+            sanitized.addAll(Math.min(isolation.insertedAt(), sanitized.size()), isolation.inserted());
             built = new CliCommandBuilder.BuiltCommand(isolation.command(), built.attached(),
                     built.attachmentsOffered(), List.copyOf(sanitized), built.stdinText(), built.deliverabilityCheck());
         }

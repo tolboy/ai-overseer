@@ -57,6 +57,35 @@ public final class GrokIsolationTest implements Suite {
                 """, "codex.yaml"), List.of("codex", "exec"), false);
         check.eq("other vendors are untouched", List.of("codex", "exec"), codex.command());
         check.eq("and get no environment", Map.of(), codex.environment());
+
+        for (String vendor : List.of("xai", "x-ai")) {
+            Profile spelled = Profile.parse("version: 1\nprofile: grok-x\nrole: implementer\nvendor: " + vendor
+                    + "\ncommand: grok\nread_only: false\nargs: [\"--prompt-file\", \"{{prompt_file}}\"]\n", "grok.yaml");
+            check.that("vendor " + vendor + " is the Grok CLI too", GrokIsolation.applies(spelled));
+            check.eq("and is sandboxed like it", "workspace",
+                    after(GrokIsolation.plan(spelled, base, false).command(), "--sandbox"));
+        }
+        Profile launcher = Profile.parse("version: 1\nprofile: grok-x\nrole: reviewer\nvendor: someone\n"
+                + "command: \"C:\\\\tools\\\\grok.exe\"\nread_only: true\nargs: [\"-p\"]\n", "grok.yaml");
+        check.that("a launcher named grok is the Grok CLI whatever vendor it claims", GrokIsolation.applies(launcher));
+
+        var reopened = GrokIsolation.plan(profile("implementer", false, "", ""),
+                List.of("grok", "--sandbox", "workspace", "--sandbox", "off"), false);
+        check.eq("a later --sandbox off overrides an earlier one, so it is refused",
+                "role_sandbox_disabled", reopened.refusal());
+        var dangling = GrokIsolation.plan(profile("implementer", false, "", ""),
+                List.of("grok", "--prompt-file", "/p", "--sandbox"), false);
+        check.eq("a --sandbox with no value is refused, not completed with a second flag",
+                "role_sandbox_disabled", dangling.refusal());
+        var positional = GrokIsolation.plan(profile("implementer", false, "", ""),
+                List.of("grok", "--prompt-file", "/p", "--", "literal"), false);
+        check.eq("injected flags go before --, never into the positional tail",
+                List.of("--", "literal"), positional.command().subList(positional.command().size() - 2,
+                        positional.command().size()));
+        check.eq("and are reported where they went", 3, positional.insertedAt());
+        check.eq("the compat MCP sources are off even when the profile brings its own servers",
+                "0", owned.environment().get("GROK_CURSOR_MCPS_ENABLED"));
+        check.eq("managed too", "0", owned.environment().get("GROK_MANAGED_MCPS_ENABLED"));
     }
 
     private static Profile profile(String role, boolean readOnly, String extraArgs, String extra) {
