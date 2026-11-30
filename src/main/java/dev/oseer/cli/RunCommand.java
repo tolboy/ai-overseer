@@ -83,7 +83,8 @@ final class RunCommand {
             Path worktree = isolation.worktree();
             if (isolation.isolated() && !project.equals(worktree)) {
                 RunIsolation.seedProjectConfig(project, worktree);
-                loaded = loader.load(worktree, args[1]);
+                loaded = loader.load(worktree,
+                        RunIsolation.taskFileIn(project, worktree, loaded.taskFile()).toString());
             }
             root = loaded.root();
             publishExpectedWorktree(root, dryRun);

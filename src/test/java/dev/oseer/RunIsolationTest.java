@@ -33,6 +33,7 @@ public final class RunIsolationTest implements Suite {
             continueStaysWithEvidence(check, sandbox);
             continueJoinsRecordedWorktree(check, sandbox);
             parseFlags(check);
+            absoluteTaskPathRunsInWorktree(check, sandbox);
         } finally {
             // worktrees under the sandbox hold locks; best-effort cleanup is enough.
         }
@@ -152,6 +153,93 @@ public final class RunIsolationTest implements Suite {
         check.rejects("an unknown backend is refused before a run starts",
                 "--isolation must be git, orca",
                 () -> RunIsolation.parseIsolation(new String[] {"run", "demo", "--isolation", "none"}));
+    }
+
+    /**
+     * The dashboard names a task by its absolute path in the checkout it previewed. The run
+     * started through the real CLI must still read the task from the worktree it isolated
+     * into, so its acceptance digest matches a run that named the task by id.
+     */
+    private void absoluteTaskPathRunsInWorktree(Check check, Path sandbox) throws Exception {
+        Path project = repo(sandbox, "absolute-task", true);
+        Path home = Files.createDirectories(sandbox.resolve("absolute-task-home"));
+        Path absolute = project.resolve(".oseer/tasks/demo.yaml").toAbsolutePath();
+        Map<String, Object> byPath = oseer(project, home, "run", absolute.toString(),
+                "--run-id", "abs-1", "--prepare", "off", "--no-wait-for-gate", "--no-orca-gate", "--quiet");
+        check.eq("a run named by absolute path isolates: " + byPath, true, byPath.get("isolated"));
+        Path worktree = Path.of(String.valueOf(byPath.get("worktree")));
+        check.that("into another directory", !worktree.toAbsolutePath().normalize()
+                .equals(project.toAbsolutePath().normalize()));
+        Map<String, Object> byId = oseer(project, home, "run", "demo",
+                "--run-id", "id-1", "--prepare", "off", "--no-wait-for-gate", "--no-orca-gate", "--quiet");
+        check.eq("a run named by id joins the same worktree", worktree.toString(), byId.get("worktree"));
+        Map<String, Object> pathSummary = Json.parseObject(Files.readString(
+                worktree.resolve(".oseer/runs/abs-1/task-run.json")));
+        Map<String, Object> idSummary = Json.parseObject(Files.readString(
+                worktree.resolve(".oseer/runs/id-1/task-run.json")));
+        check.that("the run named by path has an acceptance digest",
+                pathSummary.get("acceptance_sha256") instanceof String);
+        check.eq("which is the one the worktree's own task file gives",
+                idSummary.get("acceptance_sha256"), pathSummary.get("acceptance_sha256"));
+        check.that("and no run evidence lands in the checkout the operator is standing in",
+                !Files.exists(project.resolve(".oseer/runs/abs-1")));
+
+        Path outside = sandbox.resolve("outside-task.yaml");
+        Files.writeString(outside, Files.readString(absolute).replace("id: demo", "id: elsewhere"));
+        Path mapped = RunIsolation.taskFileIn(project, worktree, outside);
+        check.eq("a task file outside the project is copied into the worktree's tasks",
+                worktree.resolve(".oseer/tasks/outside-task.yaml").toAbsolutePath().normalize(), mapped);
+        Files.writeString(outside, "changed\n");
+        check.rejects("and a different file of that name already there is refused, not overwritten",
+                "outside the project",
+                () -> RunIsolation.taskFileIn(project, worktree, outside));
+    }
+
+    /** One real `oseer` process in {@code cwd}; its last stdout line parsed as JSON. */
+    private static Map<String, Object> oseer(Path cwd, Path home, String... args) throws Exception {
+        List<String> command = new ArrayList<>(List.of(javaExecutable(), "-cp", absoluteClassPath(),
+                "dev.oseer.Main"));
+        command.addAll(List.of(args));
+        Path stdout = Files.createTempFile("oseer-run-isolation-out-", ".txt");
+        Path stderr = Files.createTempFile("oseer-run-isolation-err-", ".txt");
+        try {
+            ProcessBuilder builder = new ProcessBuilder(command).directory(cwd.toFile())
+                    .redirectOutput(stdout.toFile()).redirectError(stderr.toFile());
+            builder.environment().put("OSEER_CONFIG_HOME", home.toAbsolutePath().normalize().toString());
+            builder.environment().remove("OSEER_UI_EXPECTED_WORKTREE");
+            builder.environment().remove("OSEER_UI_WORKTREE_FILE");
+            Process process = builder.start();
+            process.getOutputStream().close();
+            if (!process.waitFor(180, java.util.concurrent.TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                throw new IllegalStateException("oseer " + String.join(" ", args) + " timed out");
+            }
+            String out = Files.readString(stdout).strip();
+            int start = out.lastIndexOf("\n{");
+            String json = start >= 0 ? out.substring(start + 1) : out;
+            if (!json.startsWith("{")) {
+                throw new IllegalStateException("oseer " + String.join(" ", args) + " printed no report: "
+                        + out + " / " + Files.readString(stderr));
+            }
+            return Json.parseObject(json);
+        } finally {
+            Files.deleteIfExists(stdout);
+            Files.deleteIfExists(stderr);
+        }
+    }
+
+    private static String javaExecutable() {
+        boolean windows = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
+        return Path.of(System.getProperty("java.home"), "bin", windows ? "java.exe" : "java").toString();
+    }
+
+    private static String absoluteClassPath() {
+        List<String> entries = new ArrayList<>();
+        for (String entry : System.getProperty("java.class.path")
+                .split(java.util.regex.Pattern.quote(java.io.File.pathSeparator))) {
+            if (!entry.isBlank()) entries.add(Path.of(entry).toAbsolutePath().normalize().toString());
+        }
+        return String.join(java.io.File.pathSeparator, entries);
     }
 
     private static RunIsolation.Decision decide(Path project, String taskId, RunIsolation.Request request)

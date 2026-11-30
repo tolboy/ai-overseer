@@ -3,6 +3,7 @@ package dev.oseer.run;
 import dev.oseer.execution.Isolation;
 import dev.oseer.git.GitWorktreeIsolation;
 import dev.oseer.json.Json;
+import dev.oseer.core.Platform;
 import dev.oseer.process.ProcessRunner;
 
 import java.io.IOException;
@@ -108,6 +109,55 @@ public final class RunIsolation {
                 copyIfMissing(task, targetTasks.resolve(task.getFileName()));
             }
         }
+    }
+
+    /**
+     * The task file a run in {@code worktree} should load, given the one the selector named
+     * in {@code project}.
+     *
+     * The dashboard always names a task by its absolute path in the checkout it was
+     * previewed from. Reloading that path after isolating would keep the main checkout's
+     * file: its path is then not {@code .oseer/tasks/<id>.yaml} relative to the worktree, so
+     * the acceptance digest stops matching its config snapshot (and a budget-only edit is no
+     * longer recognised on {@code --continue}), and on Windows a worktree on another drive
+     * cannot even be relativised against it. A file inside the project maps to the same
+     * relative path in the worktree, copied when the worktree does not have it yet. A file
+     * outside the project is copied to {@code .oseer/tasks/} in the worktree, and refused
+     * when a different file of that name is already there.
+     */
+    public static Path taskFileIn(Path project, Path worktree, Path taskFile) throws IOException {
+        Path from = project.toAbsolutePath().normalize();
+        Path to = worktree.toAbsolutePath().normalize();
+        Path task = taskFile.toAbsolutePath().normalize();
+        if (from.equals(to)) return task;
+        Path relative = null;
+        if (task.startsWith(from)) {
+            relative = from.relativize(task);
+        } else {
+            try {
+                Path realFrom = from.toRealPath();
+                Path realTask = task.toRealPath();
+                if (realTask.startsWith(realFrom)) relative = realFrom.relativize(realTask);
+            } catch (IOException unresolvable) {
+                // Not provably inside the project; treat it as an outside file below.
+            }
+        }
+        boolean inside = relative != null;
+        if (!inside) relative = Path.of(".oseer", "tasks", task.getFileName().toString());
+        Path target = to.resolve(relative).normalize();
+        if (!target.startsWith(to)) {
+            throw new IOException("task file " + task + " does not map into the worktree " + to);
+        }
+        if (!Files.exists(target)) {
+            Files.createDirectories(target.getParent());
+            Files.copy(task, target, StandardCopyOption.COPY_ATTRIBUTES);
+        } else if (!inside && Files.mismatch(task, target) != -1) {
+            throw new Isolation.IsolationException("isolation_task_conflict",
+                    "the task file " + task + " is outside the project, and the worktree already has a "
+                            + "different " + Platform.relativePortablePath(to, target)
+                            + ". Move the task into .oseer/tasks/ or remove the worktree's copy.");
+        }
+        return target;
     }
 
     public static boolean isLinkedWorktree(Path project) {
