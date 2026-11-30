@@ -54,6 +54,20 @@ public final class DirectCliExecutor implements RoleExecutor {
         String fingerprintBefore = profile.readOnly() ? git.fingerprint(mergeBase) : null;
 
         CliCommandBuilder.BuiltCommand built = CliCommandBuilder.build(request, runDirectory);
+        GrokIsolation.Plan isolation = GrokIsolation.plan(profile, built.command());
+        if (!isolation.evidence().isEmpty()) evidence.put("vendor_isolation", isolation.evidence());
+        if (isolation.refusal() != null) {
+            evidence.put("failure", isolation.refusal());
+            return new Result(false, isolation.refusal(), Duration.ZERO, "", null, evidence);
+        }
+        if (isolation.command() != built.command()) {
+            List<String> sanitized = new java.util.ArrayList<>(built.sanitizedCommand());
+            sanitized.addAll(isolation.command().subList(built.command().size(), isolation.command().size()));
+            built = new CliCommandBuilder.BuiltCommand(isolation.command(), built.attached(),
+                    built.attachmentsOffered(), List.copyOf(sanitized), built.stdinText(), built.deliverabilityCheck());
+        }
+        ProcessRunner vendorProcesses = isolation.environment().isEmpty()
+                ? processes : processes.withEnvironment(isolation.environment());
         evidence.put("attachments", built.attached());
         evidence.put("attachments_offered", built.attachmentsOffered());
         if (profile.vision() != null) {
@@ -78,7 +92,7 @@ public final class DirectCliExecutor implements RoleExecutor {
         ProcessRunner.Result process;
         try (LiveCliOutput live = LiveCliOutput.follow(stdoutFile, stderrFile, activity)) {
             Objects.requireNonNull(live);
-            process = processes.runVendor(built.command(), request.projectRoot(),
+            process = vendorProcesses.runVendor(built.command(), request.projectRoot(),
                     Duration.ofMinutes(profile.wallClockMinutes()), PREVIEW_BYTES, built.stdinText(),
                     stdoutFile, stderrFile, ProcessRunner.DEFAULT_RAW_BYTES, profile.stallTimeout());
         } catch (ProcessRunner.CaptureException incomplete) {

@@ -615,6 +615,15 @@ already in — including a worktree Overseer made.
 
 A fresh repository needs one commit before Git can create worktrees from it.
 
+A worktree bounds where the writer edits, not what the vendor process can reach. A direct
+`vendor: grok` role is launched with `--sandbox workspace` (a writer) or `--sandbox read-only`
+(a reader) unless its profile already passes `--sandbox`, and with `--deny mcp__*` unless the
+profile declares its own `mcp.config`, so the MCP servers in your `~/.grok/config.toml`, Claude
+and Cursor files are not callable from a role. `--sandbox off` in a profile is refused as
+`role_sandbox_disabled`. Grok has no sandbox on Windows: there the flag is skipped, the role's
+evidence records `sandbox_profile: unavailable`, and the worktree is the only boundary. The
+Grok CLI still starts the user-scope servers it is configured with; they are only uncallable.
+
 **On Windows, if Orca and your vendor CLI run under different local identities**, Git will
 refuse to operate on the checkout until you add one narrow trust entry:
 

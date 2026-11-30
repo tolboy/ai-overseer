@@ -322,6 +322,10 @@ public final class ModelCheck {
             List<String> command = new ArrayList<>();
             command.add(DirectCliExecutor.resolveExecutable(profile.command(), fixture));
             for (String argument : profile.args()) command.add(PromptRenderer.render(argument, values, "check args"));
+            GrokIsolation.Plan isolation = GrokIsolation.plan(profile, command);
+            if (isolation.refusal() != null) return failure("check_" + isolation.refusal());
+            command = new ArrayList<>(isolation.command());
+            if (!isolation.environment().isEmpty()) clean = clean.withEnvironment(isolation.environment());
             if (Boolean.FALSE.equals(DirectCliExecutor.deliverabilityCheck(command).get("deliverable")))
                 return failure("check_prompt_undeliverable");
             ProcessRunner.Result response;

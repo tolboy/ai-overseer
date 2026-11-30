@@ -18,6 +18,7 @@ that exists in code but has never been run live says so.
   identities and imported Windows vault references remain supported.
 
 ### Fixed
+- A headless Grok role no longer runs with the operator's MCP servers and no sandbox. A direct `vendor: grok` role gets `--sandbox workspace` (writer) or `--sandbox read-only` unless the profile chose one, `--deny mcp__*` unless it declares its own `mcp.config`, and Claude/Cursor/Codex/managed MCP discovery off in the child; `--sandbox off` is refused as `role_sandbox_disabled`. Model-check pings get the same. Windows has no Grok sandbox, so there the flag is skipped and evidence says `sandbox_profile: unavailable`. User-scope servers are still spawned by the CLI, only uncallable. Not yet run live. Suite `grok isolation`.
 
 - `oseer run` isolates like `oseer do`: it cuts a `git worktree` (or an Orca worktree when
   Orca is running) and refuses rather than editing the checkout you are standing in.

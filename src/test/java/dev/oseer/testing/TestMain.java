@@ -51,6 +51,7 @@ public final class TestMain {
                 new dev.oseer.run.PullRequestCommandTest(),
                 new dev.oseer.DoCommandTest(),
                 new dev.oseer.RunIsolationTest(),
+                new dev.oseer.GrokIsolationTest(),
                 new dev.oseer.PlannerTest(),
                 new dev.oseer.PreparationHardeningTest(),
                 new dev.oseer.run.PreparationAccountingTest(),
