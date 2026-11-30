@@ -148,7 +148,6 @@ final class RunBudget {
 
     Long maxTokens() { return maxTokens; }
 
-    /** Whether the token ceiling saw every charged call of this run. */
     /** Calls of the whole chain, earlier runs included, that reported no token count. */
     long chainUnmetered() { return inherited.unmeteredCalls() + unmetered; }
 
