@@ -236,6 +236,21 @@ final class LoopSettlement {
         return null;
     }
 
+    /** Which limits moved between the two runs, in words: "call ceiling 4 -> 6, ...". */
+    static String budgetMoves(Map<?, ?> budgetOnly) {
+        java.util.List<String> moved = new java.util.ArrayList<>();
+        String[][] limits = {
+                {"max_role_runs", "call ceiling"}, {"max_cost_usd", "cost ceiling"},
+                {"max_tokens", "token ceiling"}, {"max_elapsed_minutes", "time ceiling"}};
+        for (String[] limit : limits) {
+            Object before = budgetOnly.get("prior_" + limit[0]);
+            Object now = budgetOnly.get("now_" + limit[0]);
+            if (java.util.Objects.equals(String.valueOf(before), String.valueOf(now))) continue;
+            moved.add(limit[1] + " " + (before == null ? "none" : before) + " -> " + (now == null ? "none" : now));
+        }
+        return String.join(", ", moved);
+    }
+
     private static String buildHumanGateVerdict(Map<String, Object> summary,
                                                 List<Map<String, Object>> steps,
                                                 List<String> stale) {
@@ -250,10 +265,10 @@ final class LoopSettlement {
                     .append(reused.get("from"))
                     .append(" and neither the source nor the contract has changed since");
             if (summary.get("contract_change_budget_only") instanceof Map<?, ?> budgetOnly) {
-                verdict.append(" — except its call ceiling, raised from ")
-                        .append(budgetOnly.get("prior_max_role_runs")).append(" to ")
-                        .append(budgetOnly.get("now_max_role_runs"))
-                        .append(", which is not part of what the work is judged by");
+                verdict.append(" — except its budget");
+                String moved = budgetMoves(budgetOnly);
+                if (!moved.isEmpty()) verdict.append(" (").append(moved).append(")");
+                verdict.append(", which is not part of what the work is judged by");
             }
         }
         if (!stale.isEmpty()) {

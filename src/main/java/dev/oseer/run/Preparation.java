@@ -70,7 +70,15 @@ public final class Preparation {
             double costUsd,
             int unpriced,
             Map<String, Object> planReview,
-            List<Map<String, Object>> calls) {
+            List<Map<String, Object>> calls,
+            long tokens,
+            int unmetered) {
+
+        public Outcome(boolean ok, String code, String message, RoleRunner.Outcome role,
+                       TaskDraft.Written written, int roleRuns, double costUsd, int unpriced,
+                       Map<String, Object> planReview, List<Map<String, Object>> calls) {
+            this(ok, code, message, role, written, roleRuns, costUsd, unpriced, planReview, calls, 0, 0);
+        }
 
         public Outcome(boolean ok, String code, String message, RoleRunner.Outcome role,
                        TaskDraft.Written written, int roleRuns, double costUsd, int unpriced,
@@ -92,9 +100,19 @@ public final class Preparation {
 
     public record PlannerLimits(TaskSpec.Budget budget, long timeoutMinutes) {}
 
-    record Spend(int runs, double cost, int unpriced) {
+    /**
+     * @param tokens    input plus output tokens the calls reported
+     * @param unmetered calls that reported neither a price nor a token count, so a token
+     *                  ceiling cannot be said to have bound them
+     */
+    record Spend(int runs, double cost, int unpriced, long tokens, int unmetered) {
+        Spend(int runs, double cost, int unpriced) {
+            this(runs, cost, unpriced, 0, 0);
+        }
+
         Spend plus(Spend other) {
-            return new Spend(runs + other.runs, cost + other.cost, unpriced + other.unpriced);
+            return new Spend(runs + other.runs, cost + other.cost, unpriced + other.unpriced,
+                    tokens + other.tokens, unmetered + other.unmetered);
         }
     }
 
@@ -346,7 +364,8 @@ public final class Preparation {
             } catch (IllegalStateException unconfigured) {
                 return new Outcome(false, "role_unresolved", String.valueOf(unconfigured.getMessage()),
                         null, null, spent.runs, spent.cost, spent.unpriced,
-                        PlanReviewCoordinator.planReview(reviewRounds));
+                        PlanReviewCoordinator.planReview(reviewRounds), List.copyOf(calls),
+                        spent.tokens, spent.unmetered);
             }
             spent = spent.plus(account(outcome));
             noteCall("planner", protocolAttempts + redrafts + 1, outcome);
@@ -676,7 +695,7 @@ public final class Preparation {
                          TaskDraft.Written written, Spend spent, Map<String, Object> planReview) {
         if (!ok) workspace.state(Workspace.State.WAITING_FOR_HUMAN);
         return new Outcome(ok, code, message, role, written, spent.runs, spent.cost, spent.unpriced,
-                planReview, List.copyOf(calls));
+                planReview, List.copyOf(calls), spent.tokens, spent.unmetered);
     }
 
     private void noteCall(String role, int attempt, RoleRunner.Outcome outcome) {

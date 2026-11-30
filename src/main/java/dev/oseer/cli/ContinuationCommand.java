@@ -203,9 +203,10 @@ public final class ContinuationCommand {
                 }
                 new EvidenceLedger(root, nextId, user.home())
                         .markPrepared(prepared.roleRuns(), prepared.costUsd(), prepared.unpriced(),
-                                null);
+                                prepared.tokens(), prepared.unmetered(), null);
                 preparation = new TaskLoop.Preparation("always", true, prepared.roleRuns(),
-                        prepared.costUsd(), prepared.unpriced(), true);
+                        prepared.costUsd(), prepared.unpriced(), true,
+                        prepared.tokens(), prepared.unmetered());
                 // Reload: the redraft may have rewritten the contract.
                 loaded = new ConfigLoader().load(root, resolved.taskId());
             }

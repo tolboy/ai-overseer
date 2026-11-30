@@ -234,6 +234,15 @@ final class ContinuationEvidence {
             allowed.put("now_max_role_runs", summary.get("budget_max_role_runs"));
             allowed.put("prior_max_cost_usd", prior.get("budget_max_cost_usd"));
             allowed.put("now_max_cost_usd", summary.get("budget_max_cost_usd"));
+            if (prior.get("budget_max_tokens") != null || summary.get("budget_max_tokens") != null) {
+                allowed.put("prior_max_tokens", prior.get("budget_max_tokens"));
+                allowed.put("now_max_tokens", summary.get("budget_max_tokens"));
+            }
+            if (prior.get("budget_max_elapsed_minutes") != null
+                    || summary.get("budget_max_elapsed_minutes") != null) {
+                allowed.put("prior_max_elapsed_minutes", prior.get("budget_max_elapsed_minutes"));
+                allowed.put("now_max_elapsed_minutes", summary.get("budget_max_elapsed_minutes"));
+            }
             allowed.put("acceptance_sha256", acceptanceHash);
             // Recorded, not merely permitted. Whoever accepts this candidate is told that a
             // verdict was carried across an edited contract, and exactly which numbers moved.

@@ -199,6 +199,15 @@ public final class EvidenceLedger {
      */
     public void markPrepared(int roleRuns, double costUsd, int unpriced,
                              Map<String, Object> compiledPlan) throws IOException {
+        markPrepared(roleRuns, costUsd, unpriced, 0, 0, compiledPlan);
+    }
+
+    /**
+     * As {@link #markPrepared(int, double, int, Map)}, with the tokens the preparation calls
+     * reported and how many reported none, so a token ceiling counts the planner too.
+     */
+    public void markPrepared(int roleRuns, double costUsd, int unpriced, long tokens, int unmetered,
+                             Map<String, Object> compiledPlan) throws IOException {
         Path marker = runDirectory.resolve("run.json");
         if (!Files.isRegularFile(marker)) {
             throw new IOException("cannot mark preparation: run id is not reserved");
@@ -208,6 +217,8 @@ public final class EvidenceLedger {
         reservation.put("preparation_role_runs", (long) Math.max(0, roleRuns));
         reservation.put("preparation_cost_usd", costUsd);
         reservation.put("preparation_unpriced", (long) Math.max(0, unpriced));
+        if (tokens > 0) reservation.put("preparation_tokens", tokens);
+        if (unmetered > 0) reservation.put("preparation_unmetered", (long) unmetered);
         Map<String, Object> estimate = null;
         if (compiledPlan != null) {
             Object reserved = reservation.get("budget_plan");

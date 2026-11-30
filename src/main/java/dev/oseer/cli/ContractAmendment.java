@@ -124,6 +124,8 @@ public final class ContractAmendment {
             reserved.put("role_runs", (long) Preparation.mostAmendmentCalls(env.user()));
             reserved.put("cost_usd", 0.0);
             reserved.put("unpriced_calls", (long) Preparation.mostAmendmentCalls(env.user()));
+            // Reserved calls have reported no tokens yet: a token ceiling cannot vouch for them.
+            reserved.put("unmetered_calls", (long) Preparation.mostAmendmentCalls(env.user()));
             reserved.put("gaps", ids);
             // Created, never replaced: one amendment per run is paid, whoever else gets here.
             try {
@@ -151,6 +153,8 @@ public final class ContractAmendment {
             settled.put("role_runs", (long) amended.roleRuns());
             settled.put("cost_usd", amended.costUsd());
             settled.put("unpriced_calls", (long) amended.unpriced());
+            settled.put("tokens", amended.tokens());
+            settled.put("unmetered_calls", (long) amended.unmetered());
             settled.put("elapsed_seconds", Math.max(0L, (env.clock.nowMillis() - started) / 1000L));
             settled.put("gaps", ids);
             Files.writeString(receipt, Json.write(settled));

@@ -99,6 +99,8 @@ final class PlanReviewCoordinator {
         int runs = 0;
         double cost = 0;
         int unpriced = 0;
+        long tokens = 0;
+        int unmetered = 0;
         Object attempts = outcome.details() == null ? null : outcome.details().get("vendor_attempts");
         if (attempts instanceof List<?> list && !list.isEmpty()) {
             for (Object item : list) {
@@ -108,6 +110,10 @@ final class PlanReviewCoordinator {
                 Object usd = map.get("cost_usd");
                 if (usd instanceof Number number) cost += number.doubleValue();
                 else unpriced++;
+                // As RunBudget.settleAttempt counts them, so a ceiling reads the same total.
+                Long reported = RoleRunner.attemptTokens(map.get("tokens"));
+                if (reported != null) tokens += Math.max(0, reported);
+                else if (!(usd instanceof Number)) unmetered++;
             }
         } else if (outcome.details() != null) {
             if (Boolean.FALSE.equals(outcome.details().get("budget_charged"))) {
@@ -117,11 +123,15 @@ final class PlanReviewCoordinator {
             Object usd = outcome.details().get("cost_usd");
             if (usd instanceof Number number) cost += number.doubleValue();
             else unpriced++;
+            Long reported = RoleRunner.attemptTokens(outcome.details().get("tokens"));
+            if (reported != null) tokens += Math.max(0, reported);
+            else if (!(usd instanceof Number)) unmetered++;
         } else if (outcome.profile() != null) {
             runs = 1;
             unpriced = 1;
+            unmetered = 1;
         }
-        return new Preparation.Spend(runs, cost, unpriced);
+        return new Preparation.Spend(runs, cost, unpriced, tokens, unmetered);
     }
 
     static Map<String, Object> artifactOf(RoleRunner.Outcome outcome, String role) {

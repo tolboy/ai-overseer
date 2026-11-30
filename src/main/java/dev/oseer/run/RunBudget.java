@@ -149,7 +149,14 @@ final class RunBudget {
     Long maxTokens() { return maxTokens; }
 
     /** Whether the token ceiling saw every charged call of this run. */
-    boolean tokenCeilingBinding() { return maxTokens != null && unmetered == 0; }
+    /** Calls of the whole chain, earlier runs included, that reported no token count. */
+    long chainUnmetered() { return inherited.unmeteredCalls() + unmetered; }
+
+    /**
+     * True when the token ceiling saw every call of the chain. An earlier run's call that
+     * reported nothing is outside the count as much as one of this run's.
+     */
+    boolean tokenCeilingBinding() { return maxTokens != null && chainUnmetered() == 0; }
 
 
     double unpricedCharge() { return unpricedCharge; }
@@ -203,9 +210,17 @@ final class RunBudget {
      * not free. A reservation is never given back: see {@link #requireRoleRun}.
      */
     void alreadySpent(int priorRuns, double priorCost, int priorUnpriced) {
+        alreadySpent(priorRuns, priorCost, priorUnpriced, 0, 0);
+    }
+
+    /** As {@link #alreadySpent(int, double, int)}, with the tokens those calls reported. */
+    void alreadySpent(int priorRuns, double priorCost, int priorUnpriced,
+                      long priorTokens, int priorUnmetered) {
         this.runs = Math.max(0, priorRuns);
         this.spent = Math.max(0, priorCost);
         this.unpriced = Math.max(0, priorUnpriced);
+        this.tokens = Math.max(0, priorTokens);
+        this.unmetered = Math.max(0, priorUnmetered);
     }
 
     /**
@@ -252,7 +267,8 @@ final class RunBudget {
         if (maxTokens != null && chainTokens() >= maxTokens) {
             throw new ExceededException("max_tokens", "max_tokens of " + maxTokens
                     + " reached, the vendors reported " + chainTokens() + " tokens" + earlier
-                    + (unmetered > 0 ? " (" + unmetered + " call(s) reported no token count and are not in it)" : ""));
+                    + (chainUnmetered() > 0 ? " (" + chainUnmetered()
+                            + " call(s) reported no token count and are not in it)" : ""));
         }
         // Under a strict cap the reported spend plus the worst case of every call still
         // owed has to fit, so the last call cannot be the one that overruns. A repair is
