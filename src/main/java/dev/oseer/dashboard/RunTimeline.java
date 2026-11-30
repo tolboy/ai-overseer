@@ -105,9 +105,12 @@ public final class RunTimeline {
                 if ("controller_stopped".equals(row.get("status"))) controllerStopped = true;
                 steps.add(row);
             }
+            boolean alive = summary == null && reserved != null && DashboardState.controllerAlive(reserved);
+            // Alive with steps already on disk is between stages, not back at the start.
             result.put("state", running ? "running" : controllerStopped ? "controller_stopped"
                     : summary != null ? "stopped"
-                    : reserved != null && DashboardState.controllerAlive(reserved) ? "starting" : "no_summary");
+                    : alive && !steps.isEmpty() ? "running"
+                    : alive ? "starting" : "no_summary");
             if (summary != null) {
                 copyScalar(result, summary, "ok");
                 copyScalar(result, summary, "reason");
@@ -188,8 +191,9 @@ public final class RunTimeline {
         // L26: the summary exists once the loop reached its gate, so `state`
         // said `finished` while the run was still waiting for a person. A client reading
         // `state` must not see a closed run while decision.json is pending.
-        if ("finished".equals(result.get("state")) && decisionRecord != null
-                && "pending".equals(decisionRecord.get("state"))) {
+        // A preflight stop writes task-run.json without steps and a pending decision too.
+        if (("finished".equals(result.get("state")) || "stopped".equals(result.get("state")))
+                && decisionRecord != null && "pending".equals(decisionRecord.get("state"))) {
             result.put("state", AWAITING_DECISION);
         }
         result.put("observed_at", Instant.now().toString());

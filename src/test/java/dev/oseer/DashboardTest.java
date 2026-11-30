@@ -212,6 +212,8 @@ public final class DashboardTest implements Suite {
             check.contains("UI treats configured fields as text", page.body(), "td.textContent");
             check.contains("runs section is on the page", page.body(), "Запуски");
             check.contains("one cost formatter for every cost on the page", page.body(), "function costText(usd,unpriced)");
+            check.contains("a starting run's detail keeps polling until agents appear", page.body(),
+                    "const unsettled=d=>d.state==='running'||d.state==='starting'||");
             check.contains("a zero total with unpriced calls is not a dollar amount", page.body(), "amount===0");
             check.contains("a stage that never ran is not still open", page.body(), "не достигнута");
             check.contains("a timed-out call can say it may be billed", page.body(), "может быть списано");

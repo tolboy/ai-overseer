@@ -185,7 +185,7 @@ final class DashboardShell {
             tr.append(td);t.append(tr)}parent.append(t)}
             function drawDetail(d){el('run-detail-title').textContent=(d.task_id??'—')+' · '+d.run_id;const state=el('run-detail-state');
             const causes=(d.stop_causes||[]).map(c=>[c.stage,c.profile,c.http_status?'HTTP '+c.http_status:null,c.code].filter(Boolean).join(' · ')).join(' → ');
-            const verdict=(d.state==='finished'||d.state==='awaiting_decision')?(d.ok===true?'{{t:shell.ready_for_decision}}':'{{t:shell.stopped}}: '+(causes||d.reason||'—')):statusText[d.state]??d.state;state.textContent=verdict;state.className='chip '+(d.state==='running'?'running':d.ok===true?'passed':d.ok===false?'failed':'unknown');
+            const verdict=(d.state==='finished'||d.state==='awaiting_decision')?(d.ok===true?'{{t:shell.ready_for_decision}}':'{{t:shell.stopped}}: '+(causes||d.reason||'—')):statusText[d.state]??d.state;state.textContent=verdict;state.className='chip '+(d.state==='running'||d.state==='starting'?'running':d.ok===true?'passed':d.ok===false?'failed':'unknown');
             const facts=el('run-detail-facts');facts.replaceChildren();const fact=(k,v)=>{const s=make('span',k+' ');s.append(make('b',v));facts.append(s)};const t=d.totals||{};
             fact('{{t:dash.time}}',duration(t.duration_ms)+(t.duration_complete?'':' {{t:shell.incomplete}}'));fact('{{t:dash.cost}}',costText(t.cost_usd_known,t.unpriced_calls??t.unpriced_steps)+(t.may_be_billed?' · {{t:dash.may_be_billed}}':''));
             if(d.mode)fact('{{t:next.mode}}',d.mode);if(d.risk)fact('{{t:dash.risk}}',d.risk);if(d.role_runs!=null)fact('{{t:shell.role_calls}}',String(d.role_runs));if(d.open_blocking_findings!=null)fact('{{t:dash.blockers}}',String(d.open_blocking_findings));if(Array.isArray(d.unverified_findings)&&d.unverified_findings.length)fact('{{t:shell.unverified_findings}}',String(d.unverified_findings.length));
@@ -205,7 +205,7 @@ final class DashboardShell {
             if(s.scope_violations)li.append(make('div','{{t:shell.scope_violations}} '+s.scope_violations,'code'));commandsTable(li,s.commands);drawEvidence(li,s.evidence_dir,s.evidence);list.append(li)}
             if(!(d.steps||[]).length)list.append(make('li','{{t:shell.no_steps_yet}}','unknown'));
             el('run-detail-status').textContent=(unsettled(d)?'{{t:shell.refreshes_every_2_seconds}} ':'')+'{{t:next.read}} '+new Date(d.observed_at).toLocaleTimeString()}
-            const unsettled=d=>d.state==='running'||d.state==='no_summary';
+            const unsettled=d=>d.state==='running'||d.state==='starting'||d.state==='no_summary';
             async function loadRun(){const generation=detailGeneration,id=detailRun;if(!id)return;
             try{const r=await fetch('/api/runs/'+encodeURIComponent(id)+(detailJob?'?job='+encodeURIComponent(detailJob):''),{cache:'no-store'});if(generation!==detailGeneration)return;if(!r.ok){el('run-detail-status').textContent=r.status===404?'{{t:shell.run_not_found}}':'{{t:shell.run_data_unavailable}}';return}
             const d=await r.json();if(generation!==detailGeneration)return;drawDetail(d);if(unsettled(d))detailTimer=setTimeout(loadRun,2000)}

@@ -462,8 +462,10 @@ final class DashboardState {
     private static void foldOpenRuns(List<Map<String, Object>> runs, List<Map<String, Object>> openRuns,
                                       List<Map<String, Object>> attempts) {
         Map<String, String> view = new HashMap<>();
+        java.util.Set<String> dispatched = new java.util.HashSet<>();
         for (Map<String, Object> attempt : attempts) {
             if (!(attempt.get("workflow_run_id") instanceof String id) || id.isBlank()) continue;
+            dispatched.add(id);
             String state = String.valueOf(attempt.get("view_state"));
             if ("running".equals(state)) view.put(id, "running");
             else if ("unknown_controller_stopped".equals(state)) {
@@ -480,6 +482,12 @@ final class DashboardState {
             String state = view.get(id);
             if ("running".equals(state)) row.put("state", "running");
             else if ("unknown_controller_stopped".equals(state)) row.put("state", "controller_stopped");
+            // Between stages (an agent finished, gates or the next dispatch are under way) the
+            // controller is alive and has already dispatched: that run is running, not back
+            // to starting.
+            else if (Boolean.TRUE.equals(open.get("controller_alive")) && dispatched.contains(id)) {
+                row.put("state", "running");
+            }
             // No vendor yet, and the process that reserved the run is alive: model checks,
             // baseline or reproduction gates. Not "no results" (L7).
             else if (Boolean.TRUE.equals(open.get("controller_alive"))) row.put("state", "starting");
