@@ -174,7 +174,7 @@ final class DashboardShell {
             tr.append(td);t.append(tr)}parent.append(t)}
             function drawDetail(d){el('run-detail-title').textContent=(d.task_id??'—')+' · '+d.run_id;const state=el('run-detail-state');
             const causes=(d.stop_causes||[]).map(c=>[c.stage,c.profile,c.http_status?'HTTP '+c.http_status:null,c.code].filter(Boolean).join(' · ')).join(' → ');
-            const verdict=d.state==='finished'?(d.ok===true?'{{t:shell.ready_for_decision}}':'{{t:shell.stopped}}: '+(causes||d.reason||'—')):statusText[d.state]??d.state;state.textContent=verdict;state.className='chip '+(d.state==='running'?'running':d.ok===true?'passed':d.ok===false?'failed':'unknown');
+            const verdict=(d.state==='finished'||d.state==='awaiting_decision')?(d.ok===true?'{{t:shell.ready_for_decision}}':'{{t:shell.stopped}}: '+(causes||d.reason||'—')):statusText[d.state]??d.state;state.textContent=verdict;state.className='chip '+(d.state==='running'?'running':d.ok===true?'passed':d.ok===false?'failed':'unknown');
             const facts=el('run-detail-facts');facts.replaceChildren();const fact=(k,v)=>{const s=make('span',k+' ');s.append(make('b',v));facts.append(s)};const t=d.totals||{};
             fact('{{t:dash.time}}',duration(t.duration_ms)+(t.duration_complete?'':' {{t:shell.incomplete}}'));fact('{{t:dash.cost}}',costText(t.cost_usd_known,t.unpriced_calls??t.unpriced_steps)+(t.may_be_billed?' · {{t:dash.may_be_billed}}':''));
             if(d.mode)fact('{{t:next.mode}}',d.mode);if(d.risk)fact('{{t:dash.risk}}',d.risk);if(d.role_runs!=null)fact('{{t:shell.role_calls}}',String(d.role_runs));if(d.open_blocking_findings!=null)fact('{{t:dash.blockers}}',String(d.open_blocking_findings));if(Array.isArray(d.unverified_findings)&&d.unverified_findings.length)fact('{{t:shell.unverified_findings}}',String(d.unverified_findings.length));
@@ -182,7 +182,7 @@ final class DashboardShell {
             const stages=el('run-detail-stages');stages.replaceChildren();for(const s of d.workflow||[]){const c=make('span',s.stage+(s.state?' · '+(statusText[s.state]??s.state):''),'chip '+(s.state??''));if(s.reason)c.title=s.reason;stages.append(c)}
             const base=el('run-detail-baseline');base.replaceChildren();const b=d.baseline||{};
             if(b.required){const p=make('p',null,'note');p.textContent='{{t:shell.pre_task_baseline}} '+(b.baseline_ok===true?'{{t:shell.passing}}':b.baseline_ok===false?'{{t:shell.failing_no_vendors_were_called}}':'{{t:shell.not_recorded}}')+(b.baseline_reused_from?' {{t:shell.reused_from}} '+b.baseline_reused_from+')':'')+(b.declared?' · '+b.declared.join(', '):'')+'{{t:shell.a_failing_check_that_passed}}';base.append(p)}
-            else if(d.state==='finished'){base.append(make('p','{{t:shell.no_baseline_declared_defaults_baseline}}','note'))}
+            else if(d.state==='finished'||d.state==='awaiting_decision'){base.append(make('p','{{t:shell.no_baseline_declared_defaults_baseline}}','note'))}
             const next=el('run-detail-next');next.hidden=!d.next_step;next.textContent=d.next_step?'{{t:shell.next_step}} '+d.next_step:'';
             const list=el('run-detail-steps');list.replaceChildren();
             for(const s of d.steps||[]){const st=stepStatus(s);const li=make('li',null,st);const head=make('div',null,'head');head.append(make('strong',s.stage??s.step??'—'),make('span',s.kind==='gate'?'{{t:shell.check}}':'{{t:shell.role}}','chip'),make('span',statusText[st]??st,'chip '+st));

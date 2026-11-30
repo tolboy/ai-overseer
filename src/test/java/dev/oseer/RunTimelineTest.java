@@ -129,6 +129,16 @@ public final class RunTimelineTest implements Suite {
 
         Map<String, Object> timeline = RunTimeline.read(root, id);
         check.eq("a summarised run is finished", "finished", timeline.get("state"));
+        // L26: the gate's summary exists while the question is still open.
+        Path decisionFile = runs.resolve(id + "/decision.json");
+        Files.writeString(decisionFile, Json.write(Map.of("state", "pending", "kind", "success",
+                "options", List.of("accept", "reject"))));
+        check.eq("a run whose decision is pending is not reported as finished", "awaiting_decision",
+                RunTimeline.read(root, id).get("state"));
+        Files.writeString(decisionFile, Json.write(Map.of("state", "resolved", "kind", "success",
+                "decision", "accept")));
+        check.eq("once decided it is finished", "finished", RunTimeline.read(root, id).get("state"));
+        Files.delete(decisionFile);
         check.eq("task identity is read", "demo", timeline.get("task_id"));
         List<?> steps = (List<?>) timeline.get("steps");
         check.eq("every summary step is on the timeline", 5, steps.size());

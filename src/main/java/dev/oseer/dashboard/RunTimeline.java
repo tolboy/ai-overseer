@@ -62,6 +62,9 @@ public final class RunTimeline {
     // ---------------------------------------------------------------------------------------
     // Timeline projection
 
+    /** The loop has finished its work and a decision is still pending for this run. */
+    public static final String AWAITING_DECISION = "awaiting_decision";
+
     public static Map<String, Object> read(Path project, String runId) throws IOException, NotFound {
         if (runId == null || !RUN_ID.matcher(runId).matches()) throw new NotFound();
         Path runsRoot = runsRoot(project);
@@ -181,6 +184,13 @@ public final class RunTimeline {
             } catch (IOException unread) { /* a sibling that cannot be read does not change this decision */ }
         }
         result.put("decision_record", decisionRecord);
+        // L26: the summary exists once the loop reached its gate, so `state`
+        // said `finished` while the run was still waiting for a person. A client reading
+        // `state` must not see a closed run while decision.json is pending.
+        if ("finished".equals(result.get("state")) && decisionRecord != null
+                && "pending".equals(decisionRecord.get("state"))) {
+            result.put("state", AWAITING_DECISION);
+        }
         result.put("observed_at", Instant.now().toString());
         return result;
     }
