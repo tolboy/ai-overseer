@@ -9,6 +9,10 @@ that exists in code but has never been run live says so.
 
 ## [Unreleased]
 
+### Added
+
+- A task may declare `base_ref`, overriding the project's for its diff base, blast radius and role diffs, so a stacked PR no longer needs its own `project.yaml`. It is part of `acceptance_sha256`. `oseer run --base-ref` still only picks where a new worktree is cut. Suite `task-modes`. (#34)
+
 ### Changed
 
 - Renamed the project to AI Overseer, the CLI to `oseer`, Java packages to
@@ -18,6 +22,7 @@ that exists in code but has never been run live says so.
   identities and imported Windows vault references remain supported.
 
 ### Fixed
+- The browser harness no longer leaves a headless Chrome tree and its `oseer-visual-qa-*` temp profile behind. Its failure path called `process.exit`, which skips `finally`; the browser is now stopped on every exit (its own process group on POSIX, `taskkill /T` on Windows, SIGKILL after 5 s), on SIGTERM/SIGINT from the controller too, and the profile is removed after it exits. Suite `visual qa` (POSIX fake browser). Fixes #44.
 - `oseer plan-review admit --profile agy-plan-review` no longer refuses the bundled profile for `--dangerously-skip-permissions`, which headless agy needs to read at all. The flag is contained, not trusted: only a read-only direct `agy` reviewer (vendor google) may carry it, never under `--allow-repo-read`, the call runs in the isolated temporary directory, and the checkout is fingerprinted around it; a moved tree is restored and the slot held as `role_violated_read_only`. The stamp records `containedPermissionFlag`. `--yolo`, `--allow-all-permissions` and the flag on any other CLI stay refused. Not yet run live. Suite `plan-review-auto`.
 - A decision whose detached `oseer run` exited at the gate is no longer listed as `closed: the process that asked the question is no longer waiting` beside a `Resume waiting and open` button. It says `waiting for your answer` and offers the ordinary `Open decision`; the dashboard still resumes the wait behind it. Copy only. Suite `overview-kpi-ui`.
 - The Overview cast is drawn for the newest run's task: a stage whose `when` that task fails (a LOOK card under `visual_qa.required: false`) is muted as `skipped for <task> · visual QA not required` instead of shown as a working participant. With no run or an unreadable task file the cast is the whole roster, as before. `Workflow.conditionHolds` is the one rule the loop and the Overview share. Suites `overview-cast`, `overview-kpi-ui`.

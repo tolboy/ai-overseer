@@ -69,7 +69,7 @@
  * are one application's private DOM — a generic tool that silently only works
  * on the app it was written against is worse than one that admits its scope.
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -1425,8 +1425,19 @@ async function main() {
       `--user-data-dir=${profileDir}`,
       "about:blank",
     ],
-    { stdio: ["ignore", "pipe", "pipe"] }
+    // Its own process group on POSIX, so stopping it reaches the renderers it forked too.
+    { stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" }
   );
+
+  // `process.exit` skips `finally`, and a signal from the controller (a stage timeout)
+  // skips it too. Both used to leave a headless Chrome tree and its /tmp profile behind
+  // after every run (#44), so the browser is stopped on every way out of this process.
+  const stopOnSignal = (signal) => {
+    stopBrowserNow(child, profileDir);
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  };
+  process.once("SIGTERM", stopOnSignal);
+  process.once("SIGINT", stopOnSignal);
 
   let stderr = "";
   child.stderr.on("data", (chunk) => {
@@ -1434,8 +1445,11 @@ async function main() {
     if (stderr.length > 8000) stderr = stderr.slice(-4000);
   });
 
+  let exitCode = 2;
+  let failure = null;
+  let report = null;
   try {
-    const wsUrl = await waitForCdp(debugPort, 20_000);
+    const wsUrl = await waitForCdp(debugPort, cdpTimeoutMs());
     const pageWs = await pageWebSocket(wsUrl);
     const cdp = await Cdp.connect(pageWs);
     await cdp.send("Page.enable");
@@ -1449,7 +1463,7 @@ async function main() {
     }
     cdp.close();
     const ok = results.every((row) => row.ok);
-    const report = {
+    report = {
       ok,
       code: ok ? "passed" : "visual_qa_failed",
       url,
@@ -1457,17 +1471,75 @@ async function main() {
       scenarios: results,
     };
     writeFileSync(join(outDir, "visual-qa.json"), JSON.stringify(report, null, "\t") + "\n");
-    console.log(JSON.stringify(report));
-    process.exit(ok ? 0 : 1);
+    exitCode = ok ? 0 : 1;
   } catch (error) {
-    fail("visual_qa_unavailable", String(error?.message || error), { stderr_tail: stderr.slice(-1500) });
+    failure = error;
   } finally {
-    child.kill("SIGTERM");
-    try {
-      rmSync(profileDir, { recursive: true, force: true });
-    } catch {
-      /* a browser that has not exited yet keeps a lock; the temp dir is disposable */
+    await stopBrowser(child, profileDir);
+    process.removeListener("SIGTERM", stopOnSignal);
+    process.removeListener("SIGINT", stopOnSignal);
+  }
+  if (failure) {
+    fail("visual_qa_unavailable", String(failure?.message || failure), { stderr_tail: stderr.slice(-1500) });
+  }
+  console.log(JSON.stringify(report));
+  process.exit(exitCode);
+}
+
+/** How long to wait for the browser's DevTools endpoint; overridable for tests only. */
+function cdpTimeoutMs() {
+  const value = Number(process.env.OSEER_VISUAL_QA_CDP_TIMEOUT_MS);
+  return Number.isFinite(value) && value > 0 ? value : 20_000;
+}
+
+/**
+ * Stop the browser and everything it started, then remove its temporary profile.
+ *
+ * SIGTERM to the browser alone was not enough on Windows, where killing a parent leaves
+ * its renderer and GPU children running; `taskkill /T` takes the whole tree. The profile
+ * is removed only after the browser has exited, because a live Chrome holds locks in it.
+ */
+async function stopBrowser(child, profileDir) {
+  if (child.exitCode === null && child.signalCode === null) {
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    killTree(child, "SIGTERM");
+    const settled = await Promise.race([exited.then(() => true), sleep(5_000).then(() => false)]);
+    if (!settled) {
+      killTree(child, "SIGKILL");
+      await Promise.race([exited, sleep(2_000)]);
     }
+  }
+  removeProfile(profileDir);
+}
+
+/** The synchronous variant for a signal handler, which cannot wait on an event. */
+function stopBrowserNow(child, profileDir) {
+  if (child.exitCode === null && child.signalCode === null) killTree(child, "SIGKILL");
+  removeProfile(profileDir);
+}
+
+function killTree(child, signal) {
+  if (process.platform === "win32" && child.pid) {
+    spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    return;
+  }
+  try {
+    if (child.pid) process.kill(-child.pid, signal);
+    else child.kill(signal);
+  } catch {
+    try {
+      child.kill(signal);
+    } catch {
+      /* already gone */
+    }
+  }
+}
+
+function removeProfile(profileDir) {
+  try {
+    rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch {
+    /* best effort: the directory is under the OS temp folder */
   }
 }
 
