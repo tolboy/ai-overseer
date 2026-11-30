@@ -45,7 +45,7 @@ final class DoctorReport {
         report.put("machine_gates_ready", machineGatesReady);
         report.put("orca", orca);
         recordCredentialStatus(report, user);
-        report.put("user_config", userConfig(user, roles));
+        report.put("user_config", userConfig(user, roles, processes));
         report.put("workflow", workflow(user.policy()));
         report.put("role_execution_ready", roles.ready());
         if (!roles.ready()) {
@@ -87,7 +87,8 @@ final class DoctorReport {
         return encoding;
     }
 
-    private static Map<String, Object> userConfig(UserConfig user, RoleReadiness roles) {
+    private static Map<String, Object> userConfig(UserConfig user, RoleReadiness roles,
+                                                  ProcessRunner processes) {
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("home", user.home().toString());
         summary.put("policy_present", user.policyPresent());
@@ -96,6 +97,8 @@ final class DoctorReport {
         summary.put("unverified_profiles", roles.unverified());
         summary.put("problems", user.problems());
         summary.put("dangling_policy_references", user.danglingProfileReferences());
+        summary.put("profile_warnings", dev.oseer.config.ProfileWarnings.of(user.profiles().values(),
+                profile -> RoleRunner.executableFound(processes, profile)));
         summary.put("connections", user.connections().values().stream()
                 .map(connection -> ConnectionCommand.view(connection, System::getenv)).toList());
         return summary;
