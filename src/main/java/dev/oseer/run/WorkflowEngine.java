@@ -243,6 +243,20 @@ final class WorkflowEngine {
     private void recheckEarlierStages(int index) throws Exception {
         for (Workflow.Stage earlier : workflow.recheckBefore(index)) {
             if (plan.skipReason(earlier) != null) continue;
+            // The same rule as the first pass: after a fix (and perhaps a writer failover),
+            // a second opinion with no independent reader left is skipped, not dispatched
+            // into an Unresolvable that would fail the run as reviewer_failed.
+            String secondOpinion = secondOpinionSkipReason(earlier);
+            if (secondOpinion != null) {
+                progress.line("      " + RunNarration.pad(earlier.name(), 10) + "skipped on recheck: "
+                        + secondOpinion);
+                Map<String, Object> row = Map.of("stage", earlier.name(), "reason", secondOpinion);
+                if (!skipped.contains(row)) skipped.add(row);
+                summary.put("skipped_stages", List.copyOf(skipped));
+                staleAfterFix.remove(earlier.name());
+                summary.put("stages_judging_an_earlier_candidate", List.copyOf(staleAfterFix));
+                continue;
+            }
             StageOutcome rechecked = execute(earlier);
             if (rechecked.failed()) {
                 throw new StopException(earlier.kind() == Workflow.Kind.MACHINE_GATES
