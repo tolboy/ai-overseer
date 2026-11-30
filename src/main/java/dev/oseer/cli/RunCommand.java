@@ -87,6 +87,9 @@ final class RunCommand {
                         RunIsolation.taskFileIn(project, worktree, loaded.taskFile()).toString());
             }
             root = loaded.root();
+            // Before setup: a stale preview must not run the project's setup commands, and the
+            // dashboard must learn the worktree even when setup then fails in it.
+            publishExpectedWorktree(root, dryRun);
             if ("git".equals(isolation.backend()) && "created".equals(isolation.placement().reason())) {
                 // The same contract as `oseer do`: a fresh worktree has only what the branch
                 // committed, so the project's setup (dependencies, generated files) runs first.
@@ -94,7 +97,6 @@ final class RunCommand {
                         loaded.project().setup(), root);
                 if (failedSetup != null) throw new RunIsolation.SetupFailed(failedSetup);
             }
-            publishExpectedWorktree(root, dryRun);
             UserConfig user = UserConfig.load();
             Carried carried = continuation(root, continueFrom);
             Workspace card = observation.forRun(args).at(root);
@@ -144,7 +146,8 @@ final class RunCommand {
             // Once isolated, the failure belongs to the worktree the run would have used,
             // not to the checkout the operator started from.
             Path at = root != null ? root : isolation != null ? isolation.worktree() : Path.of(".");
-            return recordPreflightFailure(at, args[1], runId, continueFrom, preflight);
+            Path isolatedAt = isolation != null && isolation.isolated() ? isolation.worktree() : null;
+            return recordPreflightFailure(at, isolatedAt, args[1], runId, continueFrom, preflight);
         }
         Map<String, Object> result = RunPresentation.runReport(outcome, runId,
                 writeRunReport(root != null ? root : Path.of("."), runId));

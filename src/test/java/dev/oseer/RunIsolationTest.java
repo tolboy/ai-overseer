@@ -224,7 +224,9 @@ public final class RunIsolationTest implements Suite {
         Files.writeString(project.resolve(".oseer/project.yaml"), projectYaml("setup-bad")
                 + "setup: [\"exit 3\"]\n");
         Path home = Files.createDirectories(sandbox.resolve("setup-bad-home"));
-        Map<String, Object> result = oseer(project, home, "run", "demo",
+        Path published = sandbox.resolve("setup-bad-worktree.txt");
+        Map<String, Object> result = oseer(project, home,
+                Map.of("OSEER_UI_WORKTREE_FILE", published.toString()), "run", "demo",
                 "--run-id", "setup-2", "--prepare", "off", "--no-wait-for-gate", "--no-orca-gate", "--quiet");
         check.eq("a failed setup stops the run before any agent: " + result,
                 "run_preflight_failed", result.get("reason"));
@@ -235,6 +237,24 @@ public final class RunIsolationTest implements Suite {
                 Files.isRegularFile(worktree.resolve(".oseer/runs/setup-2/decision.json")));
         check.that("not in the checkout it started from",
                 !Files.exists(project.resolve(".oseer/runs/setup-2")));
+        // Round-2 review M1: the launcher learns the worktree even though setup failed in it.
+        check.eq("the failure names the worktree, as a finished run does",
+                worktree.toString(), result.get("worktree"));
+        check.eq("and the worktree file was published before setup ran",
+                worktree.toRealPath().toString(),
+                Files.isRegularFile(published) ? Files.readString(published).strip() : null);
+
+        Path stale = repo(sandbox, "setup-stale", false);
+        Files.writeString(stale.resolve(".oseer/project.yaml"), projectYaml("setup-stale")
+                + "setup: [\"echo ran> setup-ran.txt\"]\n");
+        Map<String, Object> refused = oseer(stale, Files.createDirectories(sandbox.resolve("setup-stale-home")),
+                Map.of("OSEER_UI_EXPECTED_WORKTREE", sandbox.resolve("not-this-one").toString()),
+                "run", "demo", "--run-id", "stale-1", "--prepare", "off", "--no-wait-for-gate",
+                "--no-orca-gate", "--quiet");
+        check.eq("a stale preview is refused: " + refused, "preview_stale", refused.get("reason"));
+        check.that("before the project's setup commands run",
+                !Files.exists(stale.resolveSibling(stale.getFileName() + "-worktrees")
+                        .resolve("w-demo").resolve("setup-ran.txt")));
     }
 
     /** Nothing points from the checkout to an isolated run; continuing it still finds it. */
@@ -274,6 +294,12 @@ public final class RunIsolationTest implements Suite {
 
     /** One real `oseer` process in {@code cwd}; its last stdout line parsed as JSON. */
     private static Map<String, Object> oseer(Path cwd, Path home, String... args) throws Exception {
+        return oseer(cwd, home, Map.of(), args);
+    }
+
+    /** As {@link #oseer(Path, Path, String...)}, with extra environment for the process. */
+    private static Map<String, Object> oseer(Path cwd, Path home, Map<String, String> env, String... args)
+            throws Exception {
         List<String> command = new ArrayList<>(List.of(javaExecutable(), "-cp", absoluteClassPath(),
                 "dev.oseer.Main"));
         command.addAll(List.of(args));
@@ -285,6 +311,7 @@ public final class RunIsolationTest implements Suite {
             builder.environment().put("OSEER_CONFIG_HOME", home.toAbsolutePath().normalize().toString());
             builder.environment().remove("OSEER_UI_EXPECTED_WORKTREE");
             builder.environment().remove("OSEER_UI_WORKTREE_FILE");
+            builder.environment().putAll(env);
             Process process = builder.start();
             process.getOutputStream().close();
             if (!process.waitFor(180, java.util.concurrent.TimeUnit.SECONDS)) {
