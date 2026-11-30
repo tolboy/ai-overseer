@@ -44,8 +44,8 @@ final class DashboardState {
         } catch (RuntimeException unreadable) {
             state.put("credential_warnings", List.of());
         }
-        state.put("plan", rosterPlan(user));
         var observed = readRuns(project);
+        state.put("plan", rosterPlan(user, castTask(project, observed.runs(), observed.openRuns())));
         var attempts = observed.attempts();
         var runRows = observed.runs();
         var openRuns = observed.openRuns();
@@ -85,12 +85,76 @@ final class DashboardState {
         return state;
     }
 
-    private static List<Map<String, Object>> rosterPlan(UserConfig user) {
+    /**
+     * The task the Overview cast is drawn for: the newest run's, read from its task file.
+     *
+     * L8: the cast listed every role stage in the personal policy, so a LOOK
+     * card for the visual role sat on the Overview of a task with {@code visual_qa.required:
+     * false}, whose look stages the run then skipped. Null when there is no run yet or the
+     * task file cannot be read; the cast is then the whole roster, as before.
+     */
+    static CastTask castTask(Path project, List<Map<String, Object>> runs, List<Map<String, Object>> open) {
+        List<Map<String, Object>> all = new ArrayList<>(runs);
+        all.addAll(open);
+        all.sort(Comparator.comparing((Map<String, Object> row) -> {
+            for (String key : List.of("reserved_at", "started_at", "updated_at")) {
+                Instant at = instantOf(row.get(key));
+                if (at != null) return at;
+            }
+            return Instant.EPOCH;
+        }).reversed());
+        for (Map<String, Object> row : all) {
+            if (!(row.get("task_id") instanceof String id) || id.isBlank()) continue;
+            // A run file is read, not trusted: a task id that is a path, or a task file that
+            // links out of .oseer/tasks, is not followed. The newest run's task is the cast;
+            // when it is gone the cast is the whole roster rather than an older run's task.
+            Path file = taskFileFor(project, id);
+            if (file == null) return null;
+            try {
+                var loaded = new dev.oseer.config.ConfigLoader().load(project, file.toString());
+                return new CastTask(id, loaded.resolved());
+            } catch (IOException | RuntimeException unreadable) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static final java.util.regex.Pattern TASK_ID =
+            java.util.regex.Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
+
+    /** The task file a run's {@code task_id} names, inside {@code .oseer/tasks}, or null. */
+    static Path taskFileFor(Path project, String id) {
+        if (!TASK_ID.matcher(id).matches() || id.contains("..")) return null;
+        Path tasks = project.resolve(".oseer/tasks");
+        Path file = tasks.resolve(id.endsWith(".yaml") ? id : id + ".yaml");
+        try {
+            if (!Files.isRegularFile(file)) return null;
+            if (!file.toRealPath().startsWith(tasks.toRealPath())) return null;
+        } catch (IOException | SecurityException unreadable) {
+            return null;
+        }
+        return file;
+    }
+
+    record CastTask(String id, dev.oseer.config.TaskSpec.ResolvedTask task) {}
+
+    static List<Map<String, Object>> rosterPlan(UserConfig user, CastTask cast) {
         List<Map<String, Object>> plan = new ArrayList<>();
         if (user.policy() == null) return plan;
         var workflow = user.policy().workflow();
+        if (cast != null && cast.task().visualQa().agentEvidence()) workflow = workflow.forAgentEvidence();
         for (var stage : workflow.stages()) {
             if (stage.role() == null) continue;
+            String skipped = null;
+            if (cast != null) {
+                for (String condition : stage.when()) {
+                    if (Boolean.FALSE.equals(dev.oseer.config.Workflow.conditionHolds(condition, cast.task()))) {
+                        skipped = "condition_not_met:" + condition;
+                        break;
+                    }
+                }
+            }
             var role = user.policy().roles().get(stage.role());
             if (role == null) continue;
             for (String name : role.profiles()) {
@@ -99,6 +163,10 @@ final class DashboardState {
                 row.put("stage", stage.name()); row.put("role", stage.role()); row.put("profile", name);
                 row.put("strategy", role.strategy()); row.put("when", stage.when());
                 row.put("position", workflow.rotationPositionOf(stage));
+                if (skipped != null) {
+                    row.put("skipped", skipped);
+                    row.put("skipped_for", cast.id());
+                }
                 if (profile != null) {
                     row.put("vendor", profile.vendor());
                     row.put("model", profile.model()); row.put("effort", profile.effort());
@@ -141,6 +209,7 @@ final class DashboardState {
                                 open.put("run_id", directoryName);
                                 copyScalar(open, reserved, "task_id");
                                 copyScalar(open, reserved, "reserved_at");
+                                if (controllerAlive(reserved)) open.put("controller_alive", true);
                                 open.put("updated_at", Files.getLastModifiedTime(directory).toInstant().toString());
                                 openRuns.add(open);
                             }
@@ -386,7 +455,7 @@ final class DashboardState {
      * tick as a dead controller, and the run then disappeared from the runs list. A recycled
      * pid starts at a different moment, not a tick later.
      */
-    private static boolean controllerAlive(Map<String, Object> source) {
+    static boolean controllerAlive(Map<String, Object> source) {
         if (!(source.get("controller_pid") instanceof Number pid)) return false;
         var handle = ProcessHandle.of(pid.longValue()).filter(ProcessHandle::isAlive);
         if (handle.isEmpty()) return false;
@@ -415,8 +484,10 @@ final class DashboardState {
     private static void foldOpenRuns(List<Map<String, Object>> runs, List<Map<String, Object>> openRuns,
                                       List<Map<String, Object>> attempts) {
         Map<String, String> view = new HashMap<>();
+        java.util.Set<String> dispatched = new java.util.HashSet<>();
         for (Map<String, Object> attempt : attempts) {
             if (!(attempt.get("workflow_run_id") instanceof String id) || id.isBlank()) continue;
+            dispatched.add(id);
             String state = String.valueOf(attempt.get("view_state"));
             if ("running".equals(state)) view.put(id, "running");
             else if ("unknown_controller_stopped".equals(state)) {
@@ -433,6 +504,15 @@ final class DashboardState {
             String state = view.get(id);
             if ("running".equals(state)) row.put("state", "running");
             else if ("unknown_controller_stopped".equals(state)) row.put("state", "controller_stopped");
+            // Between stages (an agent finished, gates or the next dispatch are under way) the
+            // controller is alive and has already dispatched: that run is running, not back
+            // to starting.
+            else if (Boolean.TRUE.equals(open.get("controller_alive")) && dispatched.contains(id)) {
+                row.put("state", "running");
+            }
+            // No vendor yet, and the process that reserved the run is alive: model checks,
+            // baseline or reproduction gates. Not "no results" (L7).
+            else if (Boolean.TRUE.equals(open.get("controller_alive"))) row.put("state", "starting");
             else row.put("state", "no_summary");
             runs.add(row);
         }

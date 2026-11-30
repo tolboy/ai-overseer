@@ -6,8 +6,9 @@ import java.nio.file.Path;
 /**
  * Where the work happens, so that it does not happen on the branch the operator is looking at.
  *
- * `oseer do` refuses to edit your checkout. Something has to hand it a separate one, and for
- * a long time that something could only be Orca — which made a desktop application a hard
+ * `oseer do` and `oseer run` refuse to edit your checkout. Something has to hand them a
+ * separate one, and for a long time that something could only be Orca — which made a desktop
+ * application a hard
  * requirement of the headline command, in a tool whose first paragraph is about having no
  * dependencies. Git has done worktrees since 2015 and every user already has it.
  *

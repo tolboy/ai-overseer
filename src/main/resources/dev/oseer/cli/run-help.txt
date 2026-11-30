@@ -6,4 +6,8 @@ usage: oseer run <task-id|task.yaml> [options]
   --effort <stage>=<level>  override effort for a stage (repeatable)
   --no-wait-for-gate        return at the human gate instead of waiting
   --wait-for-gate <minutes> wait for a published gate decision
+  --in-place                edit this checkout; the default is a git worktree
+  --isolation git|orca      choose the isolation backend (default: automatic)
+  --base-ref <branch>       branch to cut the worktree from (default: current)
 A run never lands anything; see `oseer approve` for the human gate.
+It isolates like `oseer do` unless --in-place is set or you are already in a worktree.

@@ -28,6 +28,44 @@ public final class HeartbeatTest implements Suite {
         aBoardThatThrowsDoesNotStopTheBeat(check);
         noneNeverBeats(check);
         theGuardCoversTheBeat(check);
+        aBeatSaysWhenTheVendorLastMoved(check);
+    }
+
+    /**
+     * L15: twenty minutes of "still working" over an empty Grok pipe could not
+     * be told from a hang. The beat now says what the vendor last did and how long ago.
+     */
+    private void aBeatSaysWhenTheVendorLastMoved(Check check) throws Exception {
+        Lines narration = new Lines();
+        Board board = new Board();
+        try (Heartbeat alive = Heartbeat.over("implementer", narration, board, Duration.ofMillis(40))) {
+            alive.filledBy("grok-implement", "grok");
+            alive.saw(dev.oseer.execution.ExecutionActivity.Kind.DISPATCHING);
+            Thread.sleep(100);
+            int before = narration.lines.size();
+            alive.saw(dev.oseer.execution.ExecutionActivity.Kind.SESSION_PROGRESS);
+            Thread.sleep(100);
+            check.that("beats before any output exist", before > 0);
+            check.contains("a dispatched vendor with nothing yet says so",
+                    narration.lines.get(0), "still working, no output yet");
+            check.contains("session log growth is named as such",
+                    narration.lines.get(narration.lines.size() - 1), "session log grew ");
+            alive.saw(dev.oseer.execution.ExecutionActivity.Kind.OUTPUT);
+            Thread.sleep(100);
+            check.contains("pipe output is named as output",
+                    narration.lines.get(narration.lines.size() - 1), "last output ");
+        }
+        Lines bare = new Lines();
+        try (Heartbeat gates = Heartbeat.over("gates", bare, board, Duration.ofMillis(40))) {
+            Thread.sleep(120);
+        }
+        check.that("a stage that dispatched nobody grows no tail",
+                bare.lines.get(0).endsWith("gates still working"));
+        Lines off = new Lines();
+        try (Heartbeat none = Heartbeat.none()) {
+            none.saw(dev.oseer.execution.ExecutionActivity.Kind.OUTPUT);
+        }
+        check.that("none() ignores activity", off.lines.isEmpty());
     }
 
     private void beatsWhileTheStageRuns(Check check) throws Exception {

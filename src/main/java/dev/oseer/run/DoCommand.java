@@ -546,7 +546,8 @@ public final class DoCommand {
         }
 
         TaskLoop.Preparation preparation = new TaskLoop.Preparation(
-                options.prepare(), true, prepared.roleRuns(), prepared.costUsd(), prepared.unpriced(), true);
+                options.prepare(), true, prepared.roleRuns(), prepared.costUsd(), prepared.unpriced(), true,
+                prepared.tokens(), prepared.unmetered());
         Map<String, Object> compiledPlan = null;
         if (user.policy() != null && !options.draftOnly()) {
             try {
@@ -559,7 +560,8 @@ public final class DoCommand {
             }
         }
         new EvidenceLedger(root, runId, user.home())
-                .markPrepared(prepared.roleRuns(), prepared.costUsd(), prepared.unpriced(), compiledPlan);
+                .markPrepared(prepared.roleRuns(), prepared.costUsd(), prepared.unpriced(),
+                        prepared.tokens(), prepared.unmetered(), compiledPlan);
         return new PreparedPlan(drafted, prepared.planReview(), preparation, preparationPlan,
                 card, preparationCap, null);
     }

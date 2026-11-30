@@ -44,12 +44,21 @@ final class DoIsolation {
     }
 
     static Isolation isolationFor(ProcessRunner processes, DoCommand.Options options, Path project) {
-        String asked = options.isolation() == null ? "" : options.isolation().toLowerCase(Locale.ROOT);
+        return isolationFor(processes, options.isolation(), project);
+    }
+
+    /**
+     * The same backend choice {@code oseer do} makes, so {@code oseer run} cannot quietly
+     * pick a different isolation story. An explicit {@code --isolation} that cannot be
+     * honoured fails; automatic uses Orca when it is up, otherwise Git.
+     */
+    static Isolation isolationFor(ProcessRunner processes, String isolation, Path project) {
+        String asked = isolation == null ? "" : isolation.toLowerCase(Locale.ROOT);
         if ("git".equals(asked)) return new GitWorktreeIsolation(processes);
         if ("orca".equals(asked)) return new OrcaIsolation(processes);
         if (!asked.isEmpty()) {
             throw new IllegalArgumentException("--isolation must be git, orca or omitted for "
-                    + "automatic; got '" + options.isolation() + "'");
+                    + "automatic; got '" + isolation + "'");
         }
         boolean orcaUp = Boolean.TRUE.equals(
                 new OrcaClient(processes).status(project).get("available"));

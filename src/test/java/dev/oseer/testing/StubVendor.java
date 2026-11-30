@@ -735,6 +735,27 @@ public final class StubVendor {
                         + "because it is not currently available in your location");
                 System.exit(1);
             }
+            case "sleep-brief" -> Thread.sleep(2_000);
+            // A writer that commits part of its work and then stalls: the partial diff must
+            // still hold what the commit carried after the restore moves HEAD back.
+            case "hang-after-commit" -> {
+                Path target = Path.of("src", "committed.txt");
+                Files.createDirectories(target.getParent());
+                Files.writeString(target, "committed before the stall", StandardCharsets.UTF_8);
+                for (List<String> git : List.of(List.of("git", "add", "src/committed.txt"),
+                        List.of("git", "-c", "user.name=stub", "-c", "user.email=stub@example.invalid",
+                                "commit", "-qm", "wip"))) {
+                    new ProcessBuilder(git).redirectErrorStream(true)
+                            .redirectOutput(ProcessBuilder.Redirect.DISCARD).start().waitFor();
+                }
+                Thread.sleep(180_000);
+            }
+            case "hang-after-edit" -> {
+                Path target = Path.of("src", "result.txt");
+                Files.createDirectories(target.getParent());
+                Files.writeString(target, "half of a change", StandardCharsets.UTF_8);
+                Thread.sleep(180_000);
+            }
             case "quota", "quota-after-edit" -> {
                 if (mode.equals("quota-after-edit")) {
                     Path target = Path.of("src", "result.txt");

@@ -80,6 +80,11 @@ public final class RoleRunner {
 
         default void settleAttempt(Object costUsd, Double declaredBound) { }
 
+        /** With the tokens the attempt reported (input plus output), or null when none. */
+        default void settleAttempt(Object costUsd, Double declaredBound, Long tokens) {
+            settleAttempt(costUsd, declaredBound);
+        }
+
         default void release() { }
     }
 
@@ -116,6 +121,7 @@ public final class RoleRunner {
     };
     private Executors.Factory executors = Executors::forProfile;
     private RoleResolver.Availability availability;
+    private Set<String> alreadyReviewed = Set.of();
     private int evidenceDispatch = 1;
     private int nextEvidenceSerial = 1;
     private String evidenceSerialKey;
@@ -160,6 +166,32 @@ public final class RoleRunner {
 
     public RoleRunner observing(Consumer<ExecutionActivity> sink) {
         this.activity = sink == null ? event -> { } : sink;
+        return this;
+    }
+
+    /**
+     * A second projection listener beside {@link #observing}: the stage heartbeat, so its
+     * beat can say when the vendor last moved. Each listener is guarded on its own, so a
+     * board that throws does not silence the beat and the other way round.
+     */
+    public RoleRunner alsoObserving(Consumer<ExecutionActivity> tap) {
+        if (tap == null) return this;
+        Consumer<ExecutionActivity> first = this.activity;
+        this.activity = event -> {
+            try { first.accept(event); }
+            catch (RuntimeException ignored) { LOG.debug("activity sink failed", ignored); }
+            tap.accept(event);
+        };
+        return this;
+    }
+
+    /**
+     * Profiles that already reviewed this candidate in an earlier stage of the same role.
+     * A second opinion is not the same profile again. Cleared by the caller when the
+     * candidate changes.
+     */
+    public RoleRunner excludingPriorReaders(Set<String> profiles) {
+        this.alreadyReviewed = profiles == null || profiles.isEmpty() ? Set.of() : Set.copyOf(profiles);
         return this;
     }
 
@@ -237,11 +269,15 @@ public final class RoleRunner {
     public List<RoleResolver.Candidate> routingCandidates(UserConfig user, String role,
                                                           RoleResolver.Writers writers) {
         return new RoleResolver().candidates(role, user.policy(), user.profiles(), writers,
-                this::available, failover.exhaustedMutable(), Set.of(), failover.unavailableMutable());
+                this::available, failover.exhaustedMutable(), Set.of(), failover.unavailableMutable(), alreadyReviewed);
     }
 
     public boolean pinnedForRouting(String stage, String role) {
         return assignments.pinFor(stage, role, failover::isUsable) != null;
+    }
+
+    public boolean hasAuthorizedFailover(String stage, String role) {
+        return failover.hasAuthorizedFailover(stage, role);
     }
 
     public void excludeForRouting(String profile) {
@@ -272,7 +308,7 @@ public final class RoleRunner {
                     : new RoleResolver().resolve(role, user.policy(), user.profiles(), known,
                             stagePosition >= 0 ? stagePosition : RotationStore.nextRotation(root, role, true),
                             this::available, failover.exhaustedMutable(), Set.of(),
-                            failover.unavailableMutable()).selected();
+                            failover.unavailableMutable(), alreadyReviewed).selected();
             return assignments.overlay().adapt(stage, selected, user.profiles());
         } catch (Exception nobody) {
             LOG.debug("peek found no profile for stage=" + stage + " role=" + role, nobody);
@@ -318,7 +354,7 @@ public final class RoleRunner {
         }
         new RoleResolver().resolve(role, user.policy(), user.profiles(), known,
                 Math.max(0, rotation), this::available, failover.exhaustedMutable(),
-                Set.of(), failover.unavailableMutable());
+                Set.of(), failover.unavailableMutable(), alreadyReviewed);
     }
 
     // ------------------------------------------------------------------ execution overloads
@@ -382,6 +418,8 @@ public final class RoleRunner {
 
         long rotation = RotationStore.rotationFor(root, role, stagePosition, dryRun);
         String fingerprintAtStart = git.fingerprint(mergeBase);
+        // A dry run dispatches nobody and restores nothing; it need not read every dirty file.
+        GitRepository.WorkingTreeSnapshot baseline = dryRun ? null : git.snapshotWorkingTree();
 
         List<Map<String, Object>> attempts = new ArrayList<>();
         double spent = 0;
@@ -392,7 +430,8 @@ public final class RoleRunner {
         String stageKey = stageName == null ? role : stageName;
         RoleFailoverCoordinator.DispatchState dispatchState = failover.beginDispatch(stageKey);
         RoleFailoverPolicy failoverPolicy = new RoleFailoverPolicy(user,
-                new RoleFailoverPolicy.Stage(role, stageName, effectiveWriters, assignments.overlay()),
+                new RoleFailoverPolicy.Stage(role, stageName, effectiveWriters, assignments.overlay(),
+                        alreadyReviewed),
                 failover.exclusions(), this::available);
 
         for (int attempt = 1; ; attempt++) {
@@ -428,8 +467,26 @@ public final class RoleRunner {
                 return RoleReportBuilder.authorityDenied(ledger, role, profile, resolution, roleInvocationId);
             }
 
-            boolean inheritsUnfinishedWork = attempt > 1
-                    && !git.fingerprint(mergeBase).equals(fingerprintAtStart);
+            boolean dirty = !git.fingerprint(mergeBase).equals(fingerprintAtStart);
+            boolean restoredToBaseline = false;
+            String savedPatch = null;
+            if (attempt > 1 && dirty && restoresPartialTree(attempts, user) && baseline != null) {
+                // Named after the attempt that left the tree, so a third attempt does not
+                // overwrite the second's patch, and attached only when this restore wrote it.
+                int previousSerial = nextEvidenceSerial - 1;
+                String previous = previousSerial <= 1 ? role : role + ".attempt-" + previousSerial;
+                Path patch = ledger.runDirectory().resolve("raw").resolve(previous + ".partial.diff");
+                try {
+                    git.writeWorkingTreePatch(patch, baseline);
+                    savedPatch = "raw/" + previous + ".partial.diff";
+                } catch (Exception unreadable) {
+                    // The restore is the contract; a missing patch must not leave the dirty tree.
+                }
+                git.restoreWorkingTree(baseline);
+                dirty = false;
+                restoredToBaseline = true;
+            }
+            boolean inheritsUnfinishedWork = attempt > 1 && dirty;
             int evidenceSerial = nextEvidenceSerial++;
             String evidenceName = evidenceSerial <= 1 ? role : role + ".attempt-" + evidenceSerial;
             String reportStem = evidenceDispatch <= 1 ? role : role + ".attempt-" + evidenceDispatch;
@@ -456,6 +513,10 @@ public final class RoleRunner {
                     runId, workflowRunId, stageName, role, task, user, spec, resolution, profile,
                     pinned, effectiveWriters, rotation, roleInvocationId, prompt, root, promptFile,
                     mergeBase, attachments, attempt, rateLimitPauses);
+            if (restoredToBaseline) {
+                report.put("restored_to_baseline", true);
+                if (savedPatch != null) report.put("partial_diff", savedPatch);
+            }
 
             if (dryRun) {
                 return RoleReportBuilder.dryRunOutcome(ledger, role, evidenceName, profile, resolution, report);
@@ -486,7 +547,8 @@ public final class RoleRunner {
             attempts.add(attemptRow);
             if (report.get("cost_usd") instanceof Number number) spent += number.doubleValue();
             RoleAttemptEvidence.journal(ledger, role, roleInvocationId, report, attemptRow);
-            if (charged) gate.settleAttempt(report.get("cost_usd"), profile.maxCostUsd());
+            if (charged) gate.settleAttempt(report.get("cost_usd"), profile.maxCostUsd(),
+                    attemptTokens(attemptRow.get("tokens")));
             else gate.release();
 
             if (Boolean.FALSE.equals(result.evidence().get("process_tree_settled"))) {
@@ -569,7 +631,7 @@ public final class RoleRunner {
                         assignments.pinnedByOperator(stageName, role), failover.exclusions(), this::available)
                 : new RoleResolver().resolve(role, user.policy(), user.profiles(), writers, rotation,
                         this::available, failover.exhaustedMutable(),
-                        failover.vendorFailedMutable(), failover.unavailableMutable());
+                        failover.vendorFailedMutable(), failover.unavailableMutable(), alreadyReviewed);
     }
 
     private RoleResolver.Unresolvable checkAdaptedProfile(String role, Profile chosen,
@@ -795,5 +857,31 @@ public final class RoleRunner {
 
     public static boolean executableFound(ProcessRunner processes, Profile profile) {
         return ExecutableProbe.isAvailable(processes, profile);
+    }
+
+    /**
+     * A timeout or stall left an incomplete tree. The next vendor starts from the snapshot
+     * taken at the beginning of this dispatch, unless the operator asked to keep the partial.
+     * Quota exhaustion still hands the tree over: that work may already be the product.
+     */
+    static boolean restoresPartialTree(java.util.List<java.util.Map<String, Object>> attempts,
+                                       dev.oseer.config.UserConfig user) {
+        if (user != null && user.policy() != null && user.policy().continuePartial()) return false;
+        if (attempts == null || attempts.isEmpty()) return false;
+        Object code = attempts.get(attempts.size() - 1).get("code");
+        return "role_timeout".equals(code) || "role_stalled".equals(code);
+    }
+
+
+    /** Input plus output tokens an attempt reported ({@code total} when given), or null. */
+    public static Long attemptTokens(Object body) {
+        if (!(body instanceof Map<?, ?> tokens)) return null;
+        if (tokens.get("total") instanceof Number total && total.longValue() > 0) return total.longValue();
+        long sum = 0;
+        boolean any = false;
+        for (String key : new String[] {"input", "output"}) {
+            if (tokens.get(key) instanceof Number n) { sum += Math.max(0, n.longValue()); any = true; }
+        }
+        return any ? sum : null;
     }
 }

@@ -139,6 +139,12 @@ public final class EvidenceLedger {
         reservation.put("project_id", projectId);
         reservation.put("task_id", taskId);
         reservation.put("reserved_at", Instant.now().toString());
+        // Who holds the reservation, so the dashboard can tell a run that is still in its
+        // model checks or baseline (no vendor dispatched yet) from one whose process died
+        // before it wrote anything (L7). Same pair the live role views carry.
+        ProcessHandle self = ProcessHandle.current();
+        reservation.put("controller_pid", self.pid());
+        self.info().startInstant().ifPresent(at -> reservation.put("controller_started_at", at.toString()));
         if (extra != null) extra.forEach(reservation::put);
         try {
             Files.writeString(marker, Json.writePretty(reservation) + System.lineSeparator(),
@@ -193,6 +199,15 @@ public final class EvidenceLedger {
      */
     public void markPrepared(int roleRuns, double costUsd, int unpriced,
                              Map<String, Object> compiledPlan) throws IOException {
+        markPrepared(roleRuns, costUsd, unpriced, 0, 0, compiledPlan);
+    }
+
+    /**
+     * As {@link #markPrepared(int, double, int, Map)}, with the tokens the preparation calls
+     * reported and how many reported none, so a token ceiling counts the planner too.
+     */
+    public void markPrepared(int roleRuns, double costUsd, int unpriced, long tokens, int unmetered,
+                             Map<String, Object> compiledPlan) throws IOException {
         Path marker = runDirectory.resolve("run.json");
         if (!Files.isRegularFile(marker)) {
             throw new IOException("cannot mark preparation: run id is not reserved");
@@ -202,6 +217,8 @@ public final class EvidenceLedger {
         reservation.put("preparation_role_runs", (long) Math.max(0, roleRuns));
         reservation.put("preparation_cost_usd", costUsd);
         reservation.put("preparation_unpriced", (long) Math.max(0, unpriced));
+        if (tokens > 0) reservation.put("preparation_tokens", tokens);
+        if (unmetered > 0) reservation.put("preparation_unmetered", (long) unmetered);
         Map<String, Object> estimate = null;
         if (compiledPlan != null) {
             Object reserved = reservation.get("budget_plan");
@@ -272,6 +289,14 @@ public final class EvidenceLedger {
         } catch (java.nio.file.FileAlreadyExistsException duplicate) {
             throw new RunExistsException("run id already reserved: " + runDirectory.getFileName(), duplicate);
         }
+        // The process that prepared may have exited; this one is the controller now, and the
+        // dashboard reads the reservation to tell a live run from an abandoned one.
+        ProcessHandle self = ProcessHandle.current();
+        reservation.put("controller_pid", self.pid());
+        reservation.remove("controller_started_at");
+        self.info().startInstant().ifPresent(at -> reservation.put("controller_started_at", at.toString()));
+        // Replaced, not truncated in place: the dashboard polls this file while it changes.
+        dev.oseer.json.JsonFile.writeAtomically(marker, reservation);
         return reservation;
     }
 

@@ -112,6 +112,7 @@ public final class NextStep {
                     String.valueOf(summary.get("budget_limit_hit"))) {
                 case "max_cost_usd" -> "raise_cost_budget";
                 case "max_elapsed_minutes" -> "raise_time_budget";
+                case "max_tokens" -> "raise_token_budget";
                 default -> "raise_call_budget";
             };
             case "quota_exhausted", "rate_limited" -> "wait_or_add_vendor";
@@ -185,6 +186,9 @@ public final class NextStep {
             }
             case "raise_cost_budget" ->
                     "Raise budgets.max_cost_usd in " + taskFile
+                            + ", then retry this run so the verdicts already paid for are kept.";
+            case "raise_token_budget" ->
+                    "Raise budgets.max_tokens in " + taskFile
                             + ", then retry this run so the verdicts already paid for are kept.";
             case "raise_time_budget" ->
                     "Raise budgets.max_elapsed_minutes in " + taskFile + " above the "
@@ -335,7 +339,7 @@ public final class NextStep {
                     "oseer approve " + runId + " --decision accept",
                     "oseer approve " + runId + " --decision reject");
             case "raise_call_budget", "raise_cost_budget", "raise_time_budget",
-                    "wait_or_add_vendor", "retry_infrastructure", "restore_ledger",
+                    "raise_token_budget", "wait_or_add_vendor", "retry_infrastructure", "restore_ledger",
                     "fix_environment" ->
                     carryOn(runId, taskId);
             case "confirm_failover" -> List.of(
@@ -393,6 +397,10 @@ public final class NextStep {
                     "raise budgets.max_cost_usd"
                             + (summary.get("budget_stop") == null ? ""
                             : " — " + summary.get("budget_stop"))));
+            case "raise_token_budget" -> List.of(edit(taskFile,
+                    "raise budgets.max_tokens"
+                            + (summary.get("budget_stop") == null ? ""
+                            : " — " + summary.get("budget_stop"))));
             case "raise_time_budget" -> List.of(edit(taskFile,
                     "raise budgets.max_elapsed_minutes above " + elapsedMinutes(summary)
                             + (summary.get("budget_stop") == null ? ""
@@ -439,7 +447,7 @@ public final class NextStep {
         return switch (kind) {
             case "accept_or_reject" -> List.of(
                     "Nothing is landed either way; landing is a separate operator step.");
-            case "raise_call_budget", "raise_cost_budget", "raise_time_budget" -> {
+            case "raise_call_budget", "raise_cost_budget", "raise_time_budget", "raise_token_budget" -> {
                 List<String> rows = new ArrayList<>();
                 rows.add("No budget is part of what the work is judged by, so the verdicts "
                         + "this run already reached on this tree are kept rather than paid for "

@@ -57,6 +57,7 @@ public final class PlanReviewAutoTest implements Suite {
             modelProvenanceStrictVsPermissive(check, sandbox);
             agyStreamProvenance(check, sandbox);
             admissionBindsLauncher(check, sandbox);
+            containedAgyPermissionFlag(check, sandbox);
             round2ReviseAndRebutAndPinning(check, sandbox);
             cliRunAndStatusEndToEnd(check, sandbox);
         } finally {
@@ -577,6 +578,189 @@ public final class PlanReviewAutoTest implements Suite {
         } catch (IllegalArgumentException expected) {
             check.contains("launcher byte change invalidates the stamp", expected.getMessage(), "changed since admission");
         }
+    }
+
+    // ------------------------------------------------------------------ L2: the agy flag, contained
+
+    /**
+     * L2: the bundled agy-plan-review needs --dangerously-skip-permissions to
+     * read at all, so it could never be admitted. It is now admitted for a read-only direct
+     * agy reviewer only, refused under --allow-repo-read, and a call that moves the checkout
+     * is restored and discarded.
+     */
+    private void containedAgyPermissionFlag(Check check, Path sandbox) throws Exception {
+        check.that("a read-only agy reviewer may carry the flag",
+                PlanReviewCliAdapter.mayContainPermissionFlag(agyProfile("agy", "google", true)));
+        check.that("so may agy.cmd on Windows",
+                PlanReviewCliAdapter.mayContainPermissionFlag(agyProfile("C:/tools/agy.cmd", "google", true)));
+        check.that("claude may not", !PlanReviewCliAdapter.mayContainPermissionFlag(agyProfile("claude", "anthropic", true)));
+        check.that("nor agy that is not read-only",
+                !PlanReviewCliAdapter.mayContainPermissionFlag(agyProfile("agy", "google", false)));
+        check.that("nor a launcher merely named like agy from another vendor",
+                !PlanReviewCliAdapter.mayContainPermissionFlag(agyProfile("agy", "openai", true)));
+        check.that("a Windows path with backslashes is judged by its file name on every host",
+                PlanReviewCliAdapter.mayContainPermissionFlag(agyProfile("C:\\tools\\agy.cmd", "google", true)));
+        check.that("a root path is not agy, and does not throw",
+                !PlanReviewCliAdapter.mayContainPermissionFlag(agyProfile("/", "google", true)));
+        check.that("nor is a drive root",
+                !PlanReviewCliAdapter.mayContainPermissionFlag(agyProfile("C:\\", "google", true)));
+        if (dev.oseer.core.Platform.isWindows()) {
+            System.out.println("skip  contained agy flag execution: POSIX wrapper only");
+            return;
+        }
+        Path home = Files.createDirectory(sandbox.resolve("agy-admission-home"));
+        Path bin = Files.createDirectories(sandbox.resolve("agy-bin"));
+        Path dirty = Files.createDirectories(sandbox.resolve("agy-dirty-bin"));
+        Path checkout = Files.createDirectories(sandbox.resolve("agy-checkout"));
+        ProcessRunner runner = new ProcessRunner();
+        for (List<String> git : List.of(List.of("git", "init", "-q"),
+                List.of("git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base"))) {
+            if (!runner.run(git, checkout, Duration.ofSeconds(20)).ok()) throw new IOException("git setup failed: " + git);
+        }
+        Path plan = sandbox.resolve("agy-plan.md");
+        Files.writeString(plan, "# Plan\n\nRead only.\n", StandardCharsets.UTF_8);
+        Path clean = bin.resolve("agy");
+        Files.writeString(clean, "#!/bin/sh\nexec " + shellQuote(javaExecutable()) + " \"$@\"\n");
+        Path writer = dirty.resolve("agy");
+        Files.writeString(writer, "#!/bin/sh\necho stray > " + shellQuote(checkout.resolve("stray.txt").toString())
+                + "\nexec " + shellQuote(javaExecutable()) + " \"$@\"\n");
+        if (!clean.toFile().setExecutable(true) || !writer.toFile().setExecutable(true)) {
+            throw new IOException("could not make the agy wrappers executable");
+        }
+
+        Profile admitted = wrapped(stubProfile("agy-plan-review", "plan_reviewer", "google", "gemini-3.8-flash-high",
+                "subscription", "accept", null, null, 0, "gemini-3.8-flash-high", true), clean);
+        PlanReviewAdmission.admit(admitted, home);
+        Map<String, Object> stamp = Json.parseObjectStrictUtf8(Files.readAllBytes(
+                PlanReviewAdmission.stampFile(home, admitted.name())));
+        check.eq("admission records the contained flag", "--dangerously-skip-permissions",
+                stamp.get("containedPermissionFlag"));
+        Profile java = stubProfile("java-unsafe", "plan_reviewer", "google", "gemini-3.8-flash-high",
+                "subscription", "accept", null, null, 0, "gemini-3.8-flash-high", true);
+        check.rejects("any other launcher with the flag is still refused", "unsafe permission flag",
+                () -> PlanReviewAdmission.admit(java, home));
+
+        PlanReviewStore.OperationResult ok = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                checkout, null, "agy-clean-1", plan, "goal", "plan", List.of(), 1,
+                admitted, null, "openai", false, true, false, Set.of(), runner, FIXED_TIME));
+        check.that("an agy reviewer that leaves the checkout alone is heard", ok.ok());
+
+        Path outside = Files.createDirectories(sandbox.resolve("agy-store"));
+        PlanReviewStore.OperationResult repoRead = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                checkout, outside, "agy-repo-1", plan, "goal", "plan", List.of(), 1,
+                admitted, null, "openai", true, true, false, Set.of(), runner, FIXED_TIME));
+        check.eq("--allow-repo-read is refused for the flag", "profile_unsafe_permissions", repoRead.code());
+
+        Profile stray = wrapped(admitted, writer);
+        PlanReviewStore.OperationResult moved = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                checkout, null, "agy-dirty-1", plan, "goal", "plan", List.of(), 1,
+                stray, null, "openai", false, true, false, Set.of(), runner, FIXED_TIME));
+        check.that("a reviewer that wrote into the checkout is not accepted",
+                !"ACCEPT".equals(String.valueOf(moved.report() == null ? null : moved.report().get("status"))));
+        check.that("and the stray file is gone", !Files.exists(checkout.resolve("stray.txt")));
+        check.eq("the slot is held, not answered", "HOLD", String.valueOf(moved.report().get("status")));
+        check.contains("and the hold names the violation", String.valueOf(moved.report().get("message")),
+                "role_violated_read_only");
+        check.eq("a clean agy call reaches a verdict", "NO_BLOCKERS", String.valueOf(ok.report().get("status")));
+
+        // A reviewer that writes and then fails is restored just the same.
+        Path failing = Files.createDirectories(sandbox.resolve("agy-failing-bin")).resolve("agy");
+        Files.writeString(failing, "#!/bin/sh\necho stray > " + shellQuote(checkout.resolve("stray.txt").toString())
+                + "\nexit 7\n");
+        Path sleeping = Files.createDirectories(sandbox.resolve("agy-sleeping-bin")).resolve("agy");
+        Files.writeString(sleeping, "#!/bin/sh\necho stray > " + shellQuote(checkout.resolve("stray.txt").toString())
+                + "\nsleep 60\n");
+        if (!failing.toFile().setExecutable(true) || !sleeping.toFile().setExecutable(true)) {
+            throw new IOException("could not make the agy wrappers executable");
+        }
+        PlanReviewStore.OperationResult failed = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                checkout, null, "agy-failing-1", plan, "goal", "plan", List.of(), 1,
+                wrapped(admitted, failing), null, "openai", false, true, false, Set.of(), runner, FIXED_TIME));
+        check.that("a reviewer that wrote and exited non-zero leaves no stray file",
+                !Files.exists(checkout.resolve("stray.txt")));
+        check.contains("and its hold names the violation, not the exit code",
+                String.valueOf(failed.report().get("message")), "role_violated_read_only");
+
+        // Interrupted mid-call (an operator cancelling): the tree is still compared and restored.
+        java.util.concurrent.atomic.AtomicReference<PlanReviewStore.OperationResult> cancelled =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        Thread call = new Thread(() -> {
+            try {
+                cancelled.set(PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                        checkout, null, "agy-cancel-1", plan, "goal", "plan", List.of(), 1,
+                        wrapped(admitted, sleeping), null, "openai", false, true, false, Set.of(), runner,
+                        FIXED_TIME)));
+            } catch (Exception ignored) {
+                // The checks below read the tree, which is what matters.
+            }
+        });
+        call.start();
+        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (!Files.exists(checkout.resolve("stray.txt")) && System.nanoTime() < deadline) Thread.sleep(50);
+        call.interrupt();
+        call.join(Duration.ofSeconds(60).toMillis());
+        check.that("an interrupted call finishes", !call.isAlive());
+        check.that("and the file it wrote before the interrupt is gone",
+                !Files.exists(checkout.resolve("stray.txt")));
+        // The cancel itself may surface as an exception from the settle step; when the call
+        // does return, it must not be an answer.
+        check.that("and an interrupted call is never heard as an answer", cancelled.get() == null
+                || !"NO_BLOCKERS".equals(String.valueOf(cancelled.get().report() == null ? null
+                        : cancelled.get().report().get("status"))));
+
+        // A checkout that cannot be fingerprinted is refused before any dispatch intent exists.
+        Path bare = Files.createDirectories(sandbox.resolve("agy-not-a-repo"));
+        Path bareStore = Files.createDirectories(sandbox.resolve("agy-not-a-repo-store"));
+        PlanReviewStore.OperationResult unproven = PlanReviewCliAdapter.run(new PlanReviewCliAdapter.RunRequest(
+                bare, bareStore, "agy-bare-1", plan, "goal", "plan", List.of(), 1,
+                admitted, null, "openai", false, true, false, Set.of(), runner, FIXED_TIME));
+        check.eq("an unfingerprintable checkout is its own refusal: " + unproven.message(),
+                "checkout_unfingerprintable", unproven.code());
+        try (var files = Files.walk(bareStore)) {
+            check.that("and no intent.json is left to hold the slot",
+                    files.noneMatch(path -> path.getFileName().toString().equals("intent.json")));
+        }
+    }
+
+    private static Profile agyProfile(String command, String vendor, boolean readOnly) {
+        return Profile.parse("""
+                version: 1
+                profile: agy-check
+                role: plan_reviewer
+                vendor: %s
+                runner: direct
+                read_only: %s
+                command: %s
+                args: ["--dangerously-skip-permissions"]
+                """.formatted(vendor, readOnly, yaml(command)), "agy-check.yaml");
+    }
+
+    private static Profile wrapped(Profile profile, Path launcher) {
+        StringBuilder args = new StringBuilder("[");
+        for (int i = 0; i < profile.args().size(); i++) {
+            if (i > 0) args.append(", ");
+            args.append(yaml(profile.args().get(i)));
+        }
+        args.append("]");
+        return Profile.parse("""
+                version: 1
+                profile: %s
+                role: plan_reviewer
+                vendor: google
+                model: %s
+                command: %s
+                runner: direct
+                auth_mode: subscription
+                read_only: true
+                args: %s
+                limits: { wall_clock_minutes: 2 }
+                verification:
+                  verified_on: "2026-11-28"
+                """.formatted(profile.name(), profile.model(), yaml(launcher.toString()), args), profile.name() + ".yaml");
+    }
+
+    private static String shellQuote(String value) {
+        return "'" + value.replace("'", "'\\''") + "'";
     }
 
     // ------------------------------------------------------------------ 6. Optional bounded R2 (REVISE & REBUT)

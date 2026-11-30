@@ -31,7 +31,7 @@ final class RunFailurePolicy {
     /** Stops that leave prior verdicts eligible for revalidation on the same candidate. */
     private static final Set<String> NOT_ABOUT_THE_WORK = Set.of(
             "visual_qa_unavailable", "visual_qa_port_occupied", "preflight_outside_scope", "model_check_failed",
-            "visual_qa_no_evidence", "mcp_config_missing",
+            "visual_qa_no_evidence", "mcp_config_missing", "role_sandbox_disabled",
             "visual_qa_contract_invalid",
             "turn_ceiling_reached",
             "budget_exhausted",
@@ -212,6 +212,8 @@ final class RunFailurePolicy {
     private static final Set<String> ROLE_OPERATOR_MUST_RESOLVE = Set.of(
             "role_visual_no_evidence",
             "role_mcp_config_missing",
+            // A Grok profile that opens its own sandbox: a configuration edit, not a repair.
+            "role_sandbox_disabled",
             "role_local_endpoint_unreachable",
             "role_local_api_key_missing",
             "role_local_http_error",
@@ -268,6 +270,7 @@ final class RunFailurePolicy {
         }
         if ("role_visual_no_evidence".equals(step.code())) return "visual_qa_no_evidence";
         if ("role_mcp_config_missing".equals(step.code())) return "mcp_config_missing";
+        if ("role_sandbox_disabled".equals(step.code())) return "role_sandbox_disabled";
         String infrastructure = INFRASTRUCTURE_REASONS.get(step.code());
         return infrastructure != null ? infrastructure : genericReason;
     }

@@ -18,12 +18,30 @@ public final class RunPreflight {
     private RunPreflight() {}
 
     /** Turn failures before TaskLoop starts into the same durable human boundary. */
-    static int recordPreflightFailure(String taskSelector, String runId,
+    static int recordPreflightFailure(Path start, String taskSelector, String runId,
                                               String continueFrom, Exception failure)
             throws Exception {
-        Path root = new ConfigLoader().findProjectRoot(Path.of("."));
+        return recordPreflightFailure(start, (Path) null, taskSelector, runId, continueFrom, failure);
+    }
+
+    /**
+     * @param worktree the isolated worktree the run was placed in, or null. It is named in the
+     *                 result, as a successful run names it, so a launcher can find the decision
+     *                 recorded there and clean the worktree up.
+     */
+    static int recordPreflightFailure(Path start, Path worktree, String taskSelector, String runId,
+                                      String continueFrom, Exception failure)
+            throws Exception {
+        ConfigLoader loader = new ConfigLoader();
+        Path root = loader.locateProjectRoot(start)
+                .orElseGet(() -> loader.locateProjectRoot(Path.of(".")).orElse(null));
+        if (root == null) root = loader.findProjectRoot(Path.of("."));
         Map<String, Object> result = recordPreflightFailure(root, UserConfig.load(), taskSelector,
                 runId, continueFrom, failure);
+        if (worktree != null) {
+            result.put("worktree", worktree.toString());
+            result.put("isolated", true);
+        }
         System.out.println(Json.write(result));
         return 1;
     }

@@ -54,6 +54,22 @@ public final class DirectCliExecutor implements RoleExecutor {
         String fingerprintBefore = profile.readOnly() ? git.fingerprint(mergeBase) : null;
 
         CliCommandBuilder.BuiltCommand built = CliCommandBuilder.build(request, runDirectory);
+        GrokIsolation.Plan isolation = GrokIsolation.plan(profile, built.command());
+        if (!isolation.evidence().isEmpty()) evidence.put("vendor_isolation", isolation.evidence());
+        if (isolation.refusal() != null) {
+            evidence.put("failure", isolation.refusal());
+            // Refused before launch: nothing ran, so nothing is charged.
+            evidence.put("vendor_turn_started", false);
+            return new Result(false, isolation.refusal(), Duration.ZERO, "", null, evidence);
+        }
+        if (isolation.command() != built.command()) {
+            List<String> sanitized = new java.util.ArrayList<>(built.sanitizedCommand());
+            sanitized.addAll(Math.min(isolation.insertedAt(), sanitized.size()), isolation.inserted());
+            built = new CliCommandBuilder.BuiltCommand(isolation.command(), built.attached(),
+                    built.attachmentsOffered(), List.copyOf(sanitized), built.stdinText(), built.deliverabilityCheck());
+        }
+        ProcessRunner vendorProcesses = isolation.environment().isEmpty()
+                ? processes : processes.withEnvironment(isolation.environment());
         evidence.put("attachments", built.attached());
         evidence.put("attachments_offered", built.attachmentsOffered());
         if (profile.vision() != null) {
@@ -78,9 +94,17 @@ public final class DirectCliExecutor implements RoleExecutor {
         ProcessRunner.Result process;
         try (LiveCliOutput live = LiveCliOutput.follow(stdoutFile, stderrFile, activity)) {
             Objects.requireNonNull(live);
-            process = processes.runVendor(built.command(), request.projectRoot(),
+            java.util.function.LongSupplier extraActivity = null;
+            if (GrokIsolation.applies(profile)) {
+                GrokSessionActivity session = new GrokSessionActivity(request.projectRoot());
+                extraActivity = sessionProgress(session::activityNanos, activity);
+                evidence.put("grok_session_root", session.sessionRoot().toString());
+            }
+            process = vendorProcesses.runVendor(built.command(), request.projectRoot(),
                     Duration.ofMinutes(profile.wallClockMinutes()), PREVIEW_BYTES, built.stdinText(),
-                    stdoutFile, stderrFile, ProcessRunner.DEFAULT_RAW_BYTES, profile.stallTimeout());
+                    stdoutFile, stderrFile, ProcessRunner.DEFAULT_RAW_BYTES,
+                    profile.stallTimeout(extraActivity != null || Profile.streamsProgress(built.command())),
+                    extraActivity);
         } catch (ProcessRunner.CaptureException incomplete) {
             recordEffortTransmission(profile, evidence);
             String code = incomplete.settled() ? "role_output_capture_failed" : "role_process_unsettled";
@@ -238,5 +262,24 @@ public final class DirectCliExecutor implements RoleExecutor {
 
     public static void collectTelemetry(Map<String, Object> envelope, Map<String, Object> evidence) {
         CliProtocolParser.collectTelemetry(envelope, evidence);
+    }
+
+    /**
+     * The stall probe, plus a projection event each time the session log moves, so the
+     * narration can say "session log grew 40s ago" instead of only "still working"
+     * while Grok's pipes stay empty (L15). The sink is lossy and guarded.
+     */
+    public static java.util.function.LongSupplier sessionProgress(java.util.function.LongSupplier probe,
+                                                         Consumer<ExecutionActivity.Update> sink) {
+        long[] seen = {Long.MIN_VALUE};
+        return () -> {
+            long at = probe.getAsLong();
+            if (seen[0] != Long.MIN_VALUE && at != seen[0] && sink != null) {
+                try { sink.accept(ExecutionActivity.Update.of(ExecutionActivity.Kind.SESSION_PROGRESS)); }
+                catch (RuntimeException ignored) { }
+            }
+            seen[0] = at;
+            return at;
+        };
     }
 }

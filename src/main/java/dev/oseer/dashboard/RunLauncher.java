@@ -447,7 +447,7 @@ public final class RunLauncher implements AutoCloseable {
                         .redirectError(job.dir.resolve("narration-" + step + ".log").toFile());
                 builder.environment().put("OSEER_CONFIG_HOME", home.toString());
                 builder.environment().put("OSEER_UI_WORKTREE_FILE", job.dir.resolve("worktree.txt").toString());
-                if ("do".equals(job.kind)) {
+                if (LaunchJobStore.isolates(job)) {
                     builder.environment().put("OSEER_UI_EXPECTED_WORKTREE", job.worktree.toString());
                 }
                 Process process;

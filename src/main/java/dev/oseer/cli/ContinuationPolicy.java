@@ -146,6 +146,7 @@ public final class ContinuationPolicy {
             "preflight_outside_scope", "preflight_dirty_tree", "contract_invalid",
             "policy_invalid", "baseline_failed", "run_override_invalid",
             "independent_review_unavailable", "visual_qa_unavailable", "mcp_config_missing",
+            "role_sandbox_disabled",
             RoleResolver.JUDGE_NOT_READ_ONLY);
 
     /** Decisions whose answer is "go on": the supervisor starts the continuation itself. */

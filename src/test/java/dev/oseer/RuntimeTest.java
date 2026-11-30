@@ -88,6 +88,25 @@ public final class RuntimeTest implements Suite {
             check.eq("still without losing the operator's uncommitted edit",
                     "changed\n", Files.readString(repository.resolve("src/value.txt")));
             Files.delete(repository.resolve("notes-keep.md"));
+
+            // Round-2 review M4: past the cap, untracked files are no longer read at all.
+            GitRepository.WorkingTreeSnapshot beforeFlood = git.snapshotWorkingTree();
+            String kilobyte = "x".repeat(1023) + "\n";
+            for (int i = 0; i < 40; i++) {
+                Files.writeString(repository.resolve("src/flood-" + i + ".txt"), kilobyte);
+            }
+            Path floodPatch = Files.createTempFile("oseer-flood-", ".diff");
+            git.writeWorkingTreePatch(floodPatch, beforeFlood, 4_000);
+            String flood = Files.readString(floodPatch);
+            long filesRead = flood.lines().filter(line -> line.startsWith("+++ b/src/flood-")).count();
+            check.that("a capped patch stops reading untracked files: " + filesRead + " read",
+                    filesRead > 0 && filesRead < 10);
+            check.contains("and says how many changed paths it did not read", flood, "not read");
+            check.that("and keeps no more than the cap, plus its note", flood.length() < 4_000 + 200);
+            Files.deleteIfExists(floodPatch);
+            git.restoreWorkingTree(beforeFlood);
+            check.that("the flood is cleaned up for the checks that follow",
+                    !Files.exists(repository.resolve("src/flood-0.txt")));
             check.eq("scope accepts real child", List.of(), git.outsideScope(git.changedPaths(), List.of("src")));
             check.eq("scope rejects prefix collision", List.of("src/value.txt"),
                     git.outsideScope(git.changedPaths(), List.of("sr")));

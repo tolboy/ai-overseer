@@ -69,6 +69,7 @@ final class LaunchCommandBuilder {
             argv.addAll(List.of("run", project.resolve(".oseer/tasks").resolve(task + ".yaml").toString()));
             String from = optional(params, "continue", RunTimeline.RUN_ID, "run to continue");
             if (from != null) argv.addAll(List.of("--continue", from));
+            if (flag(params, "in_place")) argv.add("--in-place");
             label = "run · " + task + (from == null ? "" : " ← " + from);
         } else {
             throw new RunLauncher.Refused(400, "kind_invalid", "kind must be do or run");

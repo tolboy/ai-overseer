@@ -379,6 +379,11 @@ final class RoleFailoverCoordinator {
         return new Action.ContinueToPersist();
     }
 
+    boolean hasAuthorizedFailover(String stageKey, String role) {
+        return authorizedFailover.containsKey(stageKey)
+                || (role != null && authorizedFailover.containsKey(role));
+    }
+
     private boolean isPreAuthorized(Profile candidate, String stageKey, String role) {
         return candidate.name().equals(authorizedFailover.get(stageKey))
                 || candidate.name().equals(authorizedFailover.get(role));

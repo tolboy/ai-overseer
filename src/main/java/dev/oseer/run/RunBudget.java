@@ -81,9 +81,27 @@ final class RunBudget {
     private double unpricedCharge;
     private final LongSupplier clock;
     private final long startedNanos;
+    /**
+     * Input plus output tokens the chain may use, or null when the task declared none.
+     *
+     * Every vendor here runs on the operator's subscription through its own CLI, and Codex
+     * and agy print no price at all: a $25 `max_cost_usd` held nothing while one Codex
+     * implement call read 1.86M tokens (L27, GitHub #41). Tokens are what
+     * those CLIs do report, so this is the ceiling that binds them.
+     */
+    private final Long maxTokens;
+    private long tokens;
+    /** Charged calls that reported neither a price nor a token count. */
+    private int unmetered;
 
     RunBudget(long maxRuns, double maxCost, Long maxElapsedMinutes,
            LongSupplier clock) {
+        this(maxRuns, maxCost, maxElapsedMinutes, null, clock);
+    }
+
+    RunBudget(long maxRuns, double maxCost, Long maxElapsedMinutes, Long maxTokens,
+           LongSupplier clock) {
+        this.maxTokens = maxTokens == null || maxTokens <= 0 ? null : maxTokens;
         this.maxRuns = maxRuns;
         this.maxCost = maxCost;
         this.maxElapsedSeconds = maxElapsedMinutes == null ? null : maxElapsedMinutes * 60;
@@ -122,6 +140,24 @@ final class RunBudget {
 
     long chainUnpriced() { return inherited.unpricedCalls() + unpriced; }
 
+    long tokens() { return tokens; }
+
+    long chainTokens() { return inherited.tokens() + tokens; }
+
+    int unmetered() { return unmetered; }
+
+    Long maxTokens() { return maxTokens; }
+
+    /** Calls of the whole chain, earlier runs included, that reported no token count. */
+    long chainUnmetered() { return inherited.unmeteredCalls() + unmetered; }
+
+    /**
+     * True when the token ceiling saw every call of the chain. An earlier run's call that
+     * reported nothing is outside the count as much as one of this run's.
+     */
+    boolean tokenCeilingBinding() { return maxTokens != null && chainUnmetered() == 0; }
+
+
     double unpricedCharge() { return unpricedCharge; }
 
     double chainUnpricedCharge() { return inherited.unpricedChargeUsd() + unpricedCharge; }
@@ -143,6 +179,7 @@ final class RunBudget {
     boolean hasRoom() {
         if (maxRuns > 0 && chainRuns() >= maxRuns) return false;
         if (maxCost > 0 && chainSpent() >= maxCost) return false;
+        if (maxTokens != null && chainTokens() >= maxTokens) return false;
         if (strictBounds != null && maxCost > 0
                 && chainSpent() + chainUnpricedCharge() + outstandingBounds() > maxCost) {
             return false;
@@ -172,9 +209,17 @@ final class RunBudget {
      * not free. A reservation is never given back: see {@link #requireRoleRun}.
      */
     void alreadySpent(int priorRuns, double priorCost, int priorUnpriced) {
+        alreadySpent(priorRuns, priorCost, priorUnpriced, 0, 0);
+    }
+
+    /** As {@link #alreadySpent(int, double, int)}, with the tokens those calls reported. */
+    void alreadySpent(int priorRuns, double priorCost, int priorUnpriced,
+                      long priorTokens, int priorUnmetered) {
         this.runs = Math.max(0, priorRuns);
         this.spent = Math.max(0, priorCost);
         this.unpriced = Math.max(0, priorUnpriced);
+        this.tokens = Math.max(0, priorTokens);
+        this.unmetered = Math.max(0, priorUnmetered);
     }
 
     /**
@@ -217,6 +262,12 @@ final class RunBudget {
         if (maxCost > 0 && chainSpent() >= maxCost) {
             throw new ExceededException("max_cost_usd",
                     "max_cost_usd of " + maxCost + " reached, spent " + chainSpent() + earlier);
+        }
+        if (maxTokens != null && chainTokens() >= maxTokens) {
+            throw new ExceededException("max_tokens", "max_tokens of " + maxTokens
+                    + " reached, the vendors reported " + chainTokens() + " tokens" + earlier
+                    + (chainUnmetered() > 0 ? " (" + chainUnmetered()
+                            + " call(s) reported no token count and are not in it)" : ""));
         }
         // Under a strict cap the reported spend plus the worst case of every call still
         // owed has to fit, so the last call cannot be the one that overruns. A repair is
@@ -271,6 +322,13 @@ final class RunBudget {
      * dollars nobody printed, and hid it from {@code unpriced_calls}.
      */
     void settleAttempt(Object cost, Double bound) {
+        settleAttempt(cost, bound, null);
+    }
+
+    /** As {@link #settleAttempt(Object, Double)}, also charging the tokens the call reported. */
+    void settleAttempt(Object cost, Double bound, Long reportedTokens) {
+        if (reportedTokens != null) tokens += Math.max(0, reportedTokens);
+        else if (!(cost instanceof Number)) unmetered++;
         if (cost instanceof Number number) {
             spent += number.doubleValue();
         } else {
@@ -321,14 +379,14 @@ final class RunBudget {
     static RoleRunner.DispatchGate amendmentGate(Path root, String runId, TaskSpec.Budget ceilings,
                                                  LongSupplier nanos) {
         RunBudget budget = new RunBudget(ceilings.maxRoleRuns(), ceilings.enforcedMaxCostUsd(),
-                ceilings.maxElapsedMinutes(), nanos);
+                ceilings.maxElapsedMinutes(), ceilings.maxTokens(), nanos);
         budget.inherit(RunChain.after(root, runId));
         return preparationGate(budget);
     }
 
     static RoleRunner.DispatchGate preparationGate(TaskSpec.Budget ceilings) {
         return preparationGate(new RunBudget(ceilings.maxRoleRuns(), ceilings.enforcedMaxCostUsd(),
-                null, System::nanoTime));
+                null, ceilings.maxTokens(), System::nanoTime));
     }
 
     private static RoleRunner.DispatchGate preparationGate(RunBudget budget) {
@@ -355,6 +413,10 @@ final class RunBudget {
 
             @Override public void settleAttempt(Object costUsd, Double declaredBound) {
                 budget.settleAttempt(costUsd, declaredBound);
+            }
+
+            @Override public void settleAttempt(Object costUsd, Double declaredBound, Long tokens) {
+                budget.settleAttempt(costUsd, declaredBound, tokens);
             }
 
             @Override public void release() { budget.releaseRoleRun(); }

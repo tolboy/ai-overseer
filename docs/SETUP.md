@@ -512,10 +512,26 @@ CLI is not replaced by a paid API of the same family. `failover.on_pinned` defau
 `stop`, so a stage passed with `--use` does not take a vendor-failure failover unless you
 set `confirm` or `auto`. A spent subscription still follows `on_quota_exhausted`.
 
-`limits.stall_seconds` is how long a call may sit with no new bytes. It is off until you
-set it (`0` also means off): API calls use `stream: false`, so a healthy review call can
-return its first byte only when it is done, after several minutes. The stop is `role_stalled` and can fail over under
+`limits.stall_seconds` is how long a call may sit with no new progress. Direct CLI roles
+default to 300 seconds; `0` turns the bound off, and an explicit value keeps it. Progress is
+raw stdout and stderr, and for a Grok CLI also its session tree
+(`~/.grok/sessions/<encoded-cwd>/updates.jsonl`): that CLI can write nothing to the pipes
+for the whole call while still working. API calls stay off unless you set the key, because
+they use `stream: false` and a healthy review can return its first byte only when it is
+done, after several minutes. The stop is `role_stalled` and can fail over under
 `on_vendor_failure`. The wall clock still wins when it expires first.
+
+After a `role_timeout` or `role_stalled` on a writer, the next vendor starts from the
+tree as it was at the beginning of that dispatch, not from the half-finished diff. The
+partial patch is saved under the run's `raw/` directory. Set `failover.continue_partial:
+true` to keep the previous handover (the successor is told to finish the leftover edits).
+A spent subscription still hands the tree over: that work may already be the product.
+
+Two reviewer stages are a second opinion, not the same profile twice. After the writer is
+known, a later reviewer stage skips a profile that already judged this candidate if another
+eligible vendor remains; if none remains, the stage is skipped as `second_opinion_unavailable`
+rather than labelled a rotation. Put a third verified reviewer (for example `grok-review`) in
+the reviewer roster so a writer failover still leaves two independent readings.
 
 API transport failures additionally require `roles.<role>.api_fallback_profiles`, an ordered
 subset of that role's `profiles`. It is empty by default. Only network, timeout, rate-limit
@@ -583,8 +599,8 @@ Both must run with the target project as the current directory.
 
 ## 5. Isolation
 
-`oseer do` cuts a worktree from the branch you are actually on, so the loop never writes to
-your working checkout. Two backends, one guarantee:
+`oseer do` and `oseer run` cut a worktree from the branch you are actually on, so the loop
+never writes to your working checkout. Two backends, one guarantee:
 
 | | |
 |---|---|
@@ -608,11 +624,21 @@ own setup when Orca made the checkout, so this is not read then.
 `--in-place` skips isolation and lets the implementer edit the tree you are standing in. That
 is the whole difference; decide accordingly.
 
-`do` is the only command that isolates anything. `run`, `role`, `gates`, `visual-qa`, `report`,
-`status`, `approve` and `land` all work in whatever directory you are already in — including a
-worktree you made yourself.
+`do` and `run` isolate. If you are already standing in a worktree, or continuing a run whose
+evidence is in this tree, `run` joins it rather than cutting another. `role`, `gates`,
+`visual-qa`, `report`, `status`, `approve` and `land` work in whatever directory you are
+already in — including a worktree Overseer made.
 
 A fresh repository needs one commit before Git can create worktrees from it.
+
+A worktree bounds where the writer edits, not what the vendor process can reach. A direct
+`vendor: grok` role is launched with `--sandbox workspace` (a writer) or `--sandbox read-only`
+(a reader) unless its profile already passes `--sandbox`, and with `--deny mcp__*` unless the
+profile declares its own `mcp.config`, so the MCP servers in your `~/.grok/config.toml`, Claude
+and Cursor files are not callable from a role. `--sandbox off` in a profile is refused as
+`role_sandbox_disabled`. Grok has no sandbox on Windows: there the flag is skipped, the role's
+evidence records `sandbox_profile: unavailable`, and the worktree is the only boundary. The
+Grok CLI still starts the user-scope servers it is configured with; they are only uncallable.
 
 **On Windows, if Orca and your vendor CLI run under different local identities**, Git will
 refuse to operate on the checkout until you add one narrow trust entry:

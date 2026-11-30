@@ -181,12 +181,20 @@ public final class RoleResolver {
                               Writers writers, long rotation, Availability availability,
                               Set<String> exhausted, Set<String> vendorFailed,
                               Set<String> unavailable) {
+        return resolve(role, policy, profiles, writers, rotation, availability,
+                exhausted, vendorFailed, unavailable, Set.of());
+    }
+
+    public Resolution resolve(String role, Policy policy, Map<String, Profile> profiles,
+                              Writers writers, long rotation, Availability availability,
+                              Set<String> exhausted, Set<String> vendorFailed,
+                              Set<String> unavailable, Set<String> alreadyReviewed) {
         Policy.RoleSpec roleSpec = policy.roles().get(role);
         Map<String, String> rejected = new LinkedHashMap<>();
         List<Profile> eligible = new ArrayList<>();
         Map<String, String> assurances = new LinkedHashMap<>();
         for (Candidate candidate : candidates(role, policy, profiles, writers, availability,
-                exhausted, vendorFailed, unavailable)) {
+                exhausted, vendorFailed, unavailable, alreadyReviewed)) {
             if (!candidate.eligible()) { rejected.put(candidate.profile(), candidate.rejected()); continue; }
             eligible.add(profiles.get(candidate.profile()));
             assurances.put(candidate.profile(), candidate.assurance());
@@ -197,7 +205,12 @@ public final class RoleResolver {
         // Standby fallbacks fill a stage only through failover, or when nothing else is eligible.
         List<Profile> starters = eligible.stream().filter(p -> !roleSpec.standby(p.name())).toList();
         if (!starters.isEmpty()) eligible = new ArrayList<>(starters);
-        int index = roleSpec.strategy().equals("first") ? 0 : Math.floorMod(rotation, eligible.size());
+        // A later reviewer stage already dropped the profiles that read this candidate. The
+        // rotation index was computed against the unfiltered roster; applying it to the
+        // remainder would skip the next profile and pick the one after. Take the first
+        // remaining name in policy order.
+        int index = (alreadyReviewed != null && !alreadyReviewed.isEmpty()) || roleSpec.strategy().equals("first")
+                ? 0 : Math.floorMod(rotation, eligible.size());
         Profile chosen = eligible.get(index);
         return new Resolution(chosen, Map.copyOf(rejected), assurances.get(chosen.name()));
     }
@@ -230,6 +243,14 @@ public final class RoleResolver {
     public List<Candidate> candidates(String role, Policy policy, Map<String, Profile> profiles,
                                       Writers writers, Availability availability, Set<String> exhausted,
                                       Set<String> vendorFailed, Set<String> unavailable) {
+        return candidates(role, policy, profiles, writers, availability, exhausted, vendorFailed,
+                unavailable, Set.of());
+    }
+
+    public List<Candidate> candidates(String role, Policy policy, Map<String, Profile> profiles,
+                                      Writers writers, Availability availability, Set<String> exhausted,
+                                      Set<String> vendorFailed, Set<String> unavailable,
+                                      Set<String> alreadyReviewed) {
         Policy.RoleSpec roleSpec = policy.roles().get(role);
         if (roleSpec == null) throw new IllegalArgumentException("role is not configured: " + role);
         Writers known = writers == null ? Writers.NONE : writers;
@@ -264,6 +285,10 @@ public final class RoleResolver {
                 continue;
             }
             if (!profile.verified()) { verdicts.add(new Candidate(name, "profile_unverified", null)); continue; }
+            if (alreadyReviewed != null && alreadyReviewed.contains(name)) {
+                verdicts.add(new Candidate(name, "already_reviewed_this_run", null));
+                continue;
+            }
             if (exhausted.contains(name)) {
                 verdicts.add(new Candidate(name, "quota_exhausted_this_run", null));
                 continue;

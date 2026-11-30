@@ -89,8 +89,24 @@ public final class TaskLoop {
     public record Preparation(String mode, boolean runReserved, int roleRuns, double costUsd,
                               int unpriced, boolean includedInPlan,
                               Map<String, Object> estimateAtReservation,
-                              Boolean reservationMatchedContract) {
+                              Boolean reservationMatchedContract,
+                              long tokens, int unmetered) {
         public static final Preparation NONE = new Preparation("off", false, 0, 0, 0, false);
+
+        public Preparation(String mode, boolean runReserved, int roleRuns, double costUsd,
+                           int unpriced, boolean includedInPlan,
+                           Map<String, Object> estimateAtReservation,
+                           Boolean reservationMatchedContract) {
+            this(mode, runReserved, roleRuns, costUsd, unpriced, includedInPlan,
+                    estimateAtReservation, reservationMatchedContract, 0, 0);
+        }
+
+        /** As the six-argument form, carrying the tokens the preparation calls reported. */
+        public Preparation(String mode, boolean runReserved, int roleRuns, double costUsd,
+                           int unpriced, boolean includedInPlan, long tokens, int unmetered) {
+            this(mode, runReserved, roleRuns, costUsd, unpriced, includedInPlan, null, null,
+                    tokens, unmetered);
+        }
 
         public Preparation(String mode, boolean runReserved, int roleRuns, double costUsd,
                            int unpriced, boolean includedInPlan) {
@@ -114,7 +130,10 @@ public final class TaskLoop {
             Map<String, Object> estimate = Maps.copyMapOrNull(map.get("budget_plan_at_reservation"));
             Boolean matched = map.get("reservation_matched_contract") instanceof Boolean flag
                     ? flag : null;
-            return new Preparation(mode, true, runs, cost, unpriced, included, estimate, matched);
+            long tokens = Maps.longOf(map.get("preparation_tokens"), 0L);
+            int unmetered = Maps.intOf(map.get("preparation_unmetered"), 0);
+            return new Preparation(mode, true, runs, cost, unpriced, included, estimate, matched,
+                    tokens, unmetered);
         }
     }
 
@@ -427,8 +446,9 @@ public final class TaskLoop {
         String contractHash = OverseerTree.digest(configSnapshot);
 
         RunBudget budget = new RunBudget(task.budget().maxRoleRuns(), task.budget().enforcedMaxCostUsd(),
-                task.budget().maxElapsedMinutes(), config.clock());
-        budget.alreadySpent(prior.roleRuns(), prior.costUsd(), prior.unpriced());
+                task.budget().maxElapsedMinutes(), task.budget().maxTokens(), config.clock());
+        budget.alreadySpent(prior.roleRuns(), prior.costUsd(), prior.unpriced(),
+                prior.tokens(), prior.unmetered());
         if (carried.continuesRun() && carried.reuseJudgements()) {
             budget.inherit(RunChain.after(root, carried.fromRunId()));
         }
@@ -550,7 +570,7 @@ public final class TaskLoop {
             Preparation onDisk = Preparation.fromReservation(ledger.claimPreparedLoop(task.id()));
             return new Preparation(prior.mode(), true, prior.roleRuns(), prior.costUsd(),
                     prior.unpriced(), prior.includedInPlan(), onDisk.estimateAtReservation(),
-                    onDisk.reservationMatchedContract());
+                    onDisk.reservationMatchedContract(), prior.tokens(), prior.unmetered());
         }
         if (Files.isRegularFile(reservation)) {
             return Preparation.fromReservation(ledger.claimPreparedLoop(task.id()));
@@ -584,6 +604,9 @@ public final class TaskLoop {
             @Override public void reserve(Double declaredBound) { budget.reserveSelected(declaredBound); }
             @Override public void settleAttempt(Object costUsd, Double declaredBound) {
                 budget.settleAttempt(costUsd, declaredBound);
+            }
+            @Override public void settleAttempt(Object costUsd, Double declaredBound, Long tokens) {
+                budget.settleAttempt(costUsd, declaredBound, tokens);
             }
             @Override public void release() { budget.releaseRoleRun(); }
         };
@@ -649,6 +672,9 @@ public final class TaskLoop {
         summary.put("budget_max_cost_usd", task.budget().maxCostUsd());
         if (task.budget().maxElapsedMinutes() != null) {
             summary.put("budget_max_elapsed_minutes", task.budget().maxElapsedMinutes());
+        }
+        if (task.budget().maxTokens() != null) {
+            summary.put("budget_max_tokens", task.budget().maxTokens());
         }
         RunChain.describe(summary, budget, runId, task);
         if (carried.continuesRun() && carried.reuseJudgements()) {
@@ -768,6 +794,7 @@ public final class TaskLoop {
             summary.put("cost_cap_unpriced_charge_usd", budget.unpricedCharge());
         }
         summary.put("cost_ceiling_binding", budget.chainUnpriced() == 0);
+        RunBudgetSummary.tokens(summary, budget);
         RunChain.describe(summary, budget, runId, task, attempt);
         List<String> stale = StepQueries.staleJudgements(steps);
         if (!stale.isEmpty()) summary.put("stale_judgements", stale);

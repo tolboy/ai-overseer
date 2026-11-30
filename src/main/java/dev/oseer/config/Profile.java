@@ -175,21 +175,53 @@ public record Profile(
     }
 
     /**
-     * How long a call may sit with no new bytes before it is given up, while the wall clock
-     * still has time left. Null means only the wall clock applies.
+     * How long a call may sit with no new progress before it is given up, while the wall
+     * clock still has time left. Null means only the wall clock applies.
      *
-     * Off unless the profile names {@code limits.stall_seconds}. API calls are sent with
-     * {@code stream: false}, so a healthy reasoning model can return no byte at all until it
-     * has finished: measured review calls took 5–16 minutes (GLM) and 8.5 minutes (DeepSeek)
-     * and succeeded. A default shorter than that would stop exactly the calls that work. Set
-     * the key per profile when the provider is known to send headers or keep-alive bytes
-     * early, or to bound a provider that is known to hang. Zero is the explicit off switch.
+     * A direct CLI role defaults to {@link #DEFAULT_DIRECT_STALL_SECONDS} only when its
+     * progress is visible: its command streams events ({@code --json},
+     * {@code --output-format stream-json}), or the caller watches a side channel (Grok's
+     * {@code ~/.grok/sessions/.../updates.jsonl}, since that CLI writes nothing to the
+     * pipes). A silent hang should not occupy the whole wall clock (L15), but a CLI that
+     * buffers one JSON answer until it is done ({@code claude -p --output-format json},
+     * agy's {@code json}) prints nothing for twenty healthy minutes, and five quiet minutes
+     * would kill it. API calls stay off unless the profile names {@code limits.stall_seconds}:
+     * they are sent with {@code stream: false}, so a healthy reasoning model can return no
+     * byte until it has finished (measured 5–16 minutes). Zero is the explicit off switch on
+     * any runner.
      */
+    public static final int DEFAULT_DIRECT_STALL_SECONDS = 300;
+
     public java.time.Duration stallTimeout() {
+        return stallTimeout(streamsProgress(args));
+    }
+
+    /**
+     * The stall bound for a call whose progress the caller can see: {@code progressVisible}
+     * is true when the launched command streams, or a side channel is watched.
+     */
+    public java.time.Duration stallTimeout(boolean progressVisible) {
         if (stallSeconds != null) {
             return stallSeconds == 0 ? null : java.time.Duration.ofSeconds(stallSeconds);
         }
+        if ((runner == null || "direct".equals(runner)) && progressVisible) {
+            return java.time.Duration.ofSeconds(DEFAULT_DIRECT_STALL_SECONDS);
+        }
         return null;
+    }
+
+    /** True when an argv asks the CLI for a stream of events rather than one final answer. */
+    public static boolean streamsProgress(List<String> argv) {
+        if (argv == null) return false;
+        for (String arg : argv) {
+            if (arg == null) continue;
+            String token = arg.strip();
+            if (token.equals("--json") || token.equals("stream-json") || token.endsWith("=stream-json")
+                    || token.equals("--experimental-json")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Explicit auth mode declared on the profile, or inferred for API/harness/local runners. */

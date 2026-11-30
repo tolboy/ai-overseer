@@ -119,7 +119,7 @@ final class LaunchJobStore {
     static void recordResult(RunLauncher.Job job, Map<String, Object> result) {
         job.result = result;
         if (result == null) return;
-        if ("do".equals(job.kind)) {
+        if (isolates(job)) {
             Path worktree = reportedWorktree(result.get("worktree"));
             if (worktree != null) job.worktree = worktree;
         }
@@ -172,8 +172,13 @@ final class LaunchJobStore {
         return null;
     }
 
+    /** Both kinds the dashboard starts cut a worktree unless told --in-place. */
+    static boolean isolates(RunLauncher.Job job) {
+        return "do".equals(job.kind) || "run".equals(job.kind);
+    }
+
     static void locateWorktree(RunLauncher.Job job) {
-        if (!"do".equals(job.kind)) return;
+        if (!isolates(job)) return;
         Path root = readWorktree(job.dir.resolve("worktree.txt"));
         if (root != null) job.worktree = root;
     }

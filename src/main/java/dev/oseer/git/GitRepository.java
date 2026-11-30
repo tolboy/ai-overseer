@@ -446,6 +446,79 @@ public final class GitRepository {
      * cannot be shown to match the captured HEAD and fingerprint — a retry on a tree the
      * writer still holds would re-baseline the read-only check after the mutation.
      */
+    /**
+     * The writer's unreviewed delta, saved before a failover restore so the partial work is
+     * not only in a killed vendor's memory. Capped so a runaway tree cannot fill the run log.
+     */
+    public void writeWorkingTreePatch(Path dest) throws IOException, InterruptedException {
+        writeWorkingTreePatch(dest, null);
+    }
+
+    /** At most this many bytes of patch are written; the rest is named, not kept. */
+    static final int MAX_PATCH_CHARS = 8 * 1024 * 1024;
+
+    /**
+     * As {@link #writeWorkingTreePatch(Path)}, diffed against {@code baseline}'s HEAD, so a
+     * commit the stalled writer made before it stalled is in the patch rather than lost when
+     * the restore moves HEAD back.
+     */
+    public void writeWorkingTreePatch(Path dest, WorkingTreeSnapshot baseline)
+            throws IOException, InterruptedException {
+        writeWorkingTreePatch(dest, baseline, MAX_PATCH_CHARS);
+    }
+
+    /**
+     * @param maxChars the cap; once the patch reaches it no further untracked file is read,
+     *                 so a writer that left thousands of files does not fill the heap first
+     */
+    public void writeWorkingTreePatch(Path dest, WorkingTreeSnapshot baseline, int maxChars)
+            throws IOException, InterruptedException {
+        StringBuilder patch = new StringBuilder();
+        int notRead = 0;
+        String base = baseline != null && baseline.head != null ? baseline.head : "HEAD";
+        ProcessRunner.Result diff = gitRaw(List.of("diff", "--binary", base));
+        patch.append(diff.stdout() == null ? "" : diff.stdout());
+        for (String path : changedPaths()) {
+            if (patch.length() >= maxChars) {
+                notRead++;
+                continue;
+            }
+            Path file = resolveInside(path);
+            if (!Files.isRegularFile(file)) continue;
+            ProcessRunner.Result tracked = gitRaw(List.of("ls-files", "--error-unmatch", "--", path));
+            if (tracked.ok()) continue;
+            long size = Files.size(file);
+            patch.append("diff --git a/").append(path).append(" b/").append(path).append('\n');
+            patch.append("new file\n");
+            if (size > 256 * 1024) {
+                patch.append("(omitted untracked file, ").append(size).append(" bytes)\n");
+                continue;
+            }
+            patch.append("--- /dev/null\n+++ b/").append(path).append('\n');
+            try {
+                String text = Files.readString(file);
+                for (String line : text.split("\\R", -1)) {
+                    patch.append('+').append(line).append('\n');
+                }
+            } catch (IOException binary) {
+                patch.append("(unreadable untracked file)\n");
+            }
+        }
+        if (patch.length() > maxChars || notRead > 0) {
+            int total = patch.length();
+            if (total > maxChars) patch.setLength(maxChars);
+            patch.append("\n(patch truncated: ").append(total).append(" characters read, first ")
+                    .append(Math.min(total, maxChars)).append(" kept");
+            if (notRead > 0) {
+                patch.append("; ").append(notRead).append(" further changed path(s) not read");
+            }
+            patch.append(")\n");
+        }
+        Path parent = dest.getParent();
+        if (parent != null) Files.createDirectories(parent);
+        Files.writeString(dest, patch.toString());
+    }
+
     public void restoreWorkingTree(WorkingTreeSnapshot before) throws IOException, InterruptedException {
         if (before == null) {
             throw new IOException("no working-tree snapshot; refusing to reset a tree Overseer did not capture");

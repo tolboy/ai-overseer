@@ -25,7 +25,24 @@ final class RoleFailoverPolicy {
             "role_api_network_error", "role_api_timeout", "role_api_rate_limited",
             "role_api_provider_error", "role_api_output_truncated");
 
-    record Stage(String role, String name, RoleResolver.Writers writers, RunOverride overlay) {}
+    /**
+     * {@code alreadyReviewed} holds the reviewer profiles that already read this candidate. A
+     * second opinion that fails over must not land on the first opinion's profile.
+     */
+    record Stage(String role, String name, RoleResolver.Writers writers, RunOverride overlay,
+                 Set<String> alreadyReviewed) {
+        Stage {
+            alreadyReviewed = alreadyReviewed == null ? Set.of() : Set.copyOf(alreadyReviewed);
+        }
+
+        Stage(String role, String name, RoleResolver.Writers writers, RunOverride overlay) {
+            this(role, name, writers, overlay, Set.of());
+        }
+
+        boolean readAlready(Profile profile) {
+            return profile != null && alreadyReviewed.contains(profile.name());
+        }
+    }
 
     /** Shared views of the controller's exclusions, which grow as dispatches fail. */
     record Exclusions(Set<String> exhausted, Set<String> failed, Set<String> unavailable) {
@@ -65,7 +82,8 @@ final class RoleFailoverPolicy {
         try {
             List<RoleResolver.Candidate> verdicts = candidates(profile -> {
                 Profile effective = adaptForDispatch(profile);
-                return effective != null && !exclusions.excludes(effective) && availability.available(effective);
+                return effective != null && !exclusions.excludes(effective) && !stage.readAlready(effective)
+                        && availability.available(effective);
             });
             Policy.RoleSpec spec = user.policy().roles().get(stage.role());
             List<Profile> eligible = new ArrayList<>();
@@ -93,7 +111,7 @@ final class RoleFailoverPolicy {
         List<BlockedSwitch> blocked = new ArrayList<>();
         List<RoleResolver.Candidate> verdicts = candidates(profile -> {
             Profile effective = adaptForDispatch(profile);
-            return effective != null && availability.available(effective);
+            return effective != null && !stage.readAlready(effective) && availability.available(effective);
         });
         Map<String, RoleResolver.Candidate> byName = new LinkedHashMap<>();
         verdicts.forEach(candidate -> byName.put(candidate.profile(), candidate));
@@ -116,7 +134,8 @@ final class RoleFailoverPolicy {
 
     private List<RoleResolver.Candidate> candidates(RoleResolver.Availability admission) {
         return new RoleResolver().candidates(stage.role(), user.policy(), user.profiles(), stage.writers(),
-                admission, exclusions.exhausted(), exclusions.failed(), exclusions.unavailable());
+                admission, exclusions.exhausted(), exclusions.failed(), exclusions.unavailable(),
+                stage.alreadyReviewed());
     }
 
     private Profile adaptForDispatch(Profile profile) {

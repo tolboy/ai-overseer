@@ -53,6 +53,65 @@ public final class PlanReviewCliAdapter {
     public static final Set<String> UNSAFE_PERMISSION_FLAGS = Set.of(
             "--dangerously-skip-permissions", "--allow-all-permissions", "--yolo");
 
+    /**
+     * The one unsafe flag a plan reviewer may carry: headless agy auto-denies {@code read_file}
+     * without it and answers SUCCESS with an empty response, so the bundled
+     * {@code agy-plan-review} could never be admitted (L2). It is contained,
+     * not trusted: only a read-only direct agy profile, only as the reviewer, only in
+     * isolated-plan mode (a temporary working directory, no checkout path in argv), and the
+     * checkout is fingerprinted around the call; a moved tree is restored and the answer
+     * discarded as {@code role_violated_read_only}. Every other unsafe flag stays refused.
+     */
+    public static final String CONTAINED_PERMISSION_FLAG = "--dangerously-skip-permissions";
+
+    /** Whether {@code profile} may carry {@link #CONTAINED_PERMISSION_FLAG} as a plan reviewer. */
+    public static boolean mayContainPermissionFlag(Profile profile) {
+        if (profile == null || !profile.readOnly()) return false;
+        if (!"direct".equals(profile.runner()) || profile.harness() != null) return false;
+        String command = profile.command() == null ? "" : profile.command().strip();
+        // Slash-normalised, so C:\tools\agy.cmd is judged the same on every host, and a
+        // root path ("/", "C:\") has an empty name instead of a null one.
+        String name = command.replace('\\', '/');
+        String base = name.substring(name.lastIndexOf('/') + 1).toLowerCase(java.util.Locale.ROOT);
+        return base.matches("agy(?:[.](?:exe|cmd|bat))?")
+                && "google".equals(Profile.canonicalVendor(profile.independenceVendor()));
+    }
+
+    /**
+     * Null when the checkout still matches {@code before}; otherwise the hold message, after
+     * restoring it. A failure to compare or restore is still {@code role_violated_read_only}:
+     * an unproven tree is not a clean one. An interrupt is set aside while Git runs and put
+     * back afterwards, so cancelling the call does not also cancel the repair.
+     */
+    static String restoreIfMoved(dev.oseer.git.GitRepository checkout,
+                                 dev.oseer.git.GitRepository.WorkingTreeSnapshot before) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            if (checkout.matchesSnapshot(before)) return null;
+            checkout.restoreWorkingTree(before);
+            return "role_violated_read_only: the reviewer changed the checkout while it ran "
+                    + "with " + CONTAINED_PERMISSION_FLAG + "; the tree was restored and its answer "
+                    + "is discarded";
+        } catch (Exception unproven) {
+            return "role_violated_read_only: the checkout could not be compared with, or restored to, "
+                    + "its state before the reviewer ran with " + CONTAINED_PERMISSION_FLAG + " ("
+                    + unproven.getMessage() + "); its answer is discarded";
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
+
+    /** Whether the profile declares the contained flag (so its call is fingerprinted). */
+    public static boolean declaresContainedFlag(Profile profile) {
+        if (profile == null) return false;
+        for (String arg : profile.args()) {
+            if (arg == null) continue;
+            String flag = arg.strip().toLowerCase(java.util.Locale.ROOT).split("=", 2)[0];
+            if (CONTAINED_PERMISSION_FLAG.equals(flag)) return true;
+        }
+        return false;
+    }
+
     private static final Set<Path> LOCAL_DISPATCH_LOCKS = ConcurrentHashMap.newKeySet();
 
     private static final List<String> DOCUMENTED_ENVELOPE_KEYS = List.of(
@@ -115,12 +174,14 @@ public final class PlanReviewCliAdapter {
 
         // 2. Profile safety & eligibility checks BEFORE writing any export or intent.
         PlanReviewStore.OperationResult reviewerCheck = validateCliProfile(
-                request.reviewerProfile(), "reviewer", request.requireSubscriptionAuth(), request.runId());
+                request.reviewerProfile(), "reviewer", request.requireSubscriptionAuth(), request.runId(),
+                request.allowRepoRead());
         if (reviewerCheck != null) return reviewerCheck;
 
         if (request.authorProfile() != null) {
             PlanReviewStore.OperationResult authorCheck = validateCliProfile(
-                    request.authorProfile(), "author", request.requireSubscriptionAuth(), request.runId());
+                    request.authorProfile(), "author", request.requireSubscriptionAuth(), request.runId(),
+                    request.allowRepoRead());
             if (authorCheck != null) return authorCheck;
         }
 
@@ -232,7 +293,8 @@ public final class PlanReviewCliAdapter {
     }
 
     private static PlanReviewStore.OperationResult validateCliProfile(
-            Profile profile, String label, boolean requireSubscriptionAuth, String runId) {
+            Profile profile, String label, boolean requireSubscriptionAuth, String runId,
+            boolean allowRepoRead) {
         if (profile == null) {
             return PlanReviewStore.fail("profile_missing", label + " profile is required", runId);
         }
@@ -259,6 +321,14 @@ public final class PlanReviewCliAdapter {
             String trimmed = arg.strip().toLowerCase(Locale.ROOT);
             for (String unsafe : UNSAFE_PERMISSION_FLAGS) {
                 if (trimmed.equals(unsafe) || trimmed.startsWith(unsafe + "=")) {
+                    if (CONTAINED_PERMISSION_FLAG.equals(unsafe) && "reviewer".equals(label)
+                            && mayContainPermissionFlag(profile)) {
+                        if (!allowRepoRead) continue;
+                        return PlanReviewStore.fail("profile_unsafe_permissions",
+                                label + " profile '" + profile.name() + "' declares '" + unsafe
+                                        + "', which is contained only in isolated-plan mode; "
+                                        + "drop --allow-repo-read", runId);
+                    }
                     return PlanReviewStore.fail("profile_unsafe_permissions",
                             label + " profile '" + profile.name() + "' declares unsafe permission flag '"
                                     + unsafe + "' and is excluded from automated plan-review",
@@ -313,6 +383,19 @@ public final class PlanReviewCliAdapter {
             boolean strictProvenance, Set<String> extraScrubbedEnvVars,
             ProcessRunner baseProcesses, Instant timestamp) throws Exception {
         Path roundDir = planReviewDir.resolve("round-" + round);
+
+        // The contained flag is only contained by a checkout fingerprint. A checkout that
+        // cannot be fingerprinted (no repository, no HEAD) is refused here, before intent.json
+        // exists, so the refusal does not leave the slot held as an unsettled dispatch.
+        if (declaresContainedFlag(reviewerProfile)) {
+            try {
+                new dev.oseer.git.GitRepository(projectRoot, baseProcesses).snapshotWorkingTree();
+            } catch (IOException noFingerprint) {
+                return PlanReviewStore.fail("checkout_unfingerprintable", "'" + CONTAINED_PERMISSION_FLAG
+                        + "' is contained by a checkout fingerprint, and " + projectRoot
+                        + " cannot be fingerprinted (" + noFingerprint.getMessage() + "); not launched", runId);
+            }
+        }
 
         // Phase 1: Single-flight check + atomic intent.json creation under lock.
         PreparedDispatch prepared = JsonFile.underExclusiveLock(lockAnchor, PlanReviewBundle.LOCK_NAME, () -> {
@@ -478,7 +561,20 @@ public final class PlanReviewCliAdapter {
         ProcessRunner runner = prepared.scrubbedVars().isEmpty()
                 ? baseProcesses
                 : baseProcesses.withoutEnvironmentAndOverrides(prepared.scrubbedVars());
+        dev.oseer.git.GitRepository checkout = null;
+        dev.oseer.git.GitRepository.WorkingTreeSnapshot before = null;
         try {
+            if (declaresContainedFlag(reviewerProfile)) {
+                checkout = new dev.oseer.git.GitRepository(projectRoot, baseProcesses);
+                try {
+                    before = checkout.snapshotWorkingTree();
+                } catch (IOException noFingerprint) {
+                    throw new IllegalStateException("checkout_unfingerprintable: '"
+                            + CONTAINED_PERMISSION_FLAG + "' is contained by a checkout fingerprint, "
+                            + "and this checkout cannot be fingerprinted (" + noFingerprint.getMessage()
+                            + "); not launched");
+                }
+            }
             processResult = runner.run(
                     prepared.command().command(),
                     prepared.workDir(),
@@ -487,13 +583,26 @@ public final class PlanReviewCliAdapter {
                     prepared.command().stdinText(),
                     prepared.stdoutFile(),
                     prepared.stderrFile(),
-                    reviewerProfile.stallTimeout());
+                    reviewerProfile.stallTimeout(Profile.streamsProgress(prepared.command().command())));
+        } catch (IllegalStateException refused) {
+            launchError = refused.getMessage();
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             launchError = "process interrupted: " + interrupted.getMessage();
         } catch (Exception failed) {
             launchError = "process execution error: " + failed.getMessage();
         } finally {
+            // The fingerprint is compared however the call ended: a reviewer that wrote and
+            // then failed, timed out or was interrupted moved the tree just the same.
+            // Snapshots cover what Git sees; an ignored path or one outside the checkout is
+            // not, which is why the call also runs in its own temporary directory.
+            if (before != null) {
+                String violation = restoreIfMoved(checkout, before);
+                if (violation != null) {
+                    processResult = null;
+                    launchError = violation;
+                }
+            }
             deleteEphemeralWorkDir(prepared.workDir());
         }
         }
@@ -796,7 +905,7 @@ public final class PlanReviewCliAdapter {
                         authorPrepared.command().stdinText(),
                         authorPrepared.stdoutFile(),
                         authorPrepared.stderrFile(),
-                        authorProfile.stallTimeout());
+                        authorProfile.stallTimeout(Profile.streamsProgress(authorPrepared.command().command())));
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 authorError = "author process interrupted: " + interrupted.getMessage();

@@ -603,6 +603,10 @@ public final class HomeCorpusTest implements Suite {
         Files.writeString(draftHome.resolve("ledger"), "not-a-directory");
         EvidenceLedger prepared = new EvidenceLedger(draftProject, "do-draft", draftHome);
         prepared.reserveWorkflowRun("hello", Map.of("prepare", "always"));
+        Map<String, Object> reservation = dev.oseer.json.Json.parseObject(Files.readString(
+                draftProject.resolve(".oseer/runs/do-draft/run.json")));
+        check.eq("the reservation names the process that holds it (L7)", ProcessHandle.current().pid(),
+                ((Number) reservation.get("controller_pid")).longValue());
         prepared.markPrepared(1, 0, 0);
         Map<String, Object> drafted = new LinkedHashMap<>();
         drafted.put("ok", true);
@@ -614,6 +618,22 @@ public final class HomeCorpusTest implements Suite {
                         String.valueOf(drafted.get("corpus_status"))));
         check.eq("and draft-only says the tree is not safe to delete", false,
                 drafted.get("tree_safe_to_delete"));
+
+        // Review finding R14: the process that claims a prepared run is its controller now.
+        EvidenceLedger handed = new EvidenceLedger(draftProject, "do-claim", draftHome);
+        handed.reserveWorkflowRun("hello", Map.of("prepare", "always"));
+        handed.markPrepared(1, 0, 0);
+        Path marker = draftProject.resolve(".oseer/runs/do-claim/run.json");
+        Map<String, Object> exited = dev.oseer.json.Json.parseObject(Files.readString(marker));
+        exited.put("controller_pid", 999_999_999L);
+        exited.put("controller_started_at", "2000-01-01T00:00:00Z");
+        Files.writeString(marker, dev.oseer.json.Json.writePretty(exited));
+        handed.claimPreparedLoop("hello");
+        Map<String, Object> claimed = dev.oseer.json.Json.parseObject(Files.readString(marker));
+        check.eq("a claimed reservation names the claiming process, not the one that prepared",
+                ProcessHandle.current().pid(), ((Number) claimed.get("controller_pid")).longValue());
+        check.that("and not the exited process's start time",
+                !"2000-01-01T00:00:00Z".equals(claimed.get("controller_started_at")));
     }
 
 

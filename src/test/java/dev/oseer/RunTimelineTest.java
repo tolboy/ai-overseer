@@ -129,6 +129,16 @@ public final class RunTimelineTest implements Suite {
 
         Map<String, Object> timeline = RunTimeline.read(root, id);
         check.eq("a summarised run is finished", "finished", timeline.get("state"));
+        // L26: the gate's summary exists while the question is still open.
+        Path decisionFile = runs.resolve(id + "/decision.json");
+        Files.writeString(decisionFile, Json.write(Map.of("state", "pending", "kind", "success",
+                "options", List.of("accept", "reject"))));
+        check.eq("a run whose decision is pending is not reported as finished", "awaiting_decision",
+                RunTimeline.read(root, id).get("state"));
+        Files.writeString(decisionFile, Json.write(Map.of("state", "resolved", "kind", "success",
+                "decision", "accept")));
+        check.eq("once decided it is finished", "finished", RunTimeline.read(root, id).get("state"));
+        Files.delete(decisionFile);
         check.eq("task identity is read", "demo", timeline.get("task_id"));
         List<?> steps = (List<?>) timeline.get("steps");
         check.eq("every summary step is on the timeline", 5, steps.size());
@@ -216,6 +226,40 @@ public final class RunTimelineTest implements Suite {
         Files.writeString(liveStep.resolve("view-implementer.json"), Json.write(Map.of("stage", "implement",
                 "view_state", "running", "controller_pid", -1L)));
         check.eq("a dead controller has its own state", "controller_stopped", RunTimeline.read(root, live).get("state"));
+        // L7: reserved, no vendor yet, and its process is alive.
+        String starting = "run-starting";
+        Files.createDirectories(runs.resolve(starting));
+        Files.writeString(runs.resolve(starting + "/run.json"), Json.write(Map.of("run_id", starting, "task_id", "demo",
+                "controller_pid", self.pid(), "controller_started_at", self.info().startInstant().orElseThrow().toString())));
+        check.eq("a reserved run whose process is alive is starting, not 'no results'", "starting",
+                RunTimeline.read(root, starting).get("state"));
+        Files.writeString(runs.resolve(starting + "/run.json"), Json.write(Map.of("run_id", starting, "task_id", "demo",
+                "controller_pid", -1L)));
+        check.eq("a reservation whose process is gone still has no results", "no_summary",
+                RunTimeline.read(root, starting).get("state"));
+        Files.writeString(runs.resolve(starting + "/run.json"), Json.write(Map.of("run_id", starting, "task_id", "demo",
+                "controller_pid", self.pid(), "controller_started_at", self.info().startInstant().orElseThrow().toString())));
+        // Between stages: the implementer finished, gates are running, no view is live.
+        String between = "run-between";
+        Files.createDirectories(runs.resolve(between));
+        Files.writeString(runs.resolve(between + "/run.json"), Json.write(Map.of("run_id", between, "task_id", "demo",
+                "controller_pid", self.pid(), "controller_started_at", self.info().startInstant().orElseThrow().toString())));
+        Path betweenStep = Files.createDirectories(runs.resolve(between + "--implementer-0"));
+        Files.writeString(betweenStep.resolve("view-implementer.json"), Json.write(Map.of("stage", "implement",
+                "role", "implementer", "profile", "writer", "vendor", "acme", "view_state", "completed",
+                "workflow_run_id", between,
+                "controller_pid", self.pid(), "controller_started_at", self.info().startInstant().orElseThrow().toString())));
+        check.eq("a live run between stages is running, not back to starting", "running",
+                RunTimeline.read(root, between).get("state"));
+        // A preflight stop: a summary without steps, and a decision waiting for a person.
+        String preflight = "run-preflight";
+        Files.createDirectories(runs.resolve(preflight));
+        Files.writeString(runs.resolve(preflight + "/task-run.json"), Json.write(Map.of("run_id", preflight,
+                "task_id", "demo", "ok", false, "reason", "run_preflight_failed")));
+        new dev.oseer.approval.ApprovalStore(root).createFailure(preflight, "demo", "run_preflight_failed",
+                runs.resolve(preflight + "/task-run.json"), null);
+        check.eq("a preflight stop with a pending decision is awaiting that decision",
+                RunTimeline.AWAITING_DECISION, RunTimeline.read(root, preflight).get("state"));
         String similar = live + "--second";
         Files.createDirectories(runs.resolve(similar));
         Files.writeString(runs.resolve(similar + "/run.json"), Json.write(Map.of("run_id", similar, "task_id", "demo")));
@@ -297,6 +341,14 @@ public final class RunTimelineTest implements Suite {
             List<?> open = (List<?>) state.get("open_runs");
             check.that("a reserved run without a summary is listed as open", open.stream().anyMatch(r -> live.equals(((Map<?, ?>) r).get("run_id"))));
             check.that("a summarised run is not listed as open", open.stream().noneMatch(r -> id.equals(((Map<?, ?>) r).get("run_id"))));
+            List<?> listed = (List<?>) state.get("runs");
+            check.eq("the overview lists the starting run as starting", "starting", listed.stream()
+                    .map(r -> (Map<?, ?>) r).filter(r -> starting.equals(r.get("run_id")))
+                    .map(r -> r.get("state")).findFirst().orElse(null));
+            check.eq("and a live run between stages as running", "running", listed.stream()
+                    .map(r -> (Map<?, ?>) r).filter(r -> "run-between".equals(r.get("run_id")))
+                    .map(r -> r.get("state")).findFirst().orElse(null));
+            check.that("and the reservation's pid is not published", !Json.write(state).contains("controller_pid"));
         }
     }
 
