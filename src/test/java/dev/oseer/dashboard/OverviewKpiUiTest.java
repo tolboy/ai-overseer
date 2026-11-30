@@ -16,7 +16,8 @@ import java.util.Map;
 /**
  * Executes the Overview's KPI functions in Node, without a browser. First live loop run findings:
  * L17 ("all calls priced" at $0 while a subscription call ran) and L7 ("0 agents" and
- * "no results" during model checks and the baseline).
+ * "no results" during model checks and the baseline), L8 (a skipped stage in the cast)
+ * and L25 (a pending decision called "closed").
  */
 public final class OverviewKpiUiTest implements Suite {
     @Override public String name() { return "overview-kpi-ui"; }
@@ -28,6 +29,11 @@ public final class OverviewKpiUiTest implements Suite {
             page = Messages.render(new String(in.readAllBytes(), StandardCharsets.UTF_8), "en");
         }
         check.contains("the KPI block is marked for extraction", shell, "/*kpi:start*/");
+        // L25: a detached run exits at its gate; the question is still open and the dashboard
+        // answers it. "closed" next to a Resume button read as the opposite.
+        check.that("a pending decision is never called closed", !page.contains("no longer waiting"));
+        check.contains("it says it is waiting for the person", page, "waiting for your answer");
+        check.that("and the button is the ordinary one", !page.contains("Resume waiting and open"));
         ProcessRunner runner = new ProcessRunner();
         try {
             if (!runner.run(List.of("node", "--version"), Path.of("."), Duration.ofSeconds(5)).ok()) {
