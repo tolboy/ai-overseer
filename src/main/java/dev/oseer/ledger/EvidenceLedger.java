@@ -289,6 +289,14 @@ public final class EvidenceLedger {
         } catch (java.nio.file.FileAlreadyExistsException duplicate) {
             throw new RunExistsException("run id already reserved: " + runDirectory.getFileName(), duplicate);
         }
+        // The process that prepared may have exited; this one is the controller now, and the
+        // dashboard reads the reservation to tell a live run from an abandoned one.
+        ProcessHandle self = ProcessHandle.current();
+        reservation.put("controller_pid", self.pid());
+        reservation.remove("controller_started_at");
+        self.info().startInstant().ifPresent(at -> reservation.put("controller_started_at", at.toString()));
+        Files.writeString(marker, Json.writePretty(reservation) + System.lineSeparator(),
+                StandardCharsets.UTF_8, StandardOpenOption.TRUNCATE_EXISTING);
         return reservation;
     }
 
