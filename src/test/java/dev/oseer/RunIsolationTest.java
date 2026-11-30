@@ -34,6 +34,11 @@ public final class RunIsolationTest implements Suite {
             continueJoinsRecordedWorktree(check, sandbox);
             parseFlags(check);
             absoluteTaskPathRunsInWorktree(check, sandbox);
+            setupRunsInFreshWorktree(check, sandbox);
+            failedSetupIsRecordedInTheWorktree(check, sandbox);
+            continueFindsRunInAnyWorktree(check, sandbox);
+            submoduleIsNotALinkedWorktree(check, sandbox);
+            continueRefusesAPath(check, sandbox);
         } finally {
             // worktrees under the sandbox hold locks; best-effort cleanup is enough.
         }
@@ -193,6 +198,75 @@ public final class RunIsolationTest implements Suite {
         check.rejects("and a different file of that name already there is refused, not overwritten",
                 "outside the project",
                 () -> RunIsolation.taskFileIn(project, worktree, outside));
+    }
+
+    /** `oseer run` cuts a fresh worktree; the project's setup runs there, as `oseer do` does. */
+    private void setupRunsInFreshWorktree(Check check, Path sandbox) throws Exception {
+        Path project = repo(sandbox, "setup-ok", false);
+        Files.writeString(project.resolve(".oseer/project.yaml"), projectYaml("setup-ok")
+                + "setup: [\"echo prepared> setup-ran.txt\"]\n");
+        Path home = Files.createDirectories(sandbox.resolve("setup-ok-home"));
+        Map<String, Object> result = oseer(project, home, "run", "demo",
+                "--run-id", "setup-1", "--prepare", "off", "--no-wait-for-gate", "--no-orca-gate", "--quiet");
+        Path worktree = Path.of(String.valueOf(result.get("worktree")));
+        check.eq("the run made the worktree: " + result, "created", result.get("isolation"));
+        check.that("and ran the project setup in it",
+                Files.isRegularFile(worktree.resolve("setup-ran.txt")));
+        check.that("not in the checkout it started from",
+                !Files.exists(project.resolve("setup-ran.txt")));
+    }
+
+    private void failedSetupIsRecordedInTheWorktree(Check check, Path sandbox) throws Exception {
+        Path project = repo(sandbox, "setup-bad", false);
+        Files.writeString(project.resolve(".oseer/project.yaml"), projectYaml("setup-bad")
+                + "setup: [\"exit 3\"]\n");
+        Path home = Files.createDirectories(sandbox.resolve("setup-bad-home"));
+        Map<String, Object> result = oseer(project, home, "run", "demo",
+                "--run-id", "setup-2", "--prepare", "off", "--no-wait-for-gate", "--no-orca-gate", "--quiet");
+        check.eq("a failed setup stops the run before any agent: " + result,
+                "run_preflight_failed", result.get("reason"));
+        check.that("and says which command failed: " + result,
+                String.valueOf(result.get("message")).contains("exit 3"));
+        Path worktree = project.resolveSibling(project.getFileName() + "-worktrees").resolve("w-demo");
+        check.that("its decision waits in the worktree the run would have used",
+                Files.isRegularFile(worktree.resolve(".oseer/runs/setup-2/decision.json")));
+        check.that("not in the checkout it started from",
+                !Files.exists(project.resolve(".oseer/runs/setup-2")));
+    }
+
+    /** Nothing points from the checkout to an isolated run; continuing it still finds it. */
+    private void continueFindsRunInAnyWorktree(Check check, Path sandbox) throws Exception {
+        Path project = repo(sandbox, "continue-found", true);
+        Path custom = sandbox.resolve("continue-found-elsewhere");
+        git(project, "worktree", "add", "-q", "-b", "elsewhere", custom.toString());
+        Path run = custom.resolve(".oseer/runs/run-elsewhere");
+        Files.createDirectories(run);
+        Files.writeString(run.resolve("run.json"),
+                Json.write(Map.of("run_id", "run-elsewhere", "task_id", "demo")) + "\n");
+        RunIsolation.Decision continued = decide(project, "another-name",
+                new RunIsolation.Request(false, "git", "HEAD", "run-elsewhere"));
+        check.that("continuing from the checkout finds the worktree holding the run", continued.isolated());
+        check.eq("whatever that worktree is called",
+                custom.toRealPath(), continued.worktree().toRealPath());
+        check.that("and cuts no new one", !Files.exists(project.resolveSibling(
+                project.getFileName() + "-worktrees").resolve("w-another-name")));
+    }
+
+    private void submoduleIsNotALinkedWorktree(Check check, Path sandbox) throws Exception {
+        Path submodule = Files.createDirectories(sandbox.resolve("parent/sub"));
+        Files.writeString(submodule.resolve(".git"), "gitdir: ../.git/modules/sub\n");
+        check.that("a submodule's .git file is not a linked worktree",
+                !RunIsolation.isLinkedWorktree(submodule));
+        Path linked = Files.createDirectories(sandbox.resolve("linked"));
+        Files.writeString(linked.resolve(".git"), "gitdir: C:\\repo\\.git\\worktrees\\linked\n");
+        check.that("a worktree's .git file is, with either separator",
+                RunIsolation.isLinkedWorktree(linked));
+    }
+
+    private void continueRefusesAPath(Check check, Path sandbox) throws Exception {
+        Path project = repo(sandbox, "continue-path", true);
+        check.rejects("--continue takes a run id, never a path", "needs a run id",
+                () -> decide(project, "demo", new RunIsolation.Request(false, "git", "HEAD", "../escape")));
     }
 
     /** One real `oseer` process in {@code cwd}; its last stdout line parsed as JSON. */

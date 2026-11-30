@@ -50,7 +50,13 @@ public final class RunIsolation {
             return new Decision(Isolation.Placement.inPlace(root), "none", root);
         }
 
+        if (request.continueFrom() != null && !request.continueFrom().isBlank()
+                && !safeRunId(request.continueFrom())) {
+            throw new IllegalArgumentException("--continue needs a run id, not a path: '"
+                    + request.continueFrom() + "'");
+        }
         Decision continued = continueInRecordedWorktree(root, request.continueFrom());
+        if (continued == null) continued = continueInWorktreeHoldingRun(processes, root, request.continueFrom());
         if (continued != null) return continued;
         if (hasRunEvidence(root, request.continueFrom())) {
             // The previous run left its evidence in this tree (typically --in-place).
@@ -160,9 +166,70 @@ public final class RunIsolation {
         return target;
     }
 
+    /** A project {@code setup:} command failed in a freshly cut worktree. */
+    public static final class SetupFailed extends IOException {
+        public SetupFailed(String message) { super(message); }
+    }
+
+    /** {@code project.yaml} {@code setup:} in a worktree this run just created. */
+    public static String runSetup(ProcessRunner processes, Progress progress, List<String> commands, Path root)
+            throws Exception {
+        return DoIsolation.runSetup(processes, progress, commands, root);
+    }
+
+    /**
+     * A Git linked worktree: {@code .git} is a file whose {@code gitdir:} points into the main
+     * repository's {@code worktrees/}. A submodule also has a {@code .git} file, pointing into
+     * {@code modules/}; running in one is not running in an isolated tree.
+     */
     public static boolean isLinkedWorktree(Path project) {
         Path git = project.resolve(".git");
-        return Files.isRegularFile(git);
+        if (!Files.isRegularFile(git)) return false;
+        try {
+            String text = Files.readString(git).strip();
+            if (!text.startsWith("gitdir:")) return false;
+            String gitdir = text.substring("gitdir:".length()).strip().replace('\\', '/');
+            Path parent = Path.of(gitdir).getParent();
+            return parent != null && parent.getFileName() != null
+                    && "worktrees".equals(parent.getFileName().toString());
+        } catch (IOException | RuntimeException unreadable) {
+            return false;
+        }
+    }
+
+    /** A run id is a name, never a path: no separators, no {@code ..}. */
+    static boolean safeRunId(String runId) {
+        return runId != null && SAFE_RUN_ID.matcher(runId).matches() && !runId.contains("..");
+    }
+
+    private static final java.util.regex.Pattern SAFE_RUN_ID =
+            java.util.regex.Pattern.compile("[a-zA-Z0-9][a-zA-Z0-9._-]{0,159}");
+
+    /**
+     * An isolated run keeps its evidence in the worktree it ran in, and nothing is written to
+     * the checkout it was started from. Continuing it from that checkout therefore finds it
+     * by looking for the run's directory in each of the repository's worktrees, which also
+     * finds a worktree whose name Orca suffixed.
+     */
+    static Decision continueInWorktreeHoldingRun(ProcessRunner processes, Path project, String continueFrom) {
+        if (!safeRunId(continueFrom)) return null;
+        if (hasRunEvidence(project, continueFrom)) return null;
+        List<Path> worktrees;
+        try {
+            ProcessRunner.Result listed = new dev.oseer.git.GitRepository(project, processes)
+                    .git(List.of("worktree", "list", "--porcelain"));
+            if (!listed.ok()) return null;
+            worktrees = dev.oseer.approval.StatusCommand.parseWorktreePorcelain(listed.stdout());
+        } catch (Exception unlisted) {
+            return null;
+        }
+        Path current = project.toAbsolutePath().normalize();
+        for (Path candidate : worktrees) {
+            Path target = candidate.toAbsolutePath().normalize();
+            if (target.equals(current) || !hasRunEvidence(target, continueFrom)) continue;
+            return new Decision(new Isolation.Placement(true, target, null, "already_isolated"), "git", current);
+        }
+        return null;
     }
 
     /**
@@ -193,6 +260,7 @@ public final class RunIsolation {
     }
 
     static Path readRecordedWorktree(Path project, String runId) {
+        if (!safeRunId(runId)) return null;
         Path runDirectory = project.resolve(".oseer/runs").resolve(runId);
         for (String file : List.of("task-run.json", "run.json")) {
             Path path = runDirectory.resolve(file);
@@ -209,7 +277,7 @@ public final class RunIsolation {
     }
 
     static boolean hasRunEvidence(Path project, String runId) {
-        if (runId == null || runId.isBlank()) return false;
+        if (!safeRunId(runId)) return false;
         Path directory = project.resolve(".oseer/runs").resolve(runId);
         return Files.isRegularFile(directory.resolve("run.json"))
                 || Files.isRegularFile(directory.resolve("task-run.json"));

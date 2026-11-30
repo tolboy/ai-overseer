@@ -87,6 +87,13 @@ final class RunCommand {
                         RunIsolation.taskFileIn(project, worktree, loaded.taskFile()).toString());
             }
             root = loaded.root();
+            if ("git".equals(isolation.backend()) && "created".equals(isolation.placement().reason())) {
+                // The same contract as `oseer do`: a fresh worktree has only what the branch
+                // committed, so the project's setup (dependencies, generated files) runs first.
+                String failedSetup = RunIsolation.runSetup(processes, narration(args),
+                        loaded.project().setup(), root);
+                if (failedSetup != null) throw new RunIsolation.SetupFailed(failedSetup);
+            }
             publishExpectedWorktree(root, dryRun);
             UserConfig user = UserConfig.load();
             Carried carried = continuation(root, continueFrom);
@@ -134,7 +141,10 @@ final class RunCommand {
             CliOutput.json(result);
             return 1;
         } catch (Exception preflight) {
-            return recordPreflightFailure(args[1], runId, continueFrom, preflight);
+            // Once isolated, the failure belongs to the worktree the run would have used,
+            // not to the checkout the operator started from.
+            Path at = root != null ? root : isolation != null ? isolation.worktree() : Path.of(".");
+            return recordPreflightFailure(at, args[1], runId, continueFrom, preflight);
         }
         Map<String, Object> result = RunPresentation.runReport(outcome, runId,
                 writeRunReport(root != null ? root : Path.of("."), runId));

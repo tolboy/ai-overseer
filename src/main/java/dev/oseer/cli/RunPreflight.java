@@ -18,10 +18,13 @@ public final class RunPreflight {
     private RunPreflight() {}
 
     /** Turn failures before TaskLoop starts into the same durable human boundary. */
-    static int recordPreflightFailure(String taskSelector, String runId,
+    static int recordPreflightFailure(Path start, String taskSelector, String runId,
                                               String continueFrom, Exception failure)
             throws Exception {
-        Path root = new ConfigLoader().findProjectRoot(Path.of("."));
+        ConfigLoader loader = new ConfigLoader();
+        Path root = loader.locateProjectRoot(start)
+                .orElseGet(() -> loader.locateProjectRoot(Path.of(".")).orElse(null));
+        if (root == null) root = loader.findProjectRoot(Path.of("."));
         Map<String, Object> result = recordPreflightFailure(root, UserConfig.load(), taskSelector,
                 runId, continueFrom, failure);
         System.out.println(Json.write(result));
