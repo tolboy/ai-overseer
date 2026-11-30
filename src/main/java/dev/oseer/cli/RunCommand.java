@@ -3,6 +3,8 @@ package dev.oseer.cli;
 import dev.oseer.config.ConfigLoader;
 import dev.oseer.config.RunOverride;
 import dev.oseer.config.UserConfig;
+import dev.oseer.execution.Isolation;
+import dev.oseer.execution.ModelCheck;
 import dev.oseer.execution.WorktreeLease;
 import dev.oseer.json.Json;
 import dev.oseer.ledger.EvidenceLedger;
@@ -10,6 +12,7 @@ import dev.oseer.process.ProcessRunner;
 import dev.oseer.run.DoCommand;
 import dev.oseer.run.Preparation;
 import dev.oseer.run.Progress;
+import dev.oseer.run.RunIsolation;
 import dev.oseer.run.RunReadiness;
 import dev.oseer.run.TaskLoop;
 import dev.oseer.run.TaskRouting;
@@ -47,7 +50,10 @@ final class RunCommand {
 
     /**
      * The bounded loop. It stops at the human gate and never lands anything: the only two
-     * outcomes are `human_gate` and `human_escalation`.
+     * outcomes are {@code human_gate} and {@code human_escalation}.
+     *
+     * Isolation is the same contract as {@code oseer do}: a worktree, or a refusal, unless
+     * {@code --in-place} was explicit.
      */
     int runLoop(String[] args) throws Exception {
         if (args.length < 2) throw new IllegalArgumentException("run requires a task id or YAML path");
@@ -62,14 +68,30 @@ final class RunCommand {
         Integer waitForGate = optionalMinutes(args, "--wait-for-gate");
         TaskLoop.Outcome outcome;
         Path root = null;
+        RunIsolation.Decision isolation = null;
         try {
-            ConfigLoader.Loaded loaded = new ConfigLoader().load(Path.of("."), args[1]);
+            ConfigLoader loader = new ConfigLoader();
+            ConfigLoader.Loaded loaded = loader.load(Path.of("."), args[1]);
+            Path project = loaded.root();
+            ProcessRunner processes = new ProcessRunner();
+            isolation = RunIsolation.decide(processes, project, loaded.resolved().id(),
+                    new RunIsolation.Request(
+                            RunIsolation.parseInPlace(args),
+                            RunIsolation.parseIsolation(args),
+                            option(args, "--base-ref", "HEAD"),
+                            continueFrom));
+            Path worktree = isolation.worktree();
+            if (isolation.isolated() && !project.equals(worktree)) {
+                RunIsolation.seedProjectConfig(project, worktree);
+                loaded = loader.load(worktree, args[1]);
+            }
             root = loaded.root();
+            publishExpectedWorktree(root, dryRun);
             UserConfig user = UserConfig.load();
-            Carried carried = continuation(loaded.root(), continueFrom);
-            Workspace card = observation.forRun(args).at(loaded.root());
-            Path narration = narrationFile(loaded.root(), runId);
-            TaskLoop loop = new TaskLoop(new ProcessRunner())
+            Carried carried = continuation(root, continueFrom);
+            Workspace card = observation.forRun(args).at(root);
+            Path narration = narrationFile(root, runId);
+            TaskLoop loop = new TaskLoop(processes)
                     .withTaskRouting(TaskRouting.live())
                     .withReadiness(RunReadiness.live(new ProcessRunner()))
                     .withProgress(Progress.tee(narration(args),
@@ -87,6 +109,15 @@ final class RunCommand {
                         Preparation.parseMode(prepare), false, 0, 0, 0, false));
             }
             outcome = loop.run(loaded, user, runId, dryRun, carried.failover(), carried.continuation());
+        } catch (Isolation.IsolationException refused) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("ok", false);
+            result.put("reason", refused.code());
+            result.put("next_action", "use_in_place_or_fix_isolation");
+            result.put("run_id", runId);
+            result.put("message", refused.getMessage());
+            CliOutput.json(result);
+            return 1;
         } catch (WorktreeLease.Refused refused) {
             Map<String, Object> result = new LinkedHashMap<>(refused.report());
             result.put("run_id", runId);
@@ -105,7 +136,13 @@ final class RunCommand {
             return recordPreflightFailure(args[1], runId, continueFrom, preflight);
         }
         Map<String, Object> result = RunPresentation.runReport(outcome, runId,
-                writeRunReport(Path.of("."), runId));
+                writeRunReport(root != null ? root : Path.of("."), runId));
+        if (isolation != null) {
+            result.put("worktree", isolation.worktree().toString());
+            result.put("isolated", isolation.isolated());
+            result.put("isolation", isolation.placement().reason());
+            result.put("isolation_backend", isolation.backend());
+        }
         if (!dryRun && root != null && !hasFlag(args, "--no-wait-for-gate")) {
             int minutes = waitForGate == null ? DEFAULT_DECISION_WAIT_MINUTES : waitForGate;
             ApproveEnv env = ApproveEnv.realtime().withObservation(observation);
@@ -162,5 +199,17 @@ final class RunCommand {
         }
         surfaceChain(report);
         return CliOutput.report(report);
+    }
+
+    private static void publishExpectedWorktree(Path root, boolean dryRun) throws Exception {
+        String expectedWorktree = System.getenv("OSEER_UI_EXPECTED_WORKTREE");
+        if (!dryRun && expectedWorktree != null && !Path.of(expectedWorktree).equals(root.toRealPath())) {
+            throw new Isolation.IsolationException("preview_stale",
+                    "the checkout has changed since the preview; preview the run again");
+        }
+        String worktreeFile = System.getenv("OSEER_UI_WORKTREE_FILE");
+        if (worktreeFile != null && !worktreeFile.isBlank()) {
+            ModelCheck.atomicWrite(Path.of(worktreeFile), root.toRealPath().toString());
+        }
     }
 }

@@ -1,0 +1,203 @@
+package dev.oseer.run;
+
+import dev.oseer.execution.Isolation;
+import dev.oseer.git.GitWorktreeIsolation;
+import dev.oseer.json.Json;
+import dev.oseer.process.ProcessRunner;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.stream.Stream;
+
+/**
+ * Isolation for {@code oseer run}.
+ *
+ * {@code oseer do} has always cut a worktree so the implementer does not edit the branch
+ * the operator is looking at. {@code oseer run} used to work in whatever directory it was
+ * started in, including a project's {@code main} checkout when Orca was absent. That
+ * default is the unsafe one: a missing desktop app is not consent to edit the tree you
+ * are standing in. {@code --in-place} remains the explicit opt-out.
+ *
+ * A run that is already inside a Git linked worktree, or that continues a previous run's
+ * recorded worktree, joins that tree rather than cutting another.
+ */
+public final class RunIsolation {
+
+    private RunIsolation() {}
+
+    public record Request(boolean inPlace, String isolation, String baseRef, String continueFrom) {
+        public Request {
+            if (baseRef == null || baseRef.isBlank()) baseRef = "HEAD";
+        }
+    }
+
+    public record Decision(Isolation.Placement placement, String backend, Path project) {
+        public Path worktree() { return placement.path(); }
+        public boolean isolated() { return placement.isolated(); }
+    }
+
+    public static Decision decide(ProcessRunner processes, Path project, String taskId, Request request)
+            throws Exception {
+        Path root = project.toAbsolutePath().normalize();
+        if (request.inPlace()) {
+            return new Decision(Isolation.Placement.inPlace(root), "none", root);
+        }
+
+        Decision continued = continueInRecordedWorktree(root, request.continueFrom());
+        if (continued != null) return continued;
+        if (hasRunEvidence(root, request.continueFrom())) {
+            // The previous run left its evidence in this tree (typically --in-place).
+            // Cutting a new worktree would abandon that candidate.
+            boolean isolated = isLinkedWorktree(root);
+            return new Decision(
+                    isolated
+                            ? new Isolation.Placement(true, root, currentBranch(processes, root),
+                                    "already_isolated")
+                            : Isolation.Placement.inPlace(root),
+                    isolated ? "git" : "none",
+                    root);
+        }
+
+        if (isLinkedWorktree(root)) {
+            return new Decision(new Isolation.Placement(true, root, currentBranch(processes, root),
+                    "already_isolated"), "git", root);
+        }
+
+        if (!Files.isDirectory(root.resolve(".git")) && !Files.isRegularFile(root.resolve(".git"))) {
+            throw new Isolation.IsolationException("isolation_not_a_repository",
+                    root + " is not a Git repository, so there is nothing to cut a worktree from. "
+                            + "Pass --in-place to run in this directory as it stands.");
+        }
+        String isolateFrom = DoIsolation.branchToIsolateFrom(processes, root, request.baseRef());
+        Isolation isolation = DoIsolation.isolationFor(processes, request.isolation(), root);
+        String backend = isolation instanceof GitWorktreeIsolation ? "git" : "orca";
+        String name = "w-" + (taskId == null || taskId.isBlank() ? "run" : taskId);
+        Isolation.Placement placement = isolation.isolate(root, name, isolateFrom);
+        return new Decision(placement, backend, root);
+    }
+
+    /**
+     * A fresh {@code git worktree} only has what the branch committed. Project contracts often
+     * live only on disk ({@code .oseer/project.yaml} and {@code .oseer/tasks/}), so a run
+     * that isolated would otherwise fail to find the task it was asked to run. Runs and other
+     * evidence stay in the tree that created them.
+     */
+    public static void seedProjectConfig(Path project, Path worktree) throws IOException {
+        Path from = project.toAbsolutePath().normalize();
+        Path to = worktree.toAbsolutePath().normalize();
+        if (from.equals(to)) return;
+        Path sourceOverseer = from.resolve(".oseer");
+        Path targetOverseer = to.resolve(".oseer");
+        if (!Files.isDirectory(sourceOverseer)) return;
+        copyIfMissing(sourceOverseer.resolve("project.yaml"), targetOverseer.resolve("project.yaml"));
+        Path sourceTasks = sourceOverseer.resolve("tasks");
+        if (!Files.isDirectory(sourceTasks)) return;
+        Path targetTasks = targetOverseer.resolve("tasks");
+        try (Stream<Path> files = Files.list(sourceTasks)) {
+            List<Path> tasks = files
+                    .filter(path -> Files.isRegularFile(path) && path.getFileName().toString().endsWith(".yaml"))
+                    .sorted(Comparator.comparing(path -> path.getFileName().toString()))
+                    .toList();
+            for (Path task : tasks) {
+                copyIfMissing(task, targetTasks.resolve(task.getFileName()));
+            }
+        }
+    }
+
+    public static boolean isLinkedWorktree(Path project) {
+        Path git = project.resolve(".git");
+        return Files.isRegularFile(git);
+    }
+
+    /**
+     * The worktree a previous run recorded, when it is still a directory. Missing or stale
+     * records fall through so the caller can isolate (or stay) from the current tree.
+     */
+    static Decision continueInRecordedWorktree(Path project, String continueFrom) {
+        if (continueFrom == null || continueFrom.isBlank()) return null;
+        Path recorded = readRecordedWorktree(project, continueFrom);
+        if (recorded == null || !Files.isDirectory(recorded)) return null;
+        Path current = project.toAbsolutePath().normalize();
+        Path target = recorded.toAbsolutePath().normalize();
+        if (current.equals(target)) {
+            boolean isolated = isLinkedWorktree(current);
+            return new Decision(
+                    isolated
+                            ? new Isolation.Placement(true, current, null, "already_isolated")
+                            : Isolation.Placement.inPlace(current),
+                    isolated ? "git" : "none",
+                    current);
+        }
+        boolean isolated = isLinkedWorktree(target) || !target.equals(current);
+        return new Decision(
+                new Isolation.Placement(isolated, target, null,
+                        isolated ? "already_isolated" : "in_place"),
+                isolated ? "git" : "none",
+                current);
+    }
+
+    static Path readRecordedWorktree(Path project, String runId) {
+        Path runDirectory = project.resolve(".oseer/runs").resolve(runId);
+        for (String file : List.of("task-run.json", "run.json")) {
+            Path path = runDirectory.resolve(file);
+            if (!Files.isRegularFile(path)) continue;
+            try {
+                Map<String, Object> json = Json.parseObject(Files.readString(path));
+                Object value = json.get("worktree");
+                if (value instanceof String text && !text.isBlank()) return Path.of(text);
+            } catch (Exception unreadable) {
+                // A damaged receipt is not a worktree; isolation decides from the checkout.
+            }
+        }
+        return null;
+    }
+
+    static boolean hasRunEvidence(Path project, String runId) {
+        if (runId == null || runId.isBlank()) return false;
+        Path directory = project.resolve(".oseer/runs").resolve(runId);
+        return Files.isRegularFile(directory.resolve("run.json"))
+                || Files.isRegularFile(directory.resolve("task-run.json"));
+    }
+
+    private static void copyIfMissing(Path source, Path target) throws IOException {
+        if (!Files.isRegularFile(source) || Files.exists(target)) return;
+        Files.createDirectories(target.getParent());
+        Files.copy(source, target, StandardCopyOption.COPY_ATTRIBUTES);
+    }
+
+    private static String currentBranch(ProcessRunner processes, Path project) {
+        try {
+            return DoIsolation.branchToIsolateFrom(processes, project, "HEAD");
+        } catch (Exception unknown) {
+            return null;
+        }
+    }
+
+    public static boolean parseInPlace(String[] args) {
+        for (String argument : args) {
+            if ("--in-place".equals(argument) || "--no-worktree".equals(argument)) return true;
+        }
+        return false;
+    }
+
+    public static String parseIsolation(String[] args) {
+        for (int index = 0; index + 1 < args.length; index++) {
+            if ("--isolation".equals(args[index])) {
+                String value = args[index + 1];
+                String asked = value.toLowerCase(Locale.ROOT);
+                if (!asked.equals("git") && !asked.equals("orca")) {
+                    throw new IllegalArgumentException("--isolation must be git, orca or omitted; got '"
+                            + value + "'");
+                }
+                return asked;
+            }
+        }
+        return null;
+    }
+}

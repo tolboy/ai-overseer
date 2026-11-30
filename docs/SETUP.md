@@ -583,8 +583,8 @@ Both must run with the target project as the current directory.
 
 ## 5. Isolation
 
-`oseer do` cuts a worktree from the branch you are actually on, so the loop never writes to
-your working checkout. Two backends, one guarantee:
+`oseer do` and `oseer run` cut a worktree from the branch you are actually on, so the loop
+never writes to your working checkout. Two backends, one guarantee:
 
 | | |
 |---|---|
@@ -608,9 +608,10 @@ own setup when Orca made the checkout, so this is not read then.
 `--in-place` skips isolation and lets the implementer edit the tree you are standing in. That
 is the whole difference; decide accordingly.
 
-`do` is the only command that isolates anything. `run`, `role`, `gates`, `visual-qa`, `report`,
-`status`, `approve` and `land` all work in whatever directory you are already in — including a
-worktree you made yourself.
+`do` and `run` isolate. If you are already standing in a worktree, or continuing a run whose
+evidence is in this tree, `run` joins it rather than cutting another. `role`, `gates`,
+`visual-qa`, `report`, `status`, `approve` and `land` work in whatever directory you are
+already in — including a worktree Overseer made.
 
 A fresh repository needs one commit before Git can create worktrees from it.
 

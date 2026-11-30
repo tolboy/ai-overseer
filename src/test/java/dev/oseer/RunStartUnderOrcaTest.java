@@ -39,6 +39,8 @@ import java.util.concurrent.TimeUnit;
  *
  * Every run here stops at the first preflight, on a file changed outside the task's scope,
  * so nothing is dispatched: reaching that stop is what proves the reservation was passed.
+ * Fresh runs pass `--in-place`: these checks are about reservation and the desktop card in
+ * this checkout, and the stray file that triggers the stop is not in a fresh worktree.
  */
 public final class RunStartUnderOrcaTest implements Suite {
 
@@ -88,14 +90,14 @@ public final class RunStartUnderOrcaTest implements Suite {
     }
 
     private void automaticRefusalsKeepCliContract(Check check, Path sandbox, Path root, Path home) throws Exception {
-        Cli piped = oseer(sandbox, root, home, "run", "hello", "--run-id", "piped-default",
+        Cli piped = oseer(sandbox, root, home, "run", "hello", "--run-id", "piped-default", "--in-place",
                 "--prepare", "off", "--no-wait-for-gate", "--no-orca-gate");
         check.eq("redirected default preserves the task result", STOP, piped.result().get("reason"));
         check.eq("redirected default creates no Orca terminals", 0, piped.calls("terminal create").size());
         check.that("redirected default records why desktop was skipped", java.util.Set.of("noninteractive", "headless").contains(
                 Json.parseObject(Files.readString(root.resolve(".oseer/runs/piped-default/desktop.json"))).get("reason")));
         check.that("redirected default adds no desktop status line", !piped.stderr().contains("Orca desktop"));
-        Cli optedOut = oseer(sandbox, root, home, "run", "hello", "--run-id", "desktop-opt-out",
+        Cli optedOut = oseer(sandbox, root, home, "run", "hello", "--run-id", "desktop-opt-out", "--in-place",
                 "--prepare", "off", "--no-wait-for-gate", "--no-orca-gate", "--no-workspace-status", "--quiet");
         check.eq("explicit UI refusal preserves the task result", STOP, optedOut.result().get("reason"));
         check.that("explicit refusal performs no board RPC", optedOut.orcaCalls().isEmpty());
@@ -105,7 +107,7 @@ public final class RunStartUnderOrcaTest implements Suite {
 
     /** A first run with `--watch` records its tab and is not refused for having one. */
     private void aFreshWatchedRunStarts(Check check, Path sandbox, Path root, Path home) throws Exception {
-        Cli fresh = oseer(sandbox, root, home, "run", "hello", "--run-id", "fresh-1",
+        Cli fresh = oseer(sandbox, root, home, "run", "hello", "--run-id", "fresh-1", "--in-place",
                 "--prepare", "off", "--watch", "--no-wait-for-gate", "--no-orca-gate", "--quiet");
         check.eq("a fresh watched run starts: " + fresh, STOP, fresh.result().get("reason"));
         check.that("it reserved its directory", reserved(root, "fresh-1"));
@@ -120,7 +122,7 @@ public final class RunStartUnderOrcaTest implements Suite {
     private void aRefusedDuplicateOpensNoTab(Check check, Path sandbox, Path root, Path home) throws Exception {
         Path record = root.resolve(".oseer/runs/fresh-1").resolve(OrcaLifecycle.FILE_NAME);
         String before = Files.readString(record);
-        Cli again = oseer(sandbox, root, home, "run", "hello", "--run-id", "fresh-1",
+        Cli again = oseer(sandbox, root, home, "run", "hello", "--run-id", "fresh-1", "--in-place",
                 "--prepare", "off", "--watch", "--no-wait-for-gate", "--no-orca-gate", "--quiet");
         check.eq("a second controller for one run id is still refused: " + again, "run_id_exists",
                 again.result().get("reason"));

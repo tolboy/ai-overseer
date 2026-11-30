@@ -66,8 +66,8 @@ preview from the browser. From the terminal, a goal and a project are enough to 
 
 Nothing is merged — it stops at the human gate.
 
-**About that worktree.** `oseer do` does not edit the branch you are looking at. It cuts a
-fresh worktree from your actual current branch and runs the loop in there — with `git worktree`
+**About that worktree.** `oseer do` and `oseer run` do not edit the branch you are looking at.
+They cut a fresh worktree from your actual current branch and run the loop in there — with `git worktree`
 by default, or with [Orca](https://www.onorca.dev/download) when Orca is running, in which case
 the worktree appears in Orca's sidebar and on its mobile app. `--isolation git|orca` settles it
 either way. Both give the same guarantee, and if isolation cannot be made the command fails

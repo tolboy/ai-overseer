@@ -19,6 +19,12 @@ that exists in code but has never been run live says so.
 
 ### Fixed
 
+- `oseer run` isolates like `oseer do`: it cuts a `git worktree` (or an Orca worktree when
+  Orca is running) and refuses rather than editing the checkout you are standing in.
+  `--in-place` remains the explicit opt-out. A run already inside a linked worktree, or
+  `--continue` of a run whose evidence is in this tree, joins that tree. Not yet run live.
+  Suite `run isolation`.
+
 - A direct CLI (or local HTTP) review whose findings are complete except for `message` is
   no longer thrown away as `role_artifact_schema_violation`: the message is copied from
   the finding's own `actual`, else `scenario`, else `expected`, and the evidence records
