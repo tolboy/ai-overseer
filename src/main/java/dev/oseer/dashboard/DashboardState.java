@@ -44,8 +44,8 @@ final class DashboardState {
         } catch (RuntimeException unreadable) {
             state.put("credential_warnings", List.of());
         }
-        state.put("plan", rosterPlan(user));
         var observed = readRuns(project);
+        state.put("plan", rosterPlan(user, castTask(project, observed.runs(), observed.openRuns())));
         var attempts = observed.attempts();
         var runRows = observed.runs();
         var openRuns = observed.openRuns();
@@ -85,12 +85,54 @@ final class DashboardState {
         return state;
     }
 
-    private static List<Map<String, Object>> rosterPlan(UserConfig user) {
+    /**
+     * The task the Overview cast is drawn for: the newest run's, read from its task file.
+     *
+     * L8: the cast listed every role stage in the personal policy, so a LOOK
+     * card for the visual role sat on the Overview of a task with {@code visual_qa.required:
+     * false}, whose look stages the run then skipped. Null when there is no run yet or the
+     * task file cannot be read; the cast is then the whole roster, as before.
+     */
+    static CastTask castTask(Path project, List<Map<String, Object>> runs, List<Map<String, Object>> open) {
+        List<Map<String, Object>> all = new ArrayList<>(runs);
+        all.addAll(open);
+        all.sort(Comparator.comparing((Map<String, Object> row) -> {
+            for (String key : List.of("reserved_at", "started_at", "updated_at")) {
+                Instant at = instantOf(row.get(key));
+                if (at != null) return at;
+            }
+            return Instant.EPOCH;
+        }).reversed());
+        for (Map<String, Object> row : all) {
+            if (!(row.get("task_id") instanceof String id) || id.isBlank()) continue;
+            try {
+                var loaded = new dev.oseer.config.ConfigLoader().load(project, id);
+                return new CastTask(id, loaded.resolved());
+            } catch (IOException | RuntimeException unreadable) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    record CastTask(String id, dev.oseer.config.TaskSpec.ResolvedTask task) {}
+
+    static List<Map<String, Object>> rosterPlan(UserConfig user, CastTask cast) {
         List<Map<String, Object>> plan = new ArrayList<>();
         if (user.policy() == null) return plan;
         var workflow = user.policy().workflow();
+        if (cast != null && cast.task().visualQa().agentEvidence()) workflow = workflow.forAgentEvidence();
         for (var stage : workflow.stages()) {
             if (stage.role() == null) continue;
+            String skipped = null;
+            if (cast != null) {
+                for (String condition : stage.when()) {
+                    if (Boolean.FALSE.equals(dev.oseer.config.Workflow.conditionHolds(condition, cast.task()))) {
+                        skipped = "condition_not_met:" + condition;
+                        break;
+                    }
+                }
+            }
             var role = user.policy().roles().get(stage.role());
             if (role == null) continue;
             for (String name : role.profiles()) {
@@ -99,6 +141,10 @@ final class DashboardState {
                 row.put("stage", stage.name()); row.put("role", stage.role()); row.put("profile", name);
                 row.put("strategy", role.strategy()); row.put("when", stage.when());
                 row.put("position", workflow.rotationPositionOf(stage));
+                if (skipped != null) {
+                    row.put("skipped", skipped);
+                    row.put("skipped_for", cast.id());
+                }
                 if (profile != null) {
                     row.put("vendor", profile.vendor());
                     row.put("model", profile.model()); row.put("effort", profile.effort());

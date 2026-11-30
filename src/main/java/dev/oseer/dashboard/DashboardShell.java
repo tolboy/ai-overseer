@@ -31,6 +31,7 @@ final class DashboardShell {
             .cast{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px}
             .cast article{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;min-width:0;overflow-wrap:anywhere}
             .cast h3{margin:0 0 6px;font-size:13px;color:var(--muted);font-weight:500;text-transform:uppercase;letter-spacing:.6px}
+            .cast article.skipped{opacity:.55}
             .cast .who{font-size:16px;font-weight:600}.cast .meta{color:var(--muted);font-size:13px}.cast .reserve{margin-top:8px;font-size:12px;color:var(--muted)}
             .chip{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:1px 9px;font-size:12px;color:var(--muted);white-space:nowrap}
             .chip.passed,.chip.completed,.chip.verified{color:var(--ok);border-color:#2f5a4d}.chip.failed,.chip.unverified{color:var(--bad);border-color:#6a3a2f}
@@ -128,9 +129,9 @@ final class DashboardShell {
             function drawCast(){const box=el('overview-cast');box.replaceChildren();const plan=data.plan||[];
             if(!plan.length){box.append(make('p','{{t:shell.personal_policy_has_not_been}}','muted'));return}
             for(const [stage,rows] of primaryOf(plan)){const pos=rows[0].strategy==='rotate'&&rows[0].position>=0?rows[0].position%rows.length:0;const main=rows[pos]??rows[0];
-            const card=make('article');card.append(make('h3',stage+' · '+(roleText[main.role]??main.role)));card.append(make('div',main.profile,'who'));
+            const card=make('article');const off=castSkip(rows);if(off)card.className='skipped';card.append(make('h3',stage+' · '+(roleText[main.role]??main.role)));card.append(make('div',main.profile,'who'));
             card.append(make('div',[main.vendor,main.model??(main.runner==='orca'?'{{t:shell.agent_model}}':'{{t:dash.default_model}}'),main.effort?('effort '+main.effort):null,main.runner].filter(Boolean).join(' · '),'meta'));
-            const chips=make('div');chips.style.marginTop='8px';chips.append(make('span',main.verified?'{{t:shell.eligibility_confirmed}}':'{{t:shell.not_verified}}',main.verified?'chip verified':'chip unverified'));
+            const chips=make('div');chips.style.marginTop='8px';if(off){chips.append(make('span',off,'chip skipped'));card.append(chips);box.append(card);continue}chips.append(make('span',main.verified?'{{t:shell.eligibility_confirmed}}':'{{t:shell.not_verified}}',main.verified?'chip verified':'chip unverified'));
             if(main.strategy==='rotate')chips.append(document.createTextNode(' '),make('span','{{t:shell.rotation}}','chip'));card.append(chips);
             const rest=rows.filter(r=>r!==main).map(r=>r.profile);if(rest.length)card.append(make('div','{{t:shell.next_in_line}} '+rest.join(', '),'reserve'));box.append(card)}}
             function drawKpis(){const pending=data.pending_decisions||[],runs=data.runs||[],active=(data.attempts||[]).filter(a=>a.view_state==='running');
@@ -156,6 +157,10 @@ final class DashboardShell {
             const starting=(runs||[]).filter(r=>r.state==='starting');
             return {value:0,note:starting.length?'{{t:shell.run_starting_no_agent_yet}} '+starting.map(r=>r.task_id??r.run_id).join(', '):'{{t:shell.no_agents_running}}'}}
             function runLabel(r){if(r.state==='running')return '{{t:shell.in_progress}}';if(r.state==='starting')return '{{t:shell.starting}}';if(r.state==='controller_stopped')return '{{t:dash.controller_stopped_agent_unchecked}}';if(r.state==='no_summary')return '{{t:shell.no_results}}';if(r.ok===true)return '{{t:shell.ready_for_decision}}';if(r.ok===false)return '{{t:shell.stopped}}';return '—'}
+            // L8: a stage the newest run's task skips (visual QA not required) is
+            // shown muted with why, not as a working card.
+            function castSkip(rows){if(!rows.length||!rows.every(r=>r.skipped))return null;const r=rows[0];const why=String(r.skipped).replace('condition_not_met:','');
+            return '{{t:shell.skipped_for_task}} '+(r.skipped_for??'—')+' · '+(why==='visual_qa_required'?'{{t:shell.visual_qa_not_required}}':why)}
             /*kpi:end*/
             function strip(steps){const s=make('div',null,'strip');s.setAttribute('aria-hidden','true');for(const step of steps||[]){const i=make('i',null,stepStatus(step));i.title=(step.stage??step.step)+' · '+(statusText[stepStatus(step)]??'');s.append(i)}return s}
             function drawRecent(){const list=el('overview-recent');list.replaceChildren();const runs=(data.runs||[]).slice(0,8);el('overview-recent-empty').hidden=runs.length>0;list.hidden=!runs.length;

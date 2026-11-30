@@ -446,13 +446,7 @@ final class WorkflowAdmission {
     }
 
     private static boolean holds(String condition, TaskSpec.ResolvedTask task, boolean reviewByRisk) {
-        return switch (condition) {
-            case "review_required" -> task.reviewOnly() || reviewByRisk;
-            case "visual_qa_required" -> task.visualQa().required();
-            case "risk_low" -> "low".equals(task.risk());
-            case "risk_medium" -> "medium".equals(task.risk());
-            case "risk_high" -> "high".equals(task.risk());
-            default -> true;
-        };
+        if ("review_required".equals(condition)) return task.reviewOnly() || reviewByRisk;
+        return Boolean.TRUE.equals(Workflow.conditionHolds(condition, task));
     }
 }

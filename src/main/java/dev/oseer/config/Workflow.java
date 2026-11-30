@@ -62,6 +62,22 @@ public record Workflow(List<Stage> stages) {
     public static final Set<String> RESPONSES = Set.of("stop", "fix");
 
     /**
+     * Whether {@code condition} holds for {@code task}, or null when it depends on more than
+     * the task ({@code review_required} also follows the roster's review-by-risk rule). The
+     * loop, the previews and the dashboard's Overview cast read the same rule.
+     */
+    public static Boolean conditionHolds(String condition, TaskSpec.ResolvedTask task) {
+        return switch (condition) {
+            case "review_required" -> task.reviewOnly() ? Boolean.TRUE : null;
+            case "visual_qa_required" -> task.visualQa().required();
+            case "risk_low" -> "low".equals(task.risk());
+            case "risk_medium" -> "medium".equals(task.risk());
+            case "risk_high" -> "high".equals(task.risk());
+            default -> true;
+        };
+    }
+
+    /**
      * The closed set of conditions. Each is a fact the controller already knows before the
      * stage runs — none of them consults a model, and none of them can be extended from a
      * config file without also being implemented here.

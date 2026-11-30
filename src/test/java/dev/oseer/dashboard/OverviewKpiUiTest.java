@@ -55,6 +55,8 @@ public final class OverviewKpiUiTest implements Suite {
                 out.busy=activeKpi([{stage:'implement',vendor:'codex'}],[]);
                 out.startingLabel=runLabel({state:'starting'});
                 out.deadLabel=runLabel({state:'no_summary'});
+                out.castSkip=castSkip([{skipped:'condition_not_met:visual_qa_required',skipped_for:'s1-01'},{skipped:'condition_not_met:visual_qa_required',skipped_for:'s1-01'}]);
+                out.castLive=castSkip([{skipped:null},{skipped:'condition_not_met:visual_qa_required'}]);
                 console.log(JSON.stringify(out));
                 """;
         Path scratch = Files.createTempDirectory("oseer-kpi-ui-");
@@ -81,6 +83,9 @@ public final class OverviewKpiUiTest implements Suite {
             check.eq("a dispatched agent is listed", "implement · codex", note(data, "busy"));
             check.eq("a starting run is labelled starting", "starting", data.get("startingLabel"));
             check.eq("a dead reservation still has no results", "no results", data.get("deadLabel"));
+            // L8: a stage the task skips is muted with why.
+            check.eq("a skipped look stage says why", "skipped for s1-01 · visual QA not required", data.get("castSkip"));
+            check.eq("a stage with any live profile is drawn as before", null, data.get("castLive"));
         } finally {
             Files.deleteIfExists(file);
             Files.deleteIfExists(scratch);
