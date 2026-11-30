@@ -53,6 +53,42 @@ public final class PlanReviewCliAdapter {
     public static final Set<String> UNSAFE_PERMISSION_FLAGS = Set.of(
             "--dangerously-skip-permissions", "--allow-all-permissions", "--yolo");
 
+    /**
+     * The one unsafe flag a plan reviewer may carry: headless agy auto-denies {@code read_file}
+     * without it and answers SUCCESS with an empty response, so the bundled
+     * {@code agy-plan-review} could never be admitted (L2). It is contained,
+     * not trusted: only a read-only direct agy profile, only as the reviewer, only in
+     * isolated-plan mode (a temporary working directory, no checkout path in argv), and the
+     * checkout is fingerprinted around the call; a moved tree is restored and the answer
+     * discarded as {@code role_violated_read_only}. Every other unsafe flag stays refused.
+     */
+    public static final String CONTAINED_PERMISSION_FLAG = "--dangerously-skip-permissions";
+
+    /** Whether {@code profile} may carry {@link #CONTAINED_PERMISSION_FLAG} as a plan reviewer. */
+    public static boolean mayContainPermissionFlag(Profile profile) {
+        if (profile == null || !profile.readOnly()) return false;
+        if (!"direct".equals(profile.runner()) || profile.harness() != null) return false;
+        String command = profile.command() == null ? "" : profile.command().strip();
+        String base = Path.of(command.isEmpty() ? "x" : command).getFileName().toString()
+                .toLowerCase(java.util.Locale.ROOT);
+        if (base.endsWith(".exe") || base.endsWith(".cmd") || base.endsWith(".bat")) {
+            base = base.substring(0, base.length() - 4);
+        }
+        return "agy".equals(base)
+                && "google".equals(Profile.canonicalVendor(profile.independenceVendor()));
+    }
+
+    /** Whether the profile declares the contained flag (so its call is fingerprinted). */
+    public static boolean declaresContainedFlag(Profile profile) {
+        if (profile == null) return false;
+        for (String arg : profile.args()) {
+            if (arg == null) continue;
+            String flag = arg.strip().toLowerCase(java.util.Locale.ROOT).split("=", 2)[0];
+            if (CONTAINED_PERMISSION_FLAG.equals(flag)) return true;
+        }
+        return false;
+    }
+
     private static final Set<Path> LOCAL_DISPATCH_LOCKS = ConcurrentHashMap.newKeySet();
 
     private static final List<String> DOCUMENTED_ENVELOPE_KEYS = List.of(
@@ -115,12 +151,14 @@ public final class PlanReviewCliAdapter {
 
         // 2. Profile safety & eligibility checks BEFORE writing any export or intent.
         PlanReviewStore.OperationResult reviewerCheck = validateCliProfile(
-                request.reviewerProfile(), "reviewer", request.requireSubscriptionAuth(), request.runId());
+                request.reviewerProfile(), "reviewer", request.requireSubscriptionAuth(), request.runId(),
+                request.allowRepoRead());
         if (reviewerCheck != null) return reviewerCheck;
 
         if (request.authorProfile() != null) {
             PlanReviewStore.OperationResult authorCheck = validateCliProfile(
-                    request.authorProfile(), "author", request.requireSubscriptionAuth(), request.runId());
+                    request.authorProfile(), "author", request.requireSubscriptionAuth(), request.runId(),
+                    request.allowRepoRead());
             if (authorCheck != null) return authorCheck;
         }
 
@@ -232,7 +270,8 @@ public final class PlanReviewCliAdapter {
     }
 
     private static PlanReviewStore.OperationResult validateCliProfile(
-            Profile profile, String label, boolean requireSubscriptionAuth, String runId) {
+            Profile profile, String label, boolean requireSubscriptionAuth, String runId,
+            boolean allowRepoRead) {
         if (profile == null) {
             return PlanReviewStore.fail("profile_missing", label + " profile is required", runId);
         }
@@ -259,6 +298,14 @@ public final class PlanReviewCliAdapter {
             String trimmed = arg.strip().toLowerCase(Locale.ROOT);
             for (String unsafe : UNSAFE_PERMISSION_FLAGS) {
                 if (trimmed.equals(unsafe) || trimmed.startsWith(unsafe + "=")) {
+                    if (CONTAINED_PERMISSION_FLAG.equals(unsafe) && "reviewer".equals(label)
+                            && mayContainPermissionFlag(profile)) {
+                        if (!allowRepoRead) continue;
+                        return PlanReviewStore.fail("profile_unsafe_permissions",
+                                label + " profile '" + profile.name() + "' declares '" + unsafe
+                                        + "', which is contained only in isolated-plan mode; "
+                                        + "drop --allow-repo-read", runId);
+                    }
                     return PlanReviewStore.fail("profile_unsafe_permissions",
                             label + " profile '" + profile.name() + "' declares unsafe permission flag '"
                                     + unsafe + "' and is excluded from automated plan-review",
@@ -478,7 +525,20 @@ public final class PlanReviewCliAdapter {
         ProcessRunner runner = prepared.scrubbedVars().isEmpty()
                 ? baseProcesses
                 : baseProcesses.withoutEnvironmentAndOverrides(prepared.scrubbedVars());
+        dev.oseer.git.GitRepository checkout = null;
+        dev.oseer.git.GitRepository.WorkingTreeSnapshot before = null;
         try {
+            if (declaresContainedFlag(reviewerProfile)) {
+                checkout = new dev.oseer.git.GitRepository(projectRoot, baseProcesses);
+                try {
+                    before = checkout.snapshotWorkingTree();
+                } catch (IOException noFingerprint) {
+                    throw new IllegalStateException("role_violated_read_only: '"
+                            + CONTAINED_PERMISSION_FLAG + "' is contained by a checkout fingerprint, "
+                            + "and this checkout cannot be fingerprinted (" + noFingerprint.getMessage()
+                            + "); not launched");
+                }
+            }
             processResult = runner.run(
                     prepared.command().command(),
                     prepared.workDir(),
@@ -488,6 +548,15 @@ public final class PlanReviewCliAdapter {
                     prepared.stdoutFile(),
                     prepared.stderrFile(),
                     reviewerProfile.stallTimeout());
+            if (before != null && !checkout.matchesSnapshot(before)) {
+                checkout.restoreWorkingTree(before);
+                processResult = null;
+                launchError = "role_violated_read_only: the reviewer changed the checkout while it ran "
+                        + "with " + CONTAINED_PERMISSION_FLAG + "; the tree was restored and its answer "
+                        + "is discarded";
+            }
+        } catch (IllegalStateException refused) {
+            launchError = refused.getMessage();
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             launchError = "process interrupted: " + interrupted.getMessage();

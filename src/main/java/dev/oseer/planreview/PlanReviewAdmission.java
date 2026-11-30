@@ -92,6 +92,13 @@ public final class PlanReviewAdmission {
         for (String arg : profile.args()) {
             String flag = arg.strip().toLowerCase(Locale.ROOT).split("=", 2)[0];
             if (PlanReviewCliAdapter.UNSAFE_PERMISSION_FLAGS.contains(flag)) {
+                // The bundled agy-plan-review needs this one flag to read at all; it is
+                // contained at dispatch (isolated-plan only, checkout fingerprinted around
+                // the call). L2. Every other unsafe flag stays refused.
+                if (PlanReviewCliAdapter.CONTAINED_PERMISSION_FLAG.equals(flag)
+                        && PlanReviewCliAdapter.mayContainPermissionFlag(profile)) {
+                    continue;
+                }
                 throw new IllegalArgumentException("profile '" + profile.name()
                         + "' declares unsafe permission flag '" + flag + "'");
             }
@@ -116,6 +123,9 @@ public final class PlanReviewAdmission {
         binding.put("os", System.getProperty("os.name", ""));
         binding.put("osVersion", System.getProperty("os.version", ""));
         binding.put("architecture", System.getProperty("os.arch", ""));
+        if (PlanReviewCliAdapter.declaresContainedFlag(profile)) {
+            binding.put("containedPermissionFlag", PlanReviewCliAdapter.CONTAINED_PERMISSION_FLAG);
+        }
         binding.put("profileSha256", PlanReviewBundle.sha256Hex(PlanReviewBundle.canonicalJsonBytes(profileInputs)));
         if (launcher != null) {
             binding.put("launcher", launcher.toString());
