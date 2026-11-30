@@ -411,7 +411,37 @@ public final class ConfigTest implements Suite {
         check.eq("runner defaults to direct", "direct", reviewer.runner());
         check.eq("non-visual legacy profile needs no vision capability", null, reviewer.vision());
         check.that("unverified profile is flagged", !reviewer.verified());
-        check.eq("a direct CLI stalls after five quiet minutes by default", java.time.Duration.ofSeconds(300), reviewer.stallTimeout());
+        check.eq("a direct CLI whose pipes stay silent has no default stall bound",
+                null, reviewer.stallTimeout());
+        check.eq("and stalls after five quiet minutes when its side channel is watched",
+                java.time.Duration.ofSeconds(300), reviewer.stallTimeout(true));
+        Profile streaming = Profile.parse("""
+                version: 1
+                profile: codex-implement
+                role: implementer
+                vendor: openai
+                command: codex
+                args: ["exec", "-", "--json"]
+                read_only: false
+                limits: { wall_clock_minutes: 40 }
+                """, "codex-implement.yaml");
+        check.eq("a direct CLI that streams events stalls after five quiet minutes",
+                java.time.Duration.ofSeconds(300), streaming.stallTimeout());
+        Profile buffered = Profile.parse("""
+                version: 1
+                profile: claude-review
+                role: reviewer
+                vendor: anthropic
+                command: claude
+                args: ["-p", "--output-format", "json"]
+                limits: { wall_clock_minutes: 25 }
+                """, "claude-review.yaml");
+        check.eq("a CLI that buffers one JSON answer is not killed for being quiet",
+                null, buffered.stallTimeout());
+        check.that("stream-json is a stream",
+                Profile.streamsProgress(List.of("-p", "--output-format", "stream-json")));
+        check.that("--output-format=stream-json is too",
+                Profile.streamsProgress(List.of("--output-format=stream-json")));
         Profile stalledCli = Profile.parse("""
                 version: 1
                 profile: grok-review

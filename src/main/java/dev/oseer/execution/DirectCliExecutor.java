@@ -100,7 +100,8 @@ public final class DirectCliExecutor implements RoleExecutor {
             }
             process = vendorProcesses.runVendor(built.command(), request.projectRoot(),
                     Duration.ofMinutes(profile.wallClockMinutes()), PREVIEW_BYTES, built.stdinText(),
-                    stdoutFile, stderrFile, ProcessRunner.DEFAULT_RAW_BYTES, profile.stallTimeout(),
+                    stdoutFile, stderrFile, ProcessRunner.DEFAULT_RAW_BYTES,
+                    profile.stallTimeout(extraActivity != null || Profile.streamsProgress(built.command())),
                     extraActivity);
         } catch (ProcessRunner.CaptureException incomplete) {
             recordEffortTransmission(profile, evidence);

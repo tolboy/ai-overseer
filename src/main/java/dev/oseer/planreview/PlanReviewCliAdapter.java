@@ -547,7 +547,7 @@ public final class PlanReviewCliAdapter {
                     prepared.command().stdinText(),
                     prepared.stdoutFile(),
                     prepared.stderrFile(),
-                    reviewerProfile.stallTimeout());
+                    reviewerProfile.stallTimeout(Profile.streamsProgress(prepared.command().command())));
             if (before != null && !checkout.matchesSnapshot(before)) {
                 checkout.restoreWorkingTree(before);
                 processResult = null;
@@ -865,7 +865,7 @@ public final class PlanReviewCliAdapter {
                         authorPrepared.command().stdinText(),
                         authorPrepared.stdoutFile(),
                         authorPrepared.stderrFile(),
-                        authorProfile.stallTimeout());
+                        authorProfile.stallTimeout(Profile.streamsProgress(authorPrepared.command().command())));
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 authorError = "author process interrupted: " + interrupted.getMessage();
