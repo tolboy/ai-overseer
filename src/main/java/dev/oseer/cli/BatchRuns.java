@@ -140,11 +140,27 @@ public final class BatchRuns {
         if (args.length < 2 || args[1].startsWith("-")) {
             throw new IllegalArgumentException("batch requires a batch YAML file (see oseer help)");
         }
+        String batchId = batchIdFrom(args);
         Path cwd = Path.of(".").toAbsolutePath().normalize();
-        String batchId = CliOptions.option(args, "--batch-id", defaultBatchId());
         Map<String, Object> report = execute(parse(Path.of(args[1]), cwd), batchId, cwd, processLauncher());
         CliOutput.json(report);
         return Boolean.TRUE.equals(report.get("ok")) ? 0 : 1;
+    }
+
+    /** The batch id from {@code --batch-id}, refusing anything else so a typo is not ignored. */
+    public static String batchIdFrom(String[] args) {
+        String batchId = defaultBatchId();
+        for (int index = 2; index < args.length; index++) {
+            if (args[index].equals("--batch-id")) {
+                if (index + 1 >= args.length || args[index + 1].startsWith("-")) {
+                    throw new IllegalArgumentException("--batch-id needs a value");
+                }
+                batchId = args[++index];
+            } else {
+                throw new IllegalArgumentException("batch: unknown argument '" + args[index] + "'");
+            }
+        }
+        return batchId;
     }
 
     static String defaultBatchId() {
@@ -229,7 +245,13 @@ public final class BatchRuns {
                 inFlight--;
             }
         } finally {
+            // An interrupt (Ctrl-C) or a failed entry ends the batch: the launcher stops each
+            // in-flight run's process tree when its thread is interrupted, so nothing keeps
+            // spending after the batch has returned.
             pool.shutdownNow();
+            if (!pool.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS)) {
+                System.err.println("batch: some runs did not stop within 30 seconds");
+            }
         }
         long used = 0;
         boolean ok = true;
@@ -247,8 +269,10 @@ public final class BatchRuns {
     private static void refund(long[] remaining, Map<String, Object> row) {
         if (remaining[0] == Long.MAX_VALUE) return;
         long reserved = row.get("reserved_role_runs") instanceof Long value ? value : 0;
-        long used = row.get("role_runs") instanceof Long value ? Math.min(value, reserved) : reserved;
-        remaining[0] += reserved - used;
+        // Charge what the run actually spent, even above its reservation (a worktree's own
+        // task file can allow more than the project's copy did).
+        long used = row.get("role_runs") instanceof Long value ? value : reserved;
+        remaining[0] = Math.max(0L, remaining[0] + reserved - used);
     }
 
     private static void settle(Map<String, Object> report, Path file, Map<String, Object> row,
@@ -309,11 +333,13 @@ public final class BatchRuns {
         return row;
     }
 
+    /**
+     * The report is read live while runs start and end, so it goes through the same
+     * replace-with-retry as every other JSON file: on Windows a reader without delete sharing
+     * (or a virus scanner) briefly blocks the rename.
+     */
     private static void write(Path file, Map<String, Object> report) throws IOException {
-        Path temp = file.resolveSibling(file.getFileName() + ".tmp");
-        Files.writeString(temp, Json.writePretty(report) + System.lineSeparator(), StandardCharsets.UTF_8);
-        Files.move(temp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        dev.oseer.json.JsonFile.writeAtomically(file, report);
     }
 
     private static Long asLong(Object value) {
@@ -325,6 +351,11 @@ public final class BatchRuns {
 
     /** This process's own Java and class path, the same way the dashboard launches runs. */
     static Launcher processLauncher() {
+        // Ctrl-C does not interrupt worker threads; it runs shutdown hooks. Stop every run
+        // still in flight there too, or it outlives the batch and keeps spending.
+        Set<Process> live = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> live.forEach(BatchRuns::stopTree),
+                "oseer-batch-stop"));
         List<String> command = List.of(
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp",
                 String.join(File.pathSeparator, Stream.of(System.getProperty("java.class.path")
@@ -336,8 +367,30 @@ public final class BatchRuns {
             full.addAll(argv);
             Process process = new ProcessBuilder(full).directory(directory.toFile())
                     .redirectOutput(stdout.toFile()).redirectError(stderr.toFile()).start();
-            process.getOutputStream().close();
-            return process.waitFor();
+            live.add(process);
+            try {
+                process.getOutputStream().close();
+                return process.waitFor();
+            } catch (InterruptedException interrupted) {
+                stopTree(process);
+                Thread.currentThread().interrupt();
+                throw interrupted;
+            } finally {
+                live.remove(process);
+            }
         };
+    }
+
+    /** Stops a run and everything it started: vendor CLIs, browsers, gate commands. */
+    public static void stopTree(Process process) {
+        List<ProcessHandle> children = process.descendants().toList();
+        process.destroy();
+        children.forEach(ProcessHandle::destroy);
+        try {
+            if (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) process.destroyForcibly();
+        } catch (InterruptedException stillInterrupted) {
+            process.destroyForcibly();
+        }
+        children.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
     }
 }

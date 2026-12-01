@@ -111,6 +111,48 @@ public final class BatchRunsTest implements Suite {
             check.eq("an unknown task is reported, not run", "task_invalid", ((Map<?, ?>) starvedRows.get(1)).get("reason"));
             check.eq("and nothing was launched", 0, launched.get());
             check.eq("the batch is not ok", false, starved.get("ok"));
+
+            // A run that spends more than it reserved is charged in full (minor 14).
+            project(sandbox.resolve("wt-d"), 1);
+            Files.writeString(file, """
+                    version: 1
+                    parallel: 1
+                    max_role_runs: 3
+                    runs:
+                      - task: hello
+                        project: wt-d
+                      - task: hello
+                        project: wt-d
+                    """);
+            Map<String, Object> overspent = BatchRuns.execute(BatchRuns.parse(file, sandbox), "b3", sandbox,
+                    (directory, argv, stdout, stderr) -> {
+                        String runId = argv.get(argv.indexOf("--run-id") + 1);
+                        Path run = directory.resolve(".oseer/runs").resolve(runId);
+                        Files.createDirectories(run);
+                        Files.writeString(run.resolve("task-run.json"), "{\"role_runs\": 3}");
+                        Files.writeString(stdout, Json.write(Map.of("ok", true, "reason", "ready_for_human")));
+                        return 0;
+                    });
+            List<?> overRows = (List<?>) overspent.get("runs");
+            check.eq("spending above the reservation leaves nothing for the next run", "batch_budget_exhausted",
+                    ((Map<?, ?>) overRows.get(1)).get("reason"));
+
+            check.eq("--batch-id is read", "b9", BatchRuns.batchIdFrom(new String[] {"batch", "f.yaml", "--batch-id", "b9"}));
+            check.rejects("an unknown flag is refused, not ignored", "unknown argument '--dry-run'",
+                    () -> BatchRuns.batchIdFrom(new String[] {"batch", "f.yaml", "--dry-run"}));
+            check.rejects("a trailing --batch-id needs a value", "--batch-id needs a value",
+                    () -> BatchRuns.batchIdFrom(new String[] {"batch", "f.yaml", "--batch-id"}));
+
+            // An interrupted batch stops the runs it started and what they started (major 7).
+            Process child = (dev.oseer.core.Platform.isWindows()
+                    ? new ProcessBuilder("ping", "-n", "60", "127.0.0.1")
+                    : new ProcessBuilder("sh", "-c", "sleep 60 & wait")).start();
+            Thread.sleep(300);
+            List<ProcessHandle> grandchildren = child.descendants().toList();
+            BatchRuns.stopTree(child);
+            check.that("the run process is stopped", child.waitFor(10, java.util.concurrent.TimeUnit.SECONDS));
+            Thread.sleep(300);
+            check.that("and so is everything it started", grandchildren.stream().noneMatch(ProcessHandle::isAlive));
         } finally {
             try (var walk = Files.walk(sandbox)) {
                 walk.sorted(java.util.Comparator.reverseOrder()).forEach(path -> path.toFile().delete());
