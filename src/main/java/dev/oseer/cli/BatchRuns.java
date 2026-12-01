@@ -200,18 +200,26 @@ public final class BatchRuns {
                     inFlight--;
                 }
                 if (reserve > remaining[0]) {
-                    row.put("reserved_role_runs", reserve);
+                    synchronized (report) { row.put("reserved_role_runs", reserve); }
                     settle(report, reportFile, row, "batch_budget_exhausted",
                             "the task allows " + reserve + " calls; the batch has " + remaining[0] + " left");
                     continue;
                 }
                 remaining[0] -= reserve;
-                row.put("reserved_role_runs", reserve);
-                row.put("state", "running");
-                synchronized (report) { write(reportFile, report); }
+                synchronized (report) {
+                    row.put("reserved_role_runs", reserve);
+                    row.put("state", "running");
+                    row.put("log", folder.resolve(entry.index() + ".log").toString());
+                    write(reportFile, report);
+                }
                 done.submit(() -> {
-                    runOne(entry, row, folder, launcher);
-                    synchronized (report) { write(reportFile, report); }
+                    // Built off to the side and applied under the lock: another thread may be
+                    // serialising the report while this run is still going.
+                    Map<String, Object> result = runOne(entry, String.valueOf(row.get("run_id")), folder, launcher);
+                    synchronized (report) {
+                        row.putAll(result);
+                        write(reportFile, report);
+                    }
                     return entry.index();
                 });
                 inFlight++;
@@ -245,22 +253,23 @@ public final class BatchRuns {
 
     private static void settle(Map<String, Object> report, Path file, Map<String, Object> row,
                                String reason, String message) throws IOException {
-        row.put("state", "skipped");
-        row.put("ok", false);
-        row.put("reason", reason);
-        row.put("message", message);
-        synchronized (report) { write(file, report); }
+        synchronized (report) {
+            row.put("state", "skipped");
+            row.put("ok", false);
+            row.put("reason", reason);
+            row.put("message", message);
+            write(file, report);
+        }
     }
 
-    private static void runOne(Entry entry, Map<String, Object> row, Path folder, Launcher launcher) {
-        String runId = String.valueOf(row.get("run_id"));
+    private static Map<String, Object> runOne(Entry entry, String runId, Path folder, Launcher launcher) {
+        Map<String, Object> row = new LinkedHashMap<>();
         List<String> argv = new ArrayList<>(List.of("run", entry.task(), "--run-id", runId,
                 "--no-wait-for-gate", "--no-decision-page", "--no-workspace-status", "--no-orca-gate"));
         if (entry.baseRef() != null) argv.addAll(List.of("--base-ref", entry.baseRef()));
         if (entry.inPlace()) argv.add("--in-place");
         Path stdout = folder.resolve(entry.index() + ".out.json");
         Path stderr = folder.resolve(entry.index() + ".log");
-        row.put("log", stderr.toString());
         int exit;
         try {
             exit = launcher.launch(entry.project(), argv, stdout, stderr);
@@ -269,7 +278,7 @@ public final class BatchRuns {
             row.put("ok", false);
             row.put("reason", "launch_failed");
             row.put("message", String.valueOf(failed.getMessage()));
-            return;
+            return row;
         }
         row.put("exit", (long) exit);
         row.put("state", "finished");
@@ -282,7 +291,7 @@ public final class BatchRuns {
         if (result == null) {
             row.put("ok", false);
             row.put("reason", "run_report_missing");
-            return;
+            return row;
         }
         for (String key : List.of("ok", "reason", "next_action", "worktree", "report_path")) {
             if (result.get(key) != null) row.put(key, result.get(key));
@@ -297,6 +306,7 @@ public final class BatchRuns {
         } catch (Exception unreadable) {
             // Without a summary the whole reservation stays charged: the conservative reading.
         }
+        return row;
     }
 
     private static void write(Path file, Map<String, Object> report) throws IOException {
