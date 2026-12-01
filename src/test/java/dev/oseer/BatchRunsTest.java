@@ -175,6 +175,46 @@ public final class BatchRunsTest implements Suite {
                         settling.exitValue() != 137);
             }
 
+            // Round-3 minor 3: Ctrl-C during a batch. Once the launcher says it is stopping,
+            // the entries that have not started stay queued, and the report says it stopped.
+            Files.writeString(file, """
+                    version: 1
+                    parallel: 1
+                    runs:
+                      - task: hello
+                        project: wt-a
+                      - task: hello
+                        project: wt-b
+                      - task: hello
+                        project: wt-c
+                    """);
+            java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean();
+            AtomicInteger started = new AtomicInteger();
+            Map<String, Object> halted = BatchRuns.execute(BatchRuns.parse(file, sandbox), "b-stop", sandbox,
+                    new BatchRuns.Launcher() {
+                        @Override
+                        public int launch(Path directory, List<String> argv, Path stdout, Path stderr) {
+                            started.incrementAndGet();
+                            stop.set(true); // Ctrl-C arrives while the first run is going
+                            return 130;
+                        }
+
+                        @Override
+                        public boolean stopping() { return stop.get(); }
+                    });
+            List<?> haltedRows = (List<?>) halted.get("runs");
+            check.eq("only the run already going was started", 1, started.get());
+            check.eq("the rest stay queued", List.of("queued", "queued"), List.of(
+                    ((Map<?, ?>) haltedRows.get(1)).get("state"), ((Map<?, ?>) haltedRows.get(2)).get("state")));
+            check.that("and are not reported as launch failures",
+                    haltedRows.stream().noneMatch(row -> "launch_failed".equals(((Map<?, ?>) row).get("reason"))));
+            check.eq("the report says the batch stopped", Boolean.TRUE, halted.get("stopped"));
+            check.eq("and is not ok", false, halted.get("ok"));
+            check.contains("batch.json on disk agrees", Files.readString(
+                    sandbox.resolve(".oseer/batches/b-stop/batch.json")), "\"stopped\"");
+
+            // The real launcher's refusal and hook lifecycle: suite `batch-launcher`.
+
             // Round-2 minor 6: the batch folder is excluded in the repository it is started
             // from, even when no entry runs there (here none runs at all).
             Path home = sandbox.resolve("home-repo");

@@ -58,6 +58,9 @@ public final class BatchRuns {
     /** Starts one {@code oseer} subprocess and returns its exit code. */
     public interface Launcher {
         int launch(Path directory, List<String> argv, Path stdout, Path stderr) throws Exception;
+
+        /** True once the batch is being stopped (Ctrl-C): queued entries are left queued. */
+        default boolean stopping() { return false; }
     }
 
     public record Entry(int index, String task, Path project, String baseRef, boolean inPlace) {}
@@ -142,7 +145,11 @@ public final class BatchRuns {
         }
         String batchId = batchIdFrom(args);
         Path cwd = Path.of(".").toAbsolutePath().normalize();
-        Map<String, Object> report = execute(parse(Path.of(args[1]), cwd), batchId, cwd, processLauncher());
+        Map<String, Object> report;
+        // The Ctrl-C hook lives as long as this batch, not as long as the JVM.
+        try (ProcessLauncher launcher = processLauncher()) {
+            report = execute(parse(Path.of(args[1]), cwd), batchId, cwd, launcher);
+        }
         CliOutput.json(report);
         return Boolean.TRUE.equals(report.get("ok")) ? 0 : 1;
     }
@@ -206,6 +213,9 @@ public final class BatchRuns {
         try {
             synchronized (report) { write(reportFile, report); }
             for (Entry entry : batch.entries()) {
+                // Stopping: what has not started stays `queued` in batch.json rather than
+                // being walked through `running` to `launch_failed` while the JVM halts.
+                if (launcher.stopping()) break;
                 Map<String, Object> row = rows.get(entry.index() - 1);
                 long reserve;
                 try {
@@ -218,6 +228,7 @@ public final class BatchRuns {
                     refund(remaining, rows.get(done.take().get() - 1));
                     inFlight--;
                 }
+                if (launcher.stopping()) break;
                 if (reserve > remaining[0]) {
                     synchronized (report) { row.put("reserved_role_runs", reserve); }
                     settle(report, reportFile, row, "batch_budget_exhausted",
@@ -263,6 +274,7 @@ public final class BatchRuns {
             ok &= "ready_for_human".equals(row.get("reason"));
         }
         report.put("role_runs_used", used);
+        if (launcher.stopping()) report.put("stopped", true);
         report.put("ok", ok);
         report.put("report_path", reportFile.toString());
         synchronized (report) { write(reportFile, report); }
@@ -301,6 +313,12 @@ public final class BatchRuns {
         try {
             exit = launcher.launch(entry.project(), argv, stdout, stderr);
         } catch (Exception failed) {
+            if (launcher.stopping() && failed instanceof BatchStopping) {
+                // Refused at the door while the batch stops: it never started.
+                row.put("state", "queued");
+                row.put("reason", "batch_stopping");
+                return row;
+            }
             row.put("state", "finished");
             row.put("ok", false);
             row.put("reason", "launch_failed");
@@ -352,19 +370,49 @@ public final class BatchRuns {
         return null;
     }
 
+    /** A launch refused because the batch is stopping. */
+    static final class BatchStopping extends IllegalStateException {
+        BatchStopping() { super("the batch is stopping; not started"); }
+    }
+
     /** This process's own Java and class path, the same way the dashboard launches runs. */
-    static Launcher processLauncher() {
-        // Ctrl-C does not interrupt worker threads; it runs shutdown hooks. Stop every run
-        // still in flight there too, or it outlives the batch and keeps spending.
-        // Starting a run and the hook's sweep take the same lock, and the hook first marks the
-        // batch as stopping: a run the main loop queues while the hook is killing the others
-        // is refused instead of started after the sweep and orphaned.
-        Set<Process> live = new java.util.HashSet<>();
-        boolean[] stopping = {false};
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+    static ProcessLauncher processLauncher() {
+        return new ProcessLauncher();
+    }
+
+    /**
+     * Starts each run as a child {@code oseer run} and stops them all on Ctrl-C.
+     *
+     * <p>Ctrl-C does not interrupt worker threads; it runs shutdown hooks. Every run still in
+     * flight is stopped there too, or it outlives the batch and keeps spending. Starting a run
+     * and the hook's sweep take the same lock, and the hook first sets {@link #stopping()}: a
+     * run queued while the hook is killing the others is refused instead of started after the
+     * sweep and orphaned, and {@link #execute} stops walking the entries. The hook is removed
+     * by {@link #close()}, so it is scoped to one batch (round-3 follow-up to #67).</p>
+     */
+    static final class ProcessLauncher implements Launcher, AutoCloseable {
+        private final Set<Process> live = new java.util.HashSet<>();
+        private final java.util.concurrent.atomic.AtomicBoolean stopping = new java.util.concurrent.atomic.AtomicBoolean();
+        private final Thread hook = new Thread(this::stopAll, "oseer-batch-stop");
+        private final List<String> command = List.of(
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp",
+                String.join(File.pathSeparator, Stream.of(System.getProperty("java.class.path")
+                                .split(Pattern.quote(File.pathSeparator), -1))
+                        .map(entry -> Path.of(entry).toAbsolutePath().normalize().toString()).toList()),
+                "dev.oseer.Main");
+
+        ProcessLauncher() {
+            Runtime.getRuntime().addShutdownHook(hook);
+        }
+
+        @Override
+        public boolean stopping() { return stopping.get(); }
+
+        /** What the Ctrl-C hook runs: refuse new launches, then stop every live tree. */
+        void stopAll() {
             List<Process> sweep;
             synchronized (live) {
-                stopping[0] = true;
+                stopping.set(true);
                 sweep = List.copyOf(live);
             }
             // Every tree is signalled first, then waited for together, so N runs take one
@@ -375,7 +423,7 @@ public final class BatchRuns {
                 all.add(process.toHandle());
             }
             all.forEach(ProcessHandle::destroy);
-            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(STOP_GRACE_SECONDS);
             for (ProcessHandle handle : all) {
                 long left = deadline - System.nanoTime();
                 try {
@@ -385,19 +433,15 @@ public final class BatchRuns {
                 }
             }
             all.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
-        }, "oseer-batch-stop"));
-        List<String> command = List.of(
-                Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp",
-                String.join(File.pathSeparator, Stream.of(System.getProperty("java.class.path")
-                                .split(Pattern.quote(File.pathSeparator), -1))
-                        .map(entry -> Path.of(entry).toAbsolutePath().normalize().toString()).toList()),
-                "dev.oseer.Main");
-        return (directory, argv, stdout, stderr) -> {
+        }
+
+        @Override
+        public int launch(Path directory, List<String> argv, Path stdout, Path stderr) throws Exception {
             List<String> full = new ArrayList<>(command);
             full.addAll(argv);
             Process process;
             synchronized (live) {
-                if (stopping[0]) throw new IllegalStateException("the batch is stopping; not started");
+                if (stopping.get()) throw new BatchStopping();
                 process = new ProcessBuilder(full).directory(directory.toFile())
                         .redirectOutput(stdout.toFile()).redirectError(stderr.toFile()).start();
                 live.add(process);
@@ -416,7 +460,16 @@ public final class BatchRuns {
                 if (!finished && process.isAlive()) stopTree(process);
                 synchronized (live) { live.remove(process); }
             }
-        };
+        }
+
+        @Override
+        public void close() {
+            try {
+                Runtime.getRuntime().removeShutdownHook(hook);
+            } catch (IllegalStateException alreadyShuttingDown) {
+                // The hook is running or has run; nothing to remove.
+            }
+        }
     }
 
     /** How long a stopped run gets to settle (record the interrupt, release its lease). */
