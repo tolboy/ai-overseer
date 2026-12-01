@@ -30,10 +30,23 @@ public final class RunsExclusionTest implements Suite {
         RunsExclusion.ensure(repo);
         check.eq("added once however many runs start", 1L, Files.readAllLines(exclude).stream()
                 .filter(RunsExclusion.LINE::equals).count());
+        check.eq("batch reports are excluded once too", 1L, Files.readAllLines(exclude).stream()
+                .filter(RunsExclusion.BATCHES_LINE::equals).count());
+        Files.createDirectories(repo.resolve(".oseer/batches/b-1"));
+        Files.writeString(repo.resolve(".oseer/batches/b-1/batch.json"), "{}");
 
         Files.createDirectories(repo.resolve(".oseer/runs/run-1"));
         Files.writeString(repo.resolve(".oseer/runs/run-1/task-run.json"), "{}");
         check.eq("git status no longer lists run evidence", "", git(repo, "status", "--porcelain").strip());
+
+        Files.createDirectories(repo.resolve(".oseer"));
+        Files.writeString(repo.resolve(".oseer/config.yaml"), "version: 1\n");
+        var pinned = dev.oseer.config.OverseerTree.snapshot(repo);
+        Files.writeString(repo.resolve(".oseer/batches/b-1/batch.json"), "{\"entries\":[]}");
+        Files.writeString(repo.resolve(".oseer/batches/b-1/1.log"), "child stderr\n");
+        check.eq("a live batch report is not a contract change (blocker 1)", List.of(),
+                dev.oseer.config.OverseerTree.changedSince(repo, pinned));
+        Files.delete(repo.resolve(".oseer/config.yaml"));
 
         Path linked = sandbox.resolve("linked");
         git(repo, "worktree", "add", "-q", "-b", "side", linked.toString());

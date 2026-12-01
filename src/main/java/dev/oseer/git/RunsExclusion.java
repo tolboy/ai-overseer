@@ -23,10 +23,12 @@ import java.util.List;
  */
 public final class RunsExclusion {
     public static final String LINE = "/.oseer/runs/";
+    /** Batch reports and logs ({@code oseer batch}) are runtime output too. */
+    public static final String BATCHES_LINE = "/.oseer/batches/";
 
     private RunsExclusion() {}
 
-    /** @return the exclude file now holding the line, or null when there is no Git directory */
+    /** @return the exclude file now holding the lines, or null when there is no Git directory */
     public static Path ensure(Path checkout) {
         try {
             Path common = commonGitDirectory(checkout.toAbsolutePath().normalize());
@@ -34,22 +36,33 @@ public final class RunsExclusion {
             Path exclude = common.resolve("info").resolve("exclude");
             String current = Files.isRegularFile(exclude, LinkOption.NOFOLLOW_LINKS)
                     ? Files.readString(exclude, StandardCharsets.UTF_8) : "";
-            for (String line : current.split("\\R")) {
-                String trimmed = line.strip();
-                if (trimmed.equals(LINE) || trimmed.equals(".oseer/runs/") || trimmed.equals("/.oseer/runs")
-                        || trimmed.equals(".oseer/runs") || trimmed.equals(".oseer/") || trimmed.equals("/.oseer/")) {
-                    return exclude;
-                }
+            StringBuilder missing = new StringBuilder();
+            for (String line : List.of(LINE, BATCHES_LINE)) {
+                if (!covered(current, line)) missing.append(line).append(System.lineSeparator());
             }
+            if (missing.isEmpty()) return exclude;
             Files.createDirectories(exclude.getParent());
             String prefix = current.isEmpty() || current.endsWith("\n") ? "" : System.lineSeparator();
             Files.writeString(exclude, prefix + "# AI Overseer run evidence (not product code)"
-                            + System.lineSeparator() + LINE + System.lineSeparator(),
+                            + System.lineSeparator() + missing,
                     StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
             return exclude;
         } catch (IOException | RuntimeException unwritable) {
             return null;
         }
+    }
+
+    /** True when the exclude text already ignores {@code line}'s directory, or all of `.oseer`. */
+    private static boolean covered(String current, String line) {
+        String bare = line.substring(1, line.length() - 1);
+        for (String existing : current.split("\\R")) {
+            String trimmed = existing.strip();
+            if (trimmed.equals(line) || trimmed.equals(bare + "/") || trimmed.equals("/" + bare)
+                    || trimmed.equals(bare) || trimmed.equals(".oseer/") || trimmed.equals("/.oseer/")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

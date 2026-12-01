@@ -583,7 +583,7 @@ name the reviewed base such as `origin/main`. The command creates:
 ```
 
 Run evidence is never part of the product: `runs/.gitignore` ignores everything in it, and
-`init` (and every run reservation) adds `/.oseer/runs/` to the repository's local
+`init` (and every run reservation) adds `/.oseer/runs/` and `/.oseer/batches/` to the repository's local
 `info/exclude`, shared by all linked worktrees and never committed. `git status` and
 Git-driven tools then skip it. A linter that reads only its own ignore file (`prettier
 --check .` reads the root `.gitignore`/`.prettierignore`) still needs `.oseer/` there, or a
@@ -626,7 +626,9 @@ runs:
 A run starts only when its task's own `max_role_runs` fits in what the batch has left, and
 gives back what it did not spend, so the batch never exceeds its ceiling. Runs never wait on
 the human gate; each one's decision is waiting in the dashboard and in `oseer status
---worktrees` as usual. The report is also kept in `.oseer/batches/<id>/batch.json`.
+--worktrees` as usual. The report is also kept in `.oseer/batches/<id>/batch.json`. Like run evidence, that folder
+is runtime output: it is excluded from Git and from the contract snapshot, so a batch run
+from inside a project does not trip `contract_mutated` or a reviewer's read-only check.
 
 ## 5. Isolation
 
