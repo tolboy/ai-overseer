@@ -1520,7 +1520,14 @@ function stopBrowserNow(child, profileDir) {
 
 function killTree(child, signal) {
   if (process.platform === "win32" && child.pid) {
-    spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    const killed = spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    if (!killed.error && killed.status === 0) return;
+    // taskkill missing from PATH or refused: at least stop the browser process itself.
+    try {
+      child.kill(signal);
+    } catch {
+      /* already gone */
+    }
     return;
   }
   try {
