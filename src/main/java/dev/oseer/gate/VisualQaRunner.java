@@ -35,6 +35,10 @@ public final class VisualQaRunner {
     private final ProcessRunner processes;
     private final Path script;
     private Path home;
+    private Duration readyTimeout = DEFAULT_READY_TIMEOUT;
+
+    /** How long a started dev server gets to answer before the stage stops (#38). */
+    public static final Duration DEFAULT_READY_TIMEOUT = Duration.ofSeconds(45);
 
     public VisualQaRunner(ProcessRunner processes) { this(processes, locateScript()); }
 
@@ -49,6 +53,15 @@ public final class VisualQaRunner {
      */
     public VisualQaRunner withHome(Path home) {
         this.home = home;
+        return this;
+    }
+
+    /** Shorter bounds for tests; a run uses {@link #DEFAULT_READY_TIMEOUT}. */
+    public VisualQaRunner withReadyTimeout(Duration limit) {
+        if (limit == null || limit.isNegative() || limit.isZero()) {
+            throw new IllegalArgumentException("ready timeout must be positive");
+        }
+        this.readyTimeout = limit;
         return this;
     }
 
@@ -160,13 +173,19 @@ public final class VisualQaRunner {
                 Path previewLog = ledger.runDirectory().resolve("preview.log");
                 report.put("preview_log", previewLog.toString());
                 server = startServer(loaded.root(), start, previewLog);
-                if (!waitForHttp(url, Duration.ofSeconds(45))) {
+                // Bounded, and several answers in a row rather than the first one: a cold dev
+                // server accepts a connection before it can serve the page (#38).
+                ServerReadiness.Result readiness = ServerReadiness.await(url, readyTimeout);
+                report.put("readiness", readiness.toMap());
+                if (!readiness.ready()) {
                     // The server's own log is the first thing anybody would want to read here,
                     // and until it was quoted the message sounded like the command had failed
                     // when the log said "ready in 1784 ms".
+                    report.put("reason", "server_not_ready");
                     return finish(ledger, false, "visual_qa_unavailable", report,
-                            "started `" + start + "` but " + url + " never answered. Its output "
-                                    + "ended with: " + logTail(previewLog));
+                            "started `" + start + "` but the dev server never became ready: "
+                                    + readiness.describe(url) + ". Its output ended with: "
+                                    + logTail(previewLog));
                 }
             } else {
                 // No start in the contract: pointing at a running app is the operator's choice.
@@ -181,6 +200,8 @@ public final class VisualQaRunner {
             command.add(url);
             command.add("--out");
             command.add(shots.toString());
+            command.add("--ready-seconds");
+            command.add(Long.toString(SETTLE_SECONDS));
             for (String scenario : visual.scenarios()) {
                 command.add("--scenario");
                 command.add(ProcessRunner.argument(command.get(0), scenario));
@@ -260,8 +281,18 @@ public final class VisualQaRunner {
             while (until.find()) declared += WAIT_FOR_SECONDS;
         }
         long waited = Math.min(Math.round(Math.ceil(declared)), MAX_DECLARED_WAIT_SECONDS);
-        return Duration.ofMinutes(2).plusSeconds(waited);
+        // Each scenario navigates afresh and may spend up to the settle bound before step 1
+        // (#38). A ready page spends well under a second of it; the bound is what is budgeted.
+        long settling = Math.min((long) scenarios.size() * SETTLE_SECONDS, MAX_SETTLE_SECONDS);
+        return Duration.ofMinutes(2).plusSeconds(waited).plusSeconds(settling);
     }
+
+    /**
+     * How long the adapter lets a freshly navigated page settle before step 1: load, network
+     * idle, and the first step's element on screen (#38). Passed as {@code --ready-seconds}.
+     */
+    public static final long SETTLE_SECONDS = 15;
+    private static final long MAX_SETTLE_SECONDS = 5 * 60;
 
     /** Deliberately loose: over-counting a `wait` inside a label only buys time. */
     private static final java.util.regex.Pattern WAIT_STEP =
@@ -343,12 +374,7 @@ public final class VisualQaRunner {
     }
 
     public static boolean waitForHttp(String url, Duration limit) throws InterruptedException {
-        long deadline = System.nanoTime() + limit.toNanos();
-        while (System.nanoTime() < deadline) {
-            if (httpOk(url)) return true;
-            Thread.sleep(300);
-        }
-        return httpOk(url);
+        return ServerReadiness.await(url, limit).ready();
     }
 
     /**

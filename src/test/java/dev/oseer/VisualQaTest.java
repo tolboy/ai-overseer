@@ -56,6 +56,7 @@ public final class VisualQaTest implements Suite {
             waitBudgetChecks(check);
             upgradeHostileServerChecks(check);
             occupiedPortChecks(check, project);
+            coldServerChecks(check, project);
             contractPreflightChecks(check, project);
             a11yRankingChecks(check, sandbox);
         } finally {
@@ -711,17 +712,17 @@ public final class VisualQaTest implements Suite {
      * contract that was doing exactly what it said.
      */
     private void waitBudgetChecks(Check check) {
-        check.eq("no wait declared leaves the plain ceiling", 120L,
+        check.eq("no wait declared leaves the plain ceiling plus one settle bound", 120L + 15,
                 VisualQaRunner.adapterBudget(java.util.List.of(
                         "1280x720: text=Create visible")).toSeconds());
-        check.eq("declared waits are added on top", 120L + 30 + 45,
+        check.eq("declared waits are added on top", 120L + 30 + 45 + 2 * 15,
                 VisualQaRunner.adapterBudget(java.util.List.of(
                         "1280x720: testid=stage click -> wait 30 -> css=.fire visible",
                         "700x400: testid=stage click -> wait 45s -> css=.fire visible")).toSeconds());
-        check.eq("wait-for adds its poll ceiling", 120L + 15,
+        check.eq("wait-for adds its poll ceiling", 120L + 15 + 15,
                 VisualQaRunner.adapterBudget(java.util.List.of(
                         "1280x720: testid=stage click -> wait-for=css=.hearth")).toSeconds());
-        check.eq("and are bounded, so a contract cannot ask for forever", 120L + 15 * 60,
+        check.eq("and are bounded, so a contract cannot ask for forever", 120L + 15 * 60 + 5 * 60,
                 VisualQaRunner.adapterBudget(java.util.Collections.nCopies(400,
                         "1280x720: testid=stage click -> wait 100 -> css=.fire visible")).toSeconds());
     }
@@ -785,6 +786,98 @@ public final class VisualQaTest implements Suite {
                 answering.interrupt();
             }
         }
+    }
+
+    /**
+     * #38: a dev server that is slow to come up. The started command never serves, so the
+     * stage has to stop on its readiness bound with a message that says the server never
+     * came up, not on an assertion. Then a server that binds late and renders its control
+     * late (a cold module load): the browser stage must wait for both and pass, where it
+     * used to fail step 1 with `no element matched`.
+     */
+    private void coldServerChecks(Check check, Path project) throws Exception {
+        int deadPort = dev.oseer.gate.ServerReadinessTest.freePort();
+        Files.writeString(project.resolve(".oseer/tasks/cold.yaml"), """
+                version: 1
+                id: cold
+                goal: Check a page whose dev server never comes up
+                scope: code
+                visual_qa:
+                  required: true
+                  start: "echo starting a server that never listens"
+                  url: "http://127.0.0.1:%d/"
+                  scenarios: ["1280x720: testid=save visible"]
+                """.formatted(deadPort));
+        VisualQaRunner.Outcome cold = new VisualQaRunner(new ProcessRunner())
+                .withReadyTimeout(Duration.ofSeconds(2))
+                .run(new ConfigLoader().load(project, "cold"), "vq-cold");
+        check.eq("a server that never answers stops the stage as unavailable",
+                "visual_qa_unavailable", cold.code());
+        check.eq("with the reason recorded", "server_not_ready", cold.data().get("reason"));
+        check.contains("and a message naming the bound", String.valueOf(cold.data().get("message")),
+                "did not answer within 2s");
+        check.contains("and the last answer", String.valueOf(cold.data().get("message")), "connection refused");
+        check.that("the readiness row is kept as evidence", cold.data().get("readiness") instanceof Map<?, ?>);
+        check.rejects("a non-positive bound is refused", "positive",
+                () -> new VisualQaRunner(new ProcessRunner()).withReadyTimeout(Duration.ZERO));
+
+        Path adapter = Path.of("scripts", "visual-qa.mjs").toAbsolutePath();
+        if (!Files.isRegularFile(adapter) || !nodeAvailable() || browser() == null) return;
+        int port = dev.oseer.gate.ServerReadinessTest.freePort();
+        Files.writeString(project.resolve(".oseer/tasks/late.yaml"), """
+                version: 1
+                id: late
+                goal: Check a page served by a cold dev server
+                scope: code
+                visual_qa:
+                  required: true
+                  start: "echo the test thread binds this port late"
+                  url: "http://127.0.0.1:%d/"
+                  scenarios: ["800x600: testid=late visible"]
+                """.formatted(port));
+        java.util.concurrent.atomic.AtomicReference<com.sun.net.httpserver.HttpServer> server =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        Thread starter = dev.oseer.gate.ServerReadinessTest.slowStart(port, 1_500, server, """
+                <html><body><div id="app">optimizing dependencies</div><script>
+                setTimeout(function () {
+                  var button = document.createElement('button');
+                  button.setAttribute('data-testid', 'late');
+                  button.textContent = 'Late';
+                  document.body.appendChild(button);
+                }, 3000);
+                </script></body></html>
+                """);
+        try {
+            VisualQaRunner.Outcome late = new VisualQaRunner(new ProcessRunner())
+                    .run(new ConfigLoader().load(project, "late"), "vq-late");
+            check.eq("a late server and a late control pass once both are ready", "passed", late.code());
+            Map<?, ?> readiness = (Map<?, ?>) late.data().get("readiness");
+            check.eq("the readiness wait is recorded", Boolean.TRUE, readiness.get("ready"));
+            Map<?, ?> body = (Map<?, ?>) late.data().get("adapter");
+            Map<?, ?> scenario = (Map<?, ?>) ((List<?>) body.get("scenarios")).get(0);
+            Map<?, ?> settle = (Map<?, ?>) scenario.get("settle");
+            check.eq("the adapter waited for the first step's control", Boolean.TRUE,
+                    settle.get("first_target_visible"));
+        } finally {
+            starter.join(10_000);
+            if (server.get() != null) server.get().stop(0);
+        }
+    }
+
+    /** The adapter's own browser lookup, so this test runs exactly where the harness would. */
+    private static String browser() {
+        List<String> candidates = new ArrayList<>();
+        String declared = System.getenv("OSEER_BROWSER");
+        if (declared != null && !declared.isBlank()) candidates.add(declared);
+        candidates.addAll(List.of(
+                "C:/Program Files/Google/Chrome/Application/chrome.exe",
+                "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+                "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+                "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+                "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/microsoft-edge",
+                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"));
+        return candidates.stream().filter(path -> Files.exists(Path.of(path))).findFirst().orElse(null);
     }
 
     private static void git(Path project) throws Exception {

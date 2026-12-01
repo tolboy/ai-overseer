@@ -91,6 +91,17 @@ function opts(name) {
 const url = opt("--url");
 const outDir = opt("--out");
 const browserBin = opt("--browser");
+/**
+ * How long a freshly navigated page may take to settle before step 1 (#38). A cold dev
+ * server answers its first request while it is still optimising modules, so the page that
+ * loads is not yet the app: step 1 then failed `no element matched` on the first scenario
+ * only, and passed in every later one. Bounded; a page that is ready spends well under a
+ * second of it.
+ */
+const readySeconds = (() => {
+  const raw = Number(opt("--ready-seconds", "15"));
+  return Number.isFinite(raw) && raw >= 0 ? Math.min(raw, 120) : 15;
+})();
 
 /**
  * Answer whether these scenarios are sayable at all, and start no browser.
@@ -620,9 +631,25 @@ class Cdp {
         else resolve(message.result || {});
       } else {
         this.events.push(message);
+        this.trackRequests(message);
         this.collectDiagnostics(message);
       }
     });
+  }
+
+  /**
+   * Requests in flight, for the settle before step 1. Long-lived streams (an HMR event
+   * source, a WebSocket) never finish, so they are not counted.
+   */
+  trackRequests(message) {
+    if (!this.inflight) this.inflight = new Map();
+    const params = message.params || {};
+    if (message.method === "Network.requestWillBeSent") {
+      if (params.type === "EventSource" || params.type === "WebSocket") return;
+      this.inflight.set(params.requestId, Date.now());
+    } else if (message.method === "Network.loadingFinished" || message.method === "Network.loadingFailed") {
+      this.inflight.delete(params.requestId);
+    }
   }
 
   /** A page that throws is a visual defect the screenshot may not show. */
@@ -809,6 +836,77 @@ function describeMiss(step, info) {
     return `no element whose text contains "${step.value}"; the page offers: ${info.considered.join(" | ")}`;
   }
   return `no element matched ${step.kind}=${step.value}`;
+}
+
+/** The element step 1 needs on screen, or null when step 1 does not need one. */
+function firstTarget(step) {
+  if (!step) return null;
+  if (step.kind === "wait" || step.kind === "wait-for" || step.kind === "press") return null;
+  if (step.assertion === "hidden") return null; // absence is the expected state
+  return { kind: step.kind, value: step.value };
+}
+
+async function readyState(cdp) {
+  try {
+    const answer = await cdp.send("Runtime.evaluate", { expression: "document.readyState", returnByValue: true });
+    return answer.result?.value ?? null;
+  } catch {
+    return null; // the page is between documents (a dev server reloading it)
+  }
+}
+
+async function safeProbe(cdp, matcher) {
+  try {
+    return await probe(cdp, matcher);
+  } catch {
+    return { found: null };
+  }
+}
+
+/**
+ * Let a freshly navigated page settle before step 1 (#38): the document complete, no
+ * request in flight for half a second, and the element step 1 names on screen. All three
+ * share one deadline, `--ready-seconds`. Nothing here fails a scenario: when the deadline
+ * passes, step 1 runs anyway and reports what it finds, and the result says how long the
+ * page was given.
+ */
+async function settle(cdp, step) {
+  const started = Date.now();
+  const deadline = started + Math.round(readySeconds * 1000);
+  const quietFor = 500;
+  let state = await readyState(cdp);
+  let quietSince = null;
+  let networkIdle = false;
+  while (true) {
+    const busy = cdp.inflight ? cdp.inflight.size : 0;
+    if (state === "complete" && busy === 0) {
+      quietSince = quietSince ?? Date.now();
+      if (Date.now() - quietSince >= quietFor) { networkIdle = true; break; }
+    } else {
+      quietSince = null;
+    }
+    if (Date.now() >= deadline) break;
+    await sleep(100);
+    state = await readyState(cdp);
+  }
+  const target = firstTarget(step);
+  let targetVisible = null;
+  if (target) {
+    let info = await safeProbe(cdp, target);
+    while (!isVisible(info.found) && Date.now() < deadline) {
+      await sleep(200);
+      info = await safeProbe(cdp, target);
+    }
+    targetVisible = isVisible(info.found);
+  }
+  return {
+    ready_state: state,
+    network_idle: networkIdle,
+    first_target: target ? `${target.kind}=${target.value}` : null,
+    first_target_visible: targetVisible,
+    waited_ms: Date.now() - started,
+    limit_seconds: readySeconds,
+  };
 }
 
 async function shoot(cdp, outDir, name) {
@@ -1263,6 +1361,7 @@ async function runScenario(cdp, scenario, outDir, targetUrl) {
   cdp.consoleErrors = [];
   cdp.foreignErrors = [];
   cdp.pageErrors = [];
+  cdp.inflight = new Map();
   await cdp.send("Page.navigate", { url: targetUrl });
   try {
     await cdp.waitEvent("Page.loadEventFired", 20_000);
@@ -1270,6 +1369,9 @@ async function runScenario(cdp, scenario, outDir, targetUrl) {
     /* a SPA may never fire it; the probe below still decides */
   }
   await sleep(800);
+  // Before the first screenshot as well as before step 1: the frame the role with eyes
+  // is shown first should be the app, not the dev server's half-loaded page (#38).
+  const settled = await settle(cdp, scenario.steps[0]);
 
   const label = `${scenario.width}x${scenario.height}${scenario.mobile ? "-mobile" : ""}`;
   const screenshot = await shoot(cdp, outDir, label);
@@ -1288,6 +1390,9 @@ async function runScenario(cdp, scenario, outDir, targetUrl) {
   if (viewportHonoured) {
     for (const [position, step] of scenario.steps.entries()) {
       const { result, info } = await runStep(cdp, { ...step, index: position + 1 }, outDir, label);
+      if (position === 0 && !result.ok && result.why && settled.first_target_visible === false) {
+        result.why += ` (the page was given ${readySeconds}s to settle before this step)`;
+      }
       page = page || info;
       steps.push(result);
       if (info && step.kind !== "wait" && step.kind !== "press") {
@@ -1326,6 +1431,7 @@ async function runScenario(cdp, scenario, outDir, targetUrl) {
     viewport_effective: effective,
     viewport_honoured: viewportHonoured,
     ok,
+    settle: settled,
     screenshot,
     steps,
     console_errors: consoleErrors,
@@ -1454,6 +1560,7 @@ async function main() {
     const cdp = await Cdp.connect(pageWs);
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
+    await cdp.send("Network.enable").catch(() => {});
     await cdp.send("Log.enable").catch(() => {});
     await cdp.send("Accessibility.enable").catch(() => {});
     await cdp.send("DOM.enable").catch(() => {});
