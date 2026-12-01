@@ -349,7 +349,10 @@ final class WorkflowEngine {
             result = runSubtasks(stage, avoid);
         } else {
             String evidenceRunId = StageIds.stageRunId(runId, workflow, stage, attempt);
-            Path context = "implementer".equals(role) && attempt == 0 && auditContext != null
+            // contextFor hands a continuation note out once; the subtasks check above may
+            // already have taken it, so reuse that instead of asking twice.
+            Path context = continuationContext != null ? continuationContext
+                    : "implementer".equals(role) && attempt == 0 && auditContext != null
                     ? auditContext : contextFor(stage);
             result = new StageOutcome.Role(roles.run(loaded, user, role, evidenceRunId,
                     avoid, context, List.of(), dryRun, workflow.rotationPositionOf(stage)));

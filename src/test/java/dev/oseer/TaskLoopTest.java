@@ -53,6 +53,7 @@ public final class TaskLoopTest implements Suite {
             recordedAcceptanceChecks(check, sandbox, home);
             unverifiedCitationDoesNotBlock(check, sandbox, home);
             subtasksRunInDependencyOrder(check, sandbox, home);
+            subtasksContinuationKeepsTheRejectionNote(check, sandbox, home);
             reviewFixAuditsBeforeWriting(check, sandbox, home);
 
             // Clean run: implement, gates pass, review passes, stop for a human.
@@ -6891,6 +6892,43 @@ public final class TaskLoopTest implements Suite {
                 Files.isDirectory(split.resolve(".oseer/runs/st1--subtask-3-0")));
         check.eq("the reviewer still reads once", "1",
                 Files.readString(sandbox.resolve("subtasks-review.count")).strip());
+    }
+
+    /**
+     * A continuation of a split goal hands the implementer the person's rejection note. The
+     * subtasks check used to take the one-shot note and the dispatch then asked again and
+     * got nothing.
+     */
+    private void subtasksContinuationKeepsTheRejectionNote(Check check, Path sandbox, Path home)
+            throws Exception {
+        Path project = newProject(sandbox, "subtasks-rejected");
+        Path task = project.resolve(".oseer/tasks/hello.yaml");
+        Files.writeString(task, Files.readString(task) + """
+                subtasks:
+                  - id: model
+                    goal: Write the result model
+                  - id: docs
+                    goal: Document the result
+                    depends_on: [model]
+                """);
+        writeProfiles(home, sandbox, "subtasks-rejected", 1, 1);
+        TaskLoop.Outcome first = loop(project, home, "sr1");
+        check.that("the split goal reaches the human gate", first.ok());
+        dev.oseer.approval.ApprovalStore decisions = new dev.oseer.approval.ApprovalStore(project);
+        decisions.resolve("sr1", decisions.read("sr1").updatedAt().toString(), "reject", "operator",
+                "the docs describe a field the model does not have");
+        ConfigLoader.Loaded loaded = new ConfigLoader().load(project, "hello");
+        TaskLoop.Outcome second = new TaskLoop(new ProcessRunner())
+                .run(loaded, UserConfig.load(home), "sr2", false, Map.of(),
+                        new TaskLoop.Continuation("sr1", "the docs describe a field the model does not have"));
+        check.that("the continuation reaches the human gate", second.ok());
+        Map<String, Object> implement = steps(second).stream()
+                .filter(s -> "implementer".equals(s.get("step")) && s.get("reused_from") == null)
+                .findFirst().orElseThrow();
+        Path prompt = project.resolve(String.valueOf(implement.get("artifact_path")))
+                .getParent().getParent().resolve("prompts/implementer.md");
+        check.contains("the implementer of a split goal is handed the person's rejection",
+                Files.readString(prompt), "does not have");
     }
 
     /**
