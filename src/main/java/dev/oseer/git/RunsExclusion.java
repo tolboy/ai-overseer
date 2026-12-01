@@ -35,9 +35,6 @@ public final class RunsExclusion {
             Location location = locate(absolute);
             if (location == null) return null;
             Path exclude = location.common().resolve("info").resolve("exclude");
-            // A symlinked exclude file is somebody's deliberate setup; appending through it
-            // would write wherever it points, on every run.
-            if (Files.isSymbolicLink(exclude)) return null;
             // Patterns in info/exclude are anchored at the worktree root, so a project
             // living in a subdirectory of its repository needs its own path in them.
             String relative = location.root().relativize(absolute).toString().replace('\\', '/');
@@ -45,6 +42,10 @@ public final class RunsExclusion {
             List<String> wanted = List.of(prefix + LINE, prefix + BATCHES_LINE);
             // Parallel runs in linked worktrees share this one file.
             return dev.oseer.json.JsonFile.underExclusiveLock(exclude, "oseer-exclude.lock", () -> {
+                // A symlinked exclude file is somebody's deliberate setup; appending through it
+                // would write wherever it points, on every run. Checked under the lock, right
+                // before the write.
+                if (Files.isSymbolicLink(exclude)) return null;
                 String current = Files.isRegularFile(exclude, LinkOption.NOFOLLOW_LINKS)
                         ? Files.readString(exclude, StandardCharsets.UTF_8) : "";
                 StringBuilder missing = new StringBuilder();
@@ -53,10 +54,18 @@ public final class RunsExclusion {
                 }
                 if (missing.isEmpty()) return exclude;
                 String separator = current.isEmpty() || current.endsWith("\n") ? "" : System.lineSeparator();
-                Files.writeString(exclude, separator + "# AI Overseer run evidence (not product code)"
-                                + System.lineSeparator() + missing,
-                        StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND,
-                        LinkOption.NOFOLLOW_LINKS);
+                String text = separator + "# AI Overseer run evidence (not product code)"
+                        + System.lineSeparator() + missing;
+                // NOFOLLOW_LINKS closes the gap between the check above and the open on POSIX
+                // (O_NOFOLLOW). Windows is left to the check alone: its open-for-append with
+                // that option opens a reparse point itself, which is not what is wanted here.
+                if (dev.oseer.core.Platform.isWindows()) {
+                    Files.writeString(exclude, text, StandardCharsets.UTF_8,
+                            StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                } else {
+                    Files.writeString(exclude, text, StandardCharsets.UTF_8,
+                            StandardOpenOption.CREATE, StandardOpenOption.APPEND, LinkOption.NOFOLLOW_LINKS);
+                }
                 return exclude;
             });
         } catch (IOException | RuntimeException unwritable) {
