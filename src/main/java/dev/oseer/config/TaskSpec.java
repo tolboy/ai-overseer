@@ -178,6 +178,9 @@ public record TaskSpec(
                 return List.of();
             }
         }
+        // A lone step is refused above; its other problems are still reported with it, but
+        // the result is empty like every other refusal.
+        if (written.size() == 1) return List.of();
         return List.copyOf(ordered);
     }
     public record VisualQa(boolean required, List<String> scenarios, String start, String url,
