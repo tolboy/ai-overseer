@@ -26,6 +26,32 @@ public final class BatchLauncherTest implements Suite {
                     Runtime.getRuntime().removeShutdownHook(hook(launcher)));
             launcher.close(); // twice is harmless
             check.that("closing twice is harmless", true);
+
+            // Review m8a: the hook waits, briefly, for the batch's final report.
+            try (BatchRuns.ProcessLauncher waiting = BatchRuns.processLauncher()) {
+                Thread writer = new Thread(() -> {
+                    try {
+                        Thread.sleep(400);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                    waiting.reported();
+                });
+                long started = System.nanoTime();
+                writer.start();
+                waiting.stopAll();
+                long took = (System.nanoTime() - started) / 1_000_000;
+                writer.join(5_000);
+                check.that("the sweep waits for the final report (" + took + " ms)", took >= 300);
+                check.that("and returns once it is written, before the bound", took < BatchRuns.REPORT_GRACE_MILLIS);
+            }
+            try (BatchRuns.ProcessLauncher silent = BatchRuns.processLauncher()) {
+                long started = System.nanoTime();
+                silent.stopAll();
+                long took = (System.nanoTime() - started) / 1_000_000;
+                check.that("with no report the wait is bounded (" + took + " ms)",
+                        took >= BatchRuns.REPORT_GRACE_MILLIS - 100 && took < BatchRuns.REPORT_GRACE_MILLIS + 3_000);
+            }
         } finally {
             try (var walk = Files.walk(dir)) {
                 walk.sorted(java.util.Comparator.reverseOrder()).forEach(path -> path.toFile().delete());

@@ -213,6 +213,40 @@ public final class BatchRunsTest implements Suite {
             check.contains("batch.json on disk agrees", Files.readString(
                     sandbox.resolve(".oseer/batches/b-stop/batch.json")), "\"stopped\"");
 
+            // Review m8b/m9d: a submitted run refused at the door (the hook set `stopping`
+            // between the loop's check and the launch) goes back to queued, with no log and
+            // no reservation left behind.
+            Files.writeString(file, """
+                    version: 1
+                    parallel: 1
+                    max_role_runs: 50
+                    runs:
+                      - task: hello
+                        project: wt-a
+                      - task: hello
+                        project: wt-b
+                    """);
+            java.util.concurrent.atomic.AtomicBoolean door = new java.util.concurrent.atomic.AtomicBoolean();
+            Map<String, Object> refused = BatchRuns.execute(BatchRuns.parse(file, sandbox), "b-door", sandbox,
+                    new BatchRuns.Launcher() {
+                        @Override
+                        public int launch(Path directory, List<String> argv, Path stdout, Path stderr) throws Exception {
+                            door.set(true);
+                            throw new BatchRuns.BatchStopping();
+                        }
+
+                        @Override
+                        public boolean stopping() { return door.get(); }
+                    });
+            Map<?, ?> first = (Map<?, ?>) ((List<?>) refused.get("runs")).get(0);
+            check.eq("a run refused at the door is queued again", "queued", first.get("state"));
+            check.eq("with the reason", "batch_stopping", first.get("reason"));
+            check.that("and no log path for a file that was never written", !first.containsKey("log"));
+            check.that("and no reservation", !first.containsKey("reserved_role_runs"));
+            check.eq("the next entry was not started", "queued",
+                    ((Map<?, ?>) ((List<?>) refused.get("runs")).get(1)).get("state"));
+            check.eq("the report says it stopped", Boolean.TRUE, refused.get("stopped"));
+
             // The real launcher's refusal and hook lifecycle: suite `batch-launcher`.
 
             // Round-2 minor 6: the batch folder is excluded in the repository it is started

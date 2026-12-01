@@ -61,6 +61,9 @@ public final class BatchRuns {
 
         /** True once the batch is being stopped (Ctrl-C): queued entries are left queued. */
         default boolean stopping() { return false; }
+
+        /** Called once the batch has written its final report, stopped or not. */
+        default void reported() {}
     }
 
     public record Entry(int index, String task, Path project, String baseRef, boolean inPlace) {}
@@ -181,6 +184,17 @@ public final class BatchRuns {
      */
     public static Map<String, Object> execute(Batch batch, String batchId, Path cwd, Launcher launcher)
             throws Exception {
+        try {
+            return executeBatch(batch, batchId, cwd, launcher);
+        } finally {
+            // The Ctrl-C hook waits for this, briefly, so the final batch.json (with
+            // `stopped: true`) reaches disk before the JVM halts.
+            launcher.reported();
+        }
+    }
+
+    private static Map<String, Object> executeBatch(Batch batch, String batchId, Path cwd, Launcher launcher)
+            throws Exception {
         if (!BATCH_ID.matcher(batchId).matches()) {
             throw new IllegalArgumentException("--batch-id must be lowercase letters, digits and dashes, up to 40");
         }
@@ -247,6 +261,12 @@ public final class BatchRuns {
                     // serialising the report while this run is still going.
                     Map<String, Object> result = runOne(entry, String.valueOf(row.get("run_id")), folder, launcher);
                     synchronized (report) {
+                        if ("batch_stopping".equals(result.get("reason"))) {
+                            // Refused at the door: it never ran, so it has no log and holds no
+                            // reservation (the batch is stopping; nothing more is launched).
+                            row.remove("log");
+                            row.remove("reserved_role_runs");
+                        }
                         row.putAll(result);
                         write(reportFile, report);
                     }
@@ -371,8 +391,8 @@ public final class BatchRuns {
     }
 
     /** A launch refused because the batch is stopping. */
-    static final class BatchStopping extends IllegalStateException {
-        BatchStopping() { super("the batch is stopping; not started"); }
+    public static final class BatchStopping extends IllegalStateException {
+        public BatchStopping() { super("the batch is stopping; not started"); }
     }
 
     /** This process's own Java and class path, the same way the dashboard launches runs. */
@@ -394,6 +414,7 @@ public final class BatchRuns {
         private final Set<Process> live = new java.util.HashSet<>();
         private final java.util.concurrent.atomic.AtomicBoolean stopping = new java.util.concurrent.atomic.AtomicBoolean();
         private final Thread hook = new Thread(this::stopAll, "oseer-batch-stop");
+        private final java.util.concurrent.CountDownLatch reported = new java.util.concurrent.CountDownLatch(1);
         private final List<String> command = List.of(
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp",
                 String.join(File.pathSeparator, Stream.of(System.getProperty("java.class.path")
@@ -433,7 +454,17 @@ public final class BatchRuns {
                 }
             }
             all.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
+            // On a real Ctrl-C the JVM halts as soon as this hook returns. Give the batch a
+            // moment to wake up and write its final batch.json, `stopped: true` included.
+            try {
+                reported.await(REPORT_GRACE_MILLIS, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (InterruptedException halting) {
+                Thread.currentThread().interrupt();
+            }
         }
+
+        @Override
+        public void reported() { reported.countDown(); }
 
         @Override
         public int launch(Path directory, List<String> argv, Path stdout, Path stderr) throws Exception {
@@ -474,6 +505,9 @@ public final class BatchRuns {
 
     /** How long a stopped run gets to settle (record the interrupt, release its lease). */
     static final long STOP_GRACE_SECONDS = 5;
+
+    /** How long the Ctrl-C hook waits for the batch to write its final report. */
+    static final long REPORT_GRACE_MILLIS = 2_000;
 
     /**
      * Stops a run and everything it started: vendor CLIs, browsers, gate commands.
