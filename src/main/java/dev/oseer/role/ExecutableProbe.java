@@ -49,9 +49,16 @@ final class ExecutableProbe {
         if (command.contains("/") || command.contains("\\")) {
             return Files.isExecutable(Path.of(command));
         }
+        // A bare name with whitespace or control characters cannot be found on PATH anyway,
+        // and the name is never spliced into shell text: `oseer doctor` probes every loaded
+        // profile, including ones nobody has verified, so a command such as `x; rm -rf ~`
+        // must stay an argument (major 10).
+        if (command.isBlank() || command.chars().anyMatch(c -> Character.isWhitespace(c) || Character.isISOControl(c))) {
+            return false;
+        }
         List<String> probe = Platform.isWindows()
                 ? List.of("where.exe", command)
-                : List.of("sh", "-c", "command -v " + command);
+                : List.of("sh", "-c", "command -v -- \"$1\"", "sh", command);
         try {
             ProcessRunner.Result result = Preconditions.requireNonNull(processes, "processes")
                     .run(probe, Path.of("."), PROBE_TIMEOUT);
