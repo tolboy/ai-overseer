@@ -127,6 +127,9 @@ final class WorkflowEngine {
             String reason = plan.skipReason(stage);
             if (reason == null) reason = secondOpinionSkipReason(stage);
             if (reason != null) {
+                // Not dispatched, so its strict-cap bound is not owed. A second opinion skipped
+                // here was reserved at preflight (round-3 follow-up to #67).
+                budget.forgo(stage.name());
                 progress.line("[" + (index + 1) + "/" + stages.size() + "] "
                         + RunNarration.pad(stage.name(), 10) + "skipped: " + reason);
                 skipped.add(Map.of("stage", stage.name(), "reason", reason));
@@ -332,6 +335,11 @@ final class WorkflowEngine {
         String role = stage.role();
         Map<String, Object> standing = takeReusableVerdict(stage, role);
         if (standing != null) {
+            // A reused verdict is not a dispatch: neither the stage's own bound nor its later
+            // subtasks are owed. Its earlier spend is already in the inherited chain, so
+            // leaving the bound reserved counted the stage twice under a strict cap and
+            // stopped valid continuations as budget_exhausted (round-3 follow-up to #67).
+            budget.forgo(stage.name());
             forgoSubtasks(stage);
             consumeReusableVerdict(stage, role, standing);
             return StageOutcome.Reused.INSTANCE;
