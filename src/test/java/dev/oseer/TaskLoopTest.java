@@ -6981,6 +6981,22 @@ public final class TaskLoopTest implements Suite {
         check.that("so the run does not report a clean audit", !"audit_found_nothing".equals(refused.reason())
                 && !refused.ok());
         check.eq("and nobody wrote", false, Files.exists(sandbox.resolve("review-fix-own-impl.count")));
+
+        // Round-2 major 5: a policy that only reviews high risk still reviews review-fix work,
+        // so the audit finds its reviewer instead of stopping late after the baseline gates.
+        Path highOnly = newProject(sandbox, "review-fix-high");
+        Files.writeString(highOnly.resolve("src/result.txt"), "already on the branch\n");
+        Path highTask = highOnly.resolve(".oseer/tasks/hello.yaml");
+        Files.writeString(highTask, Files.readString(highTask) + "mode: review-fix\nprior_writers: [authorvendor]\n");
+        writeProfiles(home, sandbox, "review-fix-high", 1, 2);
+        Path policy = home.resolve("policy.yaml");
+        Files.writeString(policy, Files.readString(policy).replace("required_for_risk: [medium, high]",
+                "required_for_risk: [high]"));
+        TaskLoop.Outcome audited = loop(highOnly, home, "rf4");
+        check.eq("review-fix is reviewed even when the policy reviews only high risk", "ready_for_human",
+                audited.reason());
+        check.eq("the reader audited and judged the fix", "2",
+                Files.readString(sandbox.resolve("review-fix-high-review.count")).strip());
     }
 
     private TaskLoop.Outcome loop(Path project, Path home, String runId) throws Exception {

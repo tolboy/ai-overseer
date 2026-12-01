@@ -80,7 +80,10 @@ final class WorkflowAdmission {
                     + "; nothing was dispatched.");
             return gap;
         }
-        if ((task.reviewOnly() || task.auditFirst()) && !hasReader) {
+        // The review-fix audit is dispatched to a reviewer stage only (a visual_qa stage
+        // judges the candidate but never audits), so ask exactly what the audit will ask.
+        if ((task.reviewOnly() && !hasReader)
+                || (task.auditFirst() && firstReader(workflow, user, task, reviewByRisk) == null)) {
             // Caught here, in preview and preflight, rather than after the baseline gates
             // have run and the audit finds no reader (audit_reader_unavailable).
             return Map.of("role", "reviewer", "blocked_at", "preflight",
@@ -503,7 +506,8 @@ final class WorkflowAdmission {
     }
 
     private static boolean holds(String condition, TaskSpec.ResolvedTask task, boolean reviewByRisk) {
-        if ("review_required".equals(condition)) return task.reviewOnly() || reviewByRisk;
+        // review-fix is reviewed work whatever the risk rule says: its audit needs a reviewer.
+        if ("review_required".equals(condition)) return task.reviewOnly() || task.auditFirst() || reviewByRisk;
         return Boolean.TRUE.equals(Workflow.conditionHolds(condition, task));
     }
 }

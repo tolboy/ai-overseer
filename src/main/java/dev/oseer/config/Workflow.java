@@ -68,7 +68,7 @@ public record Workflow(List<Stage> stages) {
      */
     public static Boolean conditionHolds(String condition, TaskSpec.ResolvedTask task) {
         return switch (condition) {
-            case "review_required" -> task.reviewOnly() ? Boolean.TRUE : null;
+            case "review_required" -> task.reviewOnly() || task.auditFirst() ? Boolean.TRUE : null;
             case "visual_qa_required" -> task.visualQa().required();
             case "risk_low" -> "low".equals(task.risk());
             case "risk_medium" -> "medium".equals(task.risk());
