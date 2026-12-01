@@ -154,6 +154,101 @@ public final class BatchRunsTest implements Suite {
             Thread.sleep(300);
             check.that("and so is everything it started", grandchildren.stream().noneMatch(ProcessHandle::isAlive));
 
+            // Round-3 major 1: an interrupted worker still gives the run its grace period,
+            // and keeps its interrupt. The child traps SIGTERM and needs ~1 s to settle; a
+            // forced kill would end it with 137 instead of 0.
+            if (!dev.oseer.core.Platform.isWindows()) {
+                Process settling = new ProcessBuilder("sh", "-c",
+                        "trap 'sleep 1; exit 0' TERM; while :; do sleep 0.1; done")
+                        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                        .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+                Thread.sleep(300);
+                Thread.currentThread().interrupt();
+                long started = System.nanoTime();
+                BatchRuns.stopTree(settling);
+                long tookMillis = (System.nanoTime() - started) / 1_000_000;
+                boolean stillInterrupted = Thread.interrupted(); // also clears it for the rest
+                check.that("an interrupted worker keeps its interrupt", stillInterrupted);
+                check.that("the run has stopped", !settling.isAlive());
+                check.that("it was given time to settle (" + tookMillis + " ms)", tookMillis >= 700);
+                check.that("and was not force-killed (exit " + settling.exitValue() + ")",
+                        settling.exitValue() != 137);
+            }
+
+            // Round-3 minor 3: Ctrl-C during a batch. Once the launcher says it is stopping,
+            // the entries that have not started stay queued, and the report says it stopped.
+            Files.writeString(file, """
+                    version: 1
+                    parallel: 1
+                    runs:
+                      - task: hello
+                        project: wt-a
+                      - task: hello
+                        project: wt-b
+                      - task: hello
+                        project: wt-c
+                    """);
+            java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean();
+            AtomicInteger started = new AtomicInteger();
+            Map<String, Object> halted = BatchRuns.execute(BatchRuns.parse(file, sandbox), "b-stop", sandbox,
+                    new BatchRuns.Launcher() {
+                        @Override
+                        public int launch(Path directory, List<String> argv, Path stdout, Path stderr) {
+                            started.incrementAndGet();
+                            stop.set(true); // Ctrl-C arrives while the first run is going
+                            return 130;
+                        }
+
+                        @Override
+                        public boolean stopping() { return stop.get(); }
+                    });
+            List<?> haltedRows = (List<?>) halted.get("runs");
+            check.eq("only the run already going was started", 1, started.get());
+            check.eq("the rest stay queued", List.of("queued", "queued"), List.of(
+                    ((Map<?, ?>) haltedRows.get(1)).get("state"), ((Map<?, ?>) haltedRows.get(2)).get("state")));
+            check.that("and are not reported as launch failures",
+                    haltedRows.stream().noneMatch(row -> "launch_failed".equals(((Map<?, ?>) row).get("reason"))));
+            check.eq("the report says the batch stopped", Boolean.TRUE, halted.get("stopped"));
+            check.eq("and is not ok", false, halted.get("ok"));
+            check.contains("batch.json on disk agrees", Files.readString(
+                    sandbox.resolve(".oseer/batches/b-stop/batch.json")), "\"stopped\"");
+
+            // Review m8b/m9d: a submitted run refused at the door (the hook set `stopping`
+            // between the loop's check and the launch) goes back to queued, with no log and
+            // no reservation left behind.
+            Files.writeString(file, """
+                    version: 1
+                    parallel: 1
+                    max_role_runs: 50
+                    runs:
+                      - task: hello
+                        project: wt-a
+                      - task: hello
+                        project: wt-b
+                    """);
+            java.util.concurrent.atomic.AtomicBoolean door = new java.util.concurrent.atomic.AtomicBoolean();
+            Map<String, Object> refused = BatchRuns.execute(BatchRuns.parse(file, sandbox), "b-door", sandbox,
+                    new BatchRuns.Launcher() {
+                        @Override
+                        public int launch(Path directory, List<String> argv, Path stdout, Path stderr) throws Exception {
+                            door.set(true);
+                            throw new BatchRuns.BatchStopping();
+                        }
+
+                        @Override
+                        public boolean stopping() { return door.get(); }
+                    });
+            Map<?, ?> first = (Map<?, ?>) ((List<?>) refused.get("runs")).get(0);
+            check.eq("a run refused at the door is queued again", "queued", first.get("state"));
+            check.eq("with the reason", "batch_stopping", first.get("reason"));
+            check.that("and no log path for a file that was never written", !first.containsKey("log"));
+            check.that("and no reservation", !first.containsKey("reserved_role_runs"));
+            check.eq("the next entry was not started", "queued",
+                    ((Map<?, ?>) ((List<?>) refused.get("runs")).get(1)).get("state"));
+            check.eq("the report says it stopped", Boolean.TRUE, refused.get("stopped"));
+
+            // The real launcher's refusal and hook lifecycle: suite `batch-launcher`.
+
             // Round-2 minor 6: the batch folder is excluded in the repository it is started
             // from, even when no entry runs there (here none runs at all).
             Path home = sandbox.resolve("home-repo");

@@ -19,6 +19,14 @@ public final class AuditBriefTest implements Suite {
     @Override public String name() { return "audit-brief"; }
 
     @Override public void run(Check check) throws Exception {
+        // Round-3 nit 5: the preparation summary must not say review is not required above a
+        // review-fix audit that will run.
+        check.contains("review-fix requires a review whatever the risk table says",
+                PreparationContextBuilder.riskLine("medium", false, true), "review is required by mode review-fix");
+        check.contains("an ordinary medium task under required_for_risk [high] is not reviewed",
+                PreparationContextBuilder.riskLine("medium", false, false), "review is not required");
+        check.contains("a risk the table names is reviewed", PreparationContextBuilder.riskLine("high", true, false),
+                "Risk: high — review is required.");
         Path root = Files.createTempDirectory("oseer-audit-brief-").toRealPath();
         RepairBrief.Audit clean = audit(root, "clean.json", Map.of("verdict", "approve",
                 "summary", "## Overview\nAll good.\n## Notes\nNothing to repair.", "findings", List.of()));

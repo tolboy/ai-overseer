@@ -730,3 +730,24 @@ oseer doctor
 reports the Java runtime, which profiles load and which are eligible, the effective workflow
 chain, Orca readiness, and `argument_encoding`. It is the first thing to paste into a bug
 report.
+
+`user_config.profile_warnings` names profile settings that run but make a run less
+predictable: `model_unset` (no `model:`, so reports show the model as unknown),
+`command_not_on_path` (a bare `command` this process cannot find) and, at level `info`,
+`command_path_relative` (a bare `command` this process finds, which a process with another
+PATH may not). Pin an absolute path to clear the last two.
+
+`verified_on` records that a probe passed on a date, not that the CLI starts today. To ask:
+
+```text
+oseer doctor --live                         # <command> --version for each CLI profile, 15 s each
+oseer doctor --live --probe --profile grok-review   # the profile's own verification.probe
+```
+
+`--live` runs each distinct CLI command once with `--version` (no prompt, no model call),
+reports `ok`/`failed` per profile under `live.profiles`, and turns `ok` false only when a
+profile the policy routes to fails. `--probe` runs each declared `verification.probe` (a
+real, minimal call through the vendor's own CLI) instead, bounded by `--live-timeout`
+(default 180 s); it never stamps, and its transcript goes to `~/.oseer/verification/live/`.
+API, harness, local and Orca profiles are listed as `skipped` and never called; registered
+credential variables are removed from the child's environment and output is redacted.

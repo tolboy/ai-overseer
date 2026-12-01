@@ -6,7 +6,7 @@ import dev.oseer.testing.Suite;
 import java.util.List;
 import java.util.Map;
 
-/** #39: doctor names profiles whose model is unpinned or whose bare command this process cannot find. */
+/** #39: doctor names profiles whose model is unpinned or whose command is resolved on PATH. */
 public final class ProfileWarningsTest implements Suite {
     @Override public String name() { return "profile-warnings"; }
 
@@ -28,12 +28,18 @@ public final class ProfileWarningsTest implements Suite {
         List<Map<String, Object>> warnings = ProfileWarnings.of(
                 List.of(pinned, unpinned, absolute, missing, local),
                 profile -> !profile.command().equals("no-such-cli"));
-        check.eq("one warning per problem", 2, warnings.size());
-        check.eq("an unpinned model is named", "unpinned", warnings.get(0).get("profile"));
-        check.eq("with its code", "model_unset", warnings.get(0).get("code"));
-        check.eq("a bare command this process cannot find is named", "missing", warnings.get(1).get("profile"));
-        check.eq("with its code", "command_not_on_path", warnings.get(1).get("code"));
-        check.contains("and the way out", String.valueOf(warnings.get(1).get("message")), "absolute path");
+        check.eq("one warning per problem", 4, warnings.size());
+        check.eq("a bare command that is found is still named", "pinned", warnings.get(0).get("profile"));
+        check.eq("as path-relative", "command_path_relative", warnings.get(0).get("code"));
+        check.eq("at the advice level", "info", warnings.get(0).get("level"));
+        check.eq("a missing model is a warning", "warning", warnings.get(1).get("level"));
+        check.contains("with the way out", String.valueOf(warnings.get(0).get("message")), "absolute path");
+        check.eq("an unpinned model is named", "unpinned", warnings.get(1).get("profile"));
+        check.eq("with its code", "model_unset", warnings.get(1).get("code"));
+        check.eq("and its bare command too", "command_path_relative", warnings.get(2).get("code"));
+        check.eq("a bare command this process cannot find is named", "missing", warnings.get(3).get("profile"));
+        check.eq("with its code", "command_not_on_path", warnings.get(3).get("code"));
+        check.contains("and the way out", String.valueOf(warnings.get(3).get("message")), "absolute path");
         check.eq("an absolute command is never probed on PATH", List.of(),
                 ProfileWarnings.of(List.of(absolute), profile -> false));
         check.eq("an HTTP runner needs no model or command warning", List.of(),

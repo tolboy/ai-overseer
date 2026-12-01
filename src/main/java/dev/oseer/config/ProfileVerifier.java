@@ -83,6 +83,17 @@ public final class ProfileVerifier {
      */
     public Probe run(Profile profile, Path home, Duration timeout, Path worktree)
             throws IOException, InterruptedException {
+        return run(profile, home, timeout, worktree, home.resolve("verification"));
+    }
+
+    /**
+     * @param transcripts where the probe transcript is written. Verification keeps it in
+     *                    {@code <home>/verification}, beside the stamp it supports;
+     *                    {@code oseer doctor --live --probe} writes elsewhere so a liveness
+     *                    check never replaces the transcript a stamp was based on (#39).
+     */
+    public Probe run(Profile profile, Path home, Duration timeout, Path worktree, Path transcripts)
+            throws IOException, InterruptedException {
         if (profile.harness() != null) {
             if(profile.harnessExecutable()!=null)
                 return new HarnessProfileVerifier().run(profile,home,timeout,worktree);
@@ -123,7 +134,7 @@ public final class ProfileVerifier {
             result = processes.withoutEnvironment(connectionVariables).run(shell(command), home, timeout, 256 * 1024);
         }
 
-        Path directory = home.resolve("verification");
+        Path directory = transcripts;
         Files.createDirectories(directory);
         Path transcript = directory.resolve(profile.name() + ".txt");
         Files.writeString(transcript, """

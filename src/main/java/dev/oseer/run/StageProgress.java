@@ -261,7 +261,9 @@ final class StageProgress {
                 VisualQaRunner.Outcome visual = wrapped.outcome();
                 line.append(visual.ok() ? "ok" : "FAILED ").append("  ").append(Progress.elapsed(millis));
                 Object images = visual.data() == null ? null : visual.data().get("image_evidence");
-                if (images instanceof List<?> shots) line.append("   ").append(shots.size()).append(" screenshot(s)");
+                if (images instanceof List<?>) {
+                    line.append("   ").append(VisualQaRunner.screenshotCount(images)).append(" screenshot(s)");
+                }
                 if (!visual.ok()) {
                     line.append("   ").append(visual.code());
                     Object message = visual.data() == null ? null : visual.data().get("message");

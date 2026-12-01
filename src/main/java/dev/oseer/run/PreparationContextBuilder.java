@@ -221,8 +221,9 @@ final class PreparationContextBuilder {
         body.append("After this contract is accepted, Overseer runs the workflow below. ");
         body.append("A named check is not the only acceptance when a judging stage will run: ");
         body.append("those stages read the candidate and can object to its content.\n\n");
-        body.append("Risk: ").append(risk).append(reviewByRisk
-                ? " — review is required.\n" : " — review is not required.\n");
+        // review-fix audits the branch with a reviewer whatever the risk table says, so the
+        // summary line must not deny the review listed just below it (round-3 follow-up to #67).
+        body.append(riskLine(risk, reviewByRisk, task != null && task.auditFirst()));
         for (Workflow.Stage stage : workflow.stages()) {
             if ("implementer".equals(stage.role()) && stage.onFindings() == null
                     && stage.kind() == Workflow.Kind.ROLE) {
@@ -236,6 +237,13 @@ final class PreparationContextBuilder {
             body.append('\n');
         }
         return body.toString();
+    }
+
+    /** The summary line above the stage list; agrees with {@code review_required} below it. */
+    static String riskLine(String risk, boolean reviewByRisk, boolean auditFirst) {
+        return "Risk: " + risk + (reviewByRisk ? " — review is required.\n"
+                : auditFirst ? " — review is required by mode review-fix.\n"
+                : " — review is not required.\n");
     }
 
     private static String stageWillNotRun(Workflow.Stage stage, UserConfig user,
