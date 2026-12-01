@@ -530,6 +530,14 @@ public final class StatusCommandTest implements Suite {
         Files.createDirectories(deadDir);
         Files.writeString(deadDir.resolve("run.json"), Json.writePretty(dead));
 
+        // Died mid-gate: a step folder with no gate report yet (major 9).
+        Map<String, Object> deadGate = new LinkedHashMap<>(dead);
+        deadGate.put("run_id", "run-gate");
+        Path deadGateDir = project.resolve(".oseer/runs/run-gate");
+        Files.createDirectories(deadGateDir);
+        Files.createDirectories(project.resolve(".oseer/runs/run-gate--gates-0"));
+        Files.writeString(deadGateDir.resolve("run.json"), Json.writePretty(deadGate));
+
         Map<String, Object> done = new LinkedHashMap<>(live);
         done.put("run_id", "run-done");
         Path doneDir = project.resolve(".oseer/runs/run-done");
@@ -568,6 +576,10 @@ public final class StatusCommandTest implements Suite {
         var settled = dev.oseer.cli.ActiveRuns.waitFor(project, new String[] {"wait", "run-dead"});
         check.eq("wait on a run whose controller died returns at once", 0, settled.exit());
         check.eq("with the state it ended in", "no_summary", settled.report().get("state"));
+        var diedMidGate = dev.oseer.cli.ActiveRuns.waitFor(project,
+                new String[] {"wait", "--timeout-minutes", "0", "run-gate"});
+        check.eq("wait on a run whose controller died mid-gate returns at once", 0, diedMidGate.exit());
+        check.eq("and says the controller stopped", "controller_stopped", diedMidGate.report().get("state"));
         var finished = dev.oseer.cli.ActiveRuns.waitFor(project, new String[] {"wait", "run-done"});
         check.eq("wait on a finished run exits 0", 0, finished.exit());
         check.eq("wait on a missing run exits 2", 2,
