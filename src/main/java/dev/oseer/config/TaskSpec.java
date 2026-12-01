@@ -130,6 +130,10 @@ public record TaskSpec(
      */
     public static List<Subtask> orderSubtasks(List<Subtask> written, ConfigException.Collector collector) {
         if (written.isEmpty()) return List.of();
+        if (written.size() == 1) {
+            // Same 2..8 range the planner drafts: one step is the goal itself, not a split.
+            collector.add("subtasks must list 2 to " + MAX_SUBTASKS + " steps; one step is just the goal");
+        }
         if (written.size() > MAX_SUBTASKS) {
             collector.add("subtasks may list at most " + MAX_SUBTASKS + ", got " + written.size());
             return List.of();

@@ -196,6 +196,8 @@ public final class TaskModeTest implements Suite {
                   - id: a
                     goal: x
                     depends_on: [ghost]"""), "g.yaml"));
+        check.rejects("a single subtask is not a split", "2 to 8 steps",
+                () -> TaskSpec.parse(task("subtasks:\n  - id: a\n    goal: x"), "one.yaml"));
         check.rejects("a duplicate id is refused", "listed twice", () -> TaskSpec.parse(task("""
                 subtasks:
                   - id: a
