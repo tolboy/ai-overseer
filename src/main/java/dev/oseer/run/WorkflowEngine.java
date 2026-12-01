@@ -332,6 +332,7 @@ final class WorkflowEngine {
         String role = stage.role();
         Map<String, Object> standing = takeReusableVerdict(stage, role);
         if (standing != null) {
+            forgoSubtasks(stage);
             consumeReusableVerdict(stage, role, standing);
             return StageOutcome.Reused.INSTANCE;
         }
@@ -342,10 +343,14 @@ final class WorkflowEngine {
         StageOutcome.Role result;
         Path continuationContext = "implementer".equals(role) && attempt == 0 && !dryRun
                 && !task.subtasks().isEmpty() ? contextFor(stage) : null;
+        boolean splitDispatch = "implementer".equals(role) && attempt == 0 && !dryRun
+                && !task.subtasks().isEmpty() && continuationContext == null;
+        // A single dispatch of a split stage (a continuation, a fix round) does not owe the
+        // later subtasks a strict cap reserved for the first pass.
+        if ("implementer".equals(role) && !splitDispatch && !dryRun) forgoSubtasks(stage);
         if (visualReview) {
             result = new StageOutcome.Role(checks.visualReview(stage, attempt, roles, avoid, budget));
-        } else if ("implementer".equals(role) && attempt == 0 && !dryRun
-                && !task.subtasks().isEmpty() && continuationContext == null) {
+        } else if (splitDispatch) {
             result = runSubtasks(stage, avoid);
         } else {
             String evidenceRunId = StageIds.stageRunId(runId, workflow, stage, attempt);
@@ -412,9 +417,17 @@ final class WorkflowEngine {
             if (!outcome.ok()) break;
             finishedIds.add(subtask.id());
         }
+        // A failed subtask ends the chain: the ones after it are not dispatched, nor owed.
+        forgoSubtasks(stage);
         summary.put("subtasks_completed", List.copyOf(finishedIds));
         summary.put("subtasks_total", (long) plan.size());
         return last;
+    }
+
+    private void forgoSubtasks(Workflow.Stage stage) {
+        for (int number = 2; number <= task.subtasks().size(); number++) {
+            budget.forgo(WorkflowAdmission.subtaskStage(stage, number));
+        }
     }
 
     /**
@@ -434,7 +447,11 @@ final class WorkflowEngine {
             }
         }
         if (reader == null) throw new StopException("audit_reader_unavailable");
-        if (carried != null && carried.fromRunId() != null) return null;
+        if (carried != null && carried.fromRunId() != null) {
+            // The run this continues already audited; its reserved bound is not owed again.
+            budget.forgo(WorkflowAdmission.AUDIT_STAGE);
+            return null;
+        }
         progress.line("[audit] " + RunNarration.pad(reader.name(), 10)
                 + "reads the existing branch before anybody writes");
         if (dryRun) return null;
