@@ -5,8 +5,10 @@ import dev.oseer.config.Profile;
 import dev.oseer.config.ProfileVerifier;
 import dev.oseer.config.UserConfig;
 import dev.oseer.core.OseerLog;
+import dev.oseer.execution.DirectCliExecutor;
 import dev.oseer.process.ProcessRunner;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -35,7 +37,8 @@ import java.util.Set;
  * vendors may only be used through their CLI), a harness profile, a local HTTP runner, and
  * Orca. They are listed as {@code skipped} with the reason. The argv is fixed — the command
  * and {@code --version} — so no login or logout flow can be reached; registered credential
- * variables are removed from the child's environment, and output is redacted and clipped.</p>
+ * variables are removed from the child's environment at both depths (nothing is started when
+ * they cannot be listed), and output is redacted and clipped.</p>
  */
 final class DoctorLive {
     static final Duration VERSION_TIMEOUT = Duration.ofSeconds(15);
@@ -51,6 +54,15 @@ final class DoctorLive {
 
     record Options(boolean live, boolean probe, Duration timeout, Set<String> only) {
         static Options parse(String[] args) {
+            Set<String> only = new LinkedHashSet<>();
+            for (int index = 0; index < args.length; index++) {
+                if (!"--profile".equals(args[index]) && !"--live-timeout".equals(args[index])) continue;
+                if (index + 1 >= args.length || args[index + 1].startsWith("--")) {
+                    throw new IllegalArgumentException(args[index] + " needs a value");
+                }
+                if ("--profile".equals(args[index])) only.add(args[index + 1]);
+                index++;
+            }
             boolean probe = CliOptions.hasFlag(args, "--probe");
             boolean live = CliOptions.hasFlag(args, "--live") || probe;
             Duration timeout = probe ? PROBE_TIMEOUT : VERSION_TIMEOUT;
@@ -67,10 +79,6 @@ final class DoctorLive {
                 }
                 timeout = Duration.ofSeconds(seconds);
             }
-            Set<String> only = new LinkedHashSet<>();
-            for (int index = 0; index + 1 < args.length; index++) {
-                if ("--profile".equals(args[index])) only.add(args[++index]);
-            }
             return new Options(live, probe, timeout, only);
         }
     }
@@ -78,36 +86,71 @@ final class DoctorLive {
     private DoctorLive() {}
 
     static Prober defaultProber(ProcessRunner processes, Set<String> strippedVariables) {
+        // Both depths launch through the stripped runner: earlier explicit overrides of a
+        // credential variable are dropped too, not only the inherited value.
         ProcessRunner child = processes.withoutEnvironmentAndOverrides(strippedVariables);
         return new Prober() {
             @Override
             public ProcessRunner.Result version(List<String> argv, Path directory, Duration timeout) throws Exception {
-                return child.run(argv, directory, timeout, 16 * 1024);
+                List<String> resolved = new ArrayList<>(argv);
+                // Windows does not find an npm .cmd shim by its bare name; runs resolve it the
+                // same way, so doctor must not call a working CLI broken.
+                resolved.set(0, DirectCliExecutor.resolveExecutable(argv.get(0), directory));
+                return child.run(resolved, directory, timeout, 16 * 1024);
             }
 
             @Override
             public ProfileVerifier.Probe probe(Profile profile, Path home, Duration timeout, Path transcripts)
                     throws Exception {
-                return new ProfileVerifier(processes).run(profile, home, timeout, Path.of("."), transcripts);
+                return new ProfileVerifier(child).run(profile, home, timeout, home, transcripts);
             }
         };
     }
 
+    /**
+     * Launches nothing. Used when the credential variables cannot be listed: a child that
+     * might inherit an unlisted key is not started (fails closed).
+     */
+    static Prober refusingProber(String reason) {
+        return new Prober() {
+            @Override
+            public ProcessRunner.Result version(List<String> argv, Path directory, Duration timeout) {
+                throw new IllegalStateException(reason);
+            }
+
+            @Override
+            public ProfileVerifier.Probe probe(Profile profile, Path home, Duration timeout, Path transcripts) {
+                throw new IllegalStateException(reason);
+            }
+        };
+    }
+
+    /** The prober doctor uses: the default one, or a refusing one when credentials can't be listed. */
+    static Prober proberFor(UserConfig user, ProcessRunner processes) {
+        try {
+            return defaultProber(processes, credentialVariables(user));
+        } catch (IOException unreadable) {
+            return refusingProber("cannot list registered credential variables (a connection file under "
+                    + "connections/ is unreadable), so no CLI was started; fix it and run doctor again");
+        }
+    }
+
     /** Registered credential variables, which a probe's child process must not inherit. */
-    static Set<String> credentialVariables(UserConfig user) {
+    static Set<String> credentialVariables(UserConfig user) throws IOException {
         Set<String> names = new LinkedHashSet<>();
         user.connections().values().forEach(connection -> {
             if (connection.apiKeyEnv() != null) names.add(connection.apiKeyEnv());
         });
-        try {
-            names.addAll(new ConnectionStore(user.home()).registeredApiKeyEnvVariables());
-        } catch (Exception unreadable) {
-            // The configured connections above are still removed.
-        }
+        names.addAll(new ConnectionStore(user.home()).registeredApiKeyEnvVariables());
         return names;
     }
 
     static Map<String, Object> run(UserConfig user, Options options, Prober prober) {
+        for (String name : options.only()) {
+            if (!user.profiles().containsKey(name)) {
+                throw new IllegalArgumentException("doctor --profile: no profile named '" + name + "'");
+            }
+        }
         Set<String> roster = rosterProfiles(user);
         List<Map<String, Object>> rows = new ArrayList<>();
         Map<String, Map<String, Object>> byCommand = new HashMap<>();
@@ -175,10 +218,12 @@ final class DoctorLive {
         if ("orca".equals(profile.runner())) return "orca runner: see `oseer check`";
         String command = profile.command();
         if (command == null || command.isBlank()) return "no command";
-        if (command.chars().anyMatch(c -> Character.isWhitespace(c) || Character.isISOControl(c))) {
-            // Never spliced into a shell, and not run as one argument either: such a value is
-            // not an executable name (see ExecutableProbe).
-            return "command contains whitespace or control characters; not run";
+        if (command.chars().anyMatch(Character::isISOControl)) return "command contains control characters; not run";
+        boolean path = command.contains("/") || command.contains("\\");
+        if (!path && command.chars().anyMatch(Character::isWhitespace)) {
+            // A bare name with a space is not an executable name (see ExecutableProbe). A pinned
+            // path may contain spaces (C:\Program Files\...): it is one argv element, never a shell.
+            return "command contains whitespace; not run";
         }
         return null;
     }
@@ -213,8 +258,10 @@ final class DoctorLive {
             row.put("output", firstLine(probe.stdoutTail()));
             if (!probe.ok()) {
                 row.put("error", probe.timedOut() ? "no answer within " + timeout.toSeconds() + "s"
+                        : probe.exitCode() != 0
+                                ? (firstLine(probe.stderrTail()).isEmpty() ? "exit " + probe.exitCode() : firstLine(probe.stderrTail()))
                         : !probe.answerFound() ? "the answer did not contain the expected text"
-                        : firstLine(probe.stderrTail()).isEmpty() ? "exit " + probe.exitCode() : firstLine(probe.stderrTail()));
+                        : "exit " + probe.exitCode());
             }
             if (probe.transcript() != null) row.put("transcript", probe.transcript().toString());
         } catch (Exception failure) {

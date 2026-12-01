@@ -33,8 +33,11 @@ final class DoctorReport {
     static Map<String, Object> inspect(Path directory, ProcessRunner processes, DoctorLive.Options live)
             throws Exception {
         UserConfig loaded = UserConfig.load();
-        return inspect(directory, processes, live, loaded,
-                DoctorLive.defaultProber(processes, DoctorLive.credentialVariables(loaded)));
+        // Built only when asked for, so plain doctor still reports an unreadable connection
+        // under user_config instead of failing here.
+        DoctorLive.Prober prober = live.live() ? DoctorLive.proberFor(loaded, processes)
+                : DoctorLive.refusingProber("not live");
+        return inspect(directory, processes, live, loaded, prober);
     }
 
     static Map<String, Object> inspect(Path directory, ProcessRunner processes, DoctorLive.Options live,

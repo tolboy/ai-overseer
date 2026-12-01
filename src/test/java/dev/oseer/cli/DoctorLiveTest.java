@@ -93,6 +93,18 @@ public final class DoctorLiveTest implements Suite {
                     String.valueOf(row(probes, "codex-review").get("note")), "--version");
             check.eq("and is asked for its version", List.of(List.of("/opt/fake/codex", "--version")), prober.versionCalls);
 
+            prober.probeFailing = true;
+            Map<String, Object> failedProbe = DoctorLive.run(user, DoctorLive.Options.parse(
+                    new String[] {"doctor", "--probe", "--profile", "grok-review"}), prober);
+            check.eq("a probe that exits non-zero reports its own error, not the missing answer",
+                    "auth failed", row(failedProbe, "grok-review").get("error"));
+            prober.probeFailing = false;
+            check.rejects("an unknown --profile is an error", "no profile named 'nope'", () -> DoctorLive.run(user,
+                    DoctorLive.Options.parse(new String[] {"doctor", "--live", "--profile", "nope"}), prober));
+            check.rejects("a trailing --profile needs a value", "--profile needs a value",
+                    () -> DoctorLive.Options.parse(new String[] {"doctor", "--live", "--profile"}));
+            check.rejects("so does --live-timeout", "--live-timeout needs a value",
+                    () -> DoctorLive.Options.parse(new String[] {"doctor", "--live-timeout", "--probe"}));
             check.rejects("the bound is checked", "1..600", () -> DoctorLive.Options.parse(
                     new String[] {"doctor", "--live", "--live-timeout", "0"}));
             check.eq("plain doctor does not probe", false,
@@ -107,6 +119,15 @@ public final class DoctorLiveTest implements Suite {
                     DoctorLive.Options.parse(new String[] {"doctor"}), user, failingRoster());
             check.that("without --live nothing is probed", !plain.containsKey("live"));
 
+            Files.writeString(home.resolve("connections").resolve("broken.yaml"), "{{{ not a connection\n");
+            DoctorLive.Prober refusing = DoctorLive.proberFor(user, new ProcessRunner());
+            Map<String, Object> closed = DoctorLive.run(user, DoctorLive.Options.parse(new String[] {"doctor", "--live"}), refusing);
+            check.eq("an unreadable connection file starts no CLI (fails closed)", "failed", row(closed, "codex-review").get("status"));
+            check.contains("and says why", String.valueOf(row(closed, "codex-review").get("error")), "no CLI was started");
+            check.eq("which fails doctor", false, closed.get("ok"));
+            Files.delete(home.resolve("connections").resolve("broken.yaml"));
+
+            spacedCommands(check);
             realVersionProbe(check, home);
             check.eq("first line is redacted and clipped", "token [redacted]",
                     DoctorLive.firstLine("\n  token sk-abcdefghijklmnopqrstuvwxyz0123456789\nsecond"));
@@ -133,8 +154,37 @@ public final class DoctorLiveTest implements Suite {
             check.eq("a real CLI answers --version", "ok", row.get("status"));
             check.eq("with its version line, and no registered credential in its environment",
                     "fake-cli 2.0 key=none", row.get("output"));
+            Path probeCli = real.resolve("probe-cli.sh");
+            Files.writeString(probeCli, "#!/bin/sh\necho \"pong key=${FAKE_DOCTOR_KEY:-none}\"\n");
+            probeCli.toFile().setExecutable(true);
+            profile(real, "probed", "google", probeCli.toString(),
+                    "verification:\n  probe: \"" + probeCli + " hi\"\n  expect: \"pong\"\n");
+            Map<String, Object> probed = DoctorLive.run(UserConfig.load(real), DoctorLive.Options.parse(
+                    new String[] {"doctor", "--probe", "--profile", "probed"}),
+                    DoctorLive.defaultProber(processes, Set.of("FAKE_DOCTOR_KEY")));
+            check.eq("a real --probe passes", "ok", row(probed, "probed").get("status"));
+            check.eq("and its child does not get the overridden credential either",
+                    "pong key=none", row(probed, "probed").get("output"));
         } finally {
             deleteTree(real);
+        }
+    }
+
+    /** A pinned path may contain spaces (C:\\Program Files); a bare name with one is not a command. */
+    private static void spacedCommands(Check check) throws Exception {
+        Path spaced = Files.createTempDirectory("oseer-doctor-live-spaced-");
+        try {
+            Files.createDirectories(spaced.resolve("profiles"));
+            profile(spaced, "pinned", "google", "/opt/Program Files/agy", "");
+            profile(spaced, "bare", "google", "my agy", "");
+            FakeProber prober = new FakeProber();
+            Map<String, Object> report = DoctorLive.run(UserConfig.load(spaced),
+                    DoctorLive.Options.parse(new String[] {"doctor", "--live"}), prober);
+            check.eq("a pinned path with a space is probed", "ok", row(report, "pinned").get("status"));
+            check.eq("as one argv element", List.of(List.of("/opt/Program Files/agy", "--version")), prober.versionCalls);
+            check.eq("a bare name with a space is skipped", "skipped", row(report, "bare").get("status"));
+        } finally {
+            deleteTree(spaced);
         }
     }
 
@@ -150,6 +200,7 @@ public final class DoctorLiveTest implements Suite {
         final List<Path> transcripts = new ArrayList<>();
         final List<String> failing = new ArrayList<>();
         final List<String> timingOut = new ArrayList<>();
+        boolean probeFailing;
 
         @Override
         public ProcessRunner.Result version(List<String> argv, Path directory, Duration timeout) {
@@ -168,6 +219,10 @@ public final class DoctorLiveTest implements Suite {
         public ProfileVerifier.Probe probe(Profile profile, Path home, Duration timeout, Path transcripts) {
             probeCalls.add(profile.name());
             this.transcripts.add(transcripts);
+            if (probeFailing) {
+                return new ProfileVerifier.Probe(false, profile.verificationProbe(), 1, false, "", "auth failed",
+                        null, List.of(), "pong", false);
+            }
             return new ProfileVerifier.Probe(true, profile.verificationProbe(), 0, false, "pong", "",
                     transcripts.resolve(profile.name() + ".txt"), List.of(), "pong", true);
         }
