@@ -67,6 +67,8 @@ final class WorkflowEngine {
 
     private String deferredFindingsStop;
     private int attempt;
+    /** #31: the audit's findings, handed to the implementer's first dispatch. */
+    private Path auditContext;
 
     WorkflowEngine(WorkflowPlan plan, CandidateBaseline baseline, WorkflowEvidence evidence,
                    RunBudget budget, RoleRunner roles, WorkflowChecks checks, StageProgress progress)
@@ -119,6 +121,7 @@ final class WorkflowEngine {
     void run() throws Exception {
         escalation.requireAvailable();
         List<Workflow.Stage> stages = workflow.stages();
+        if (task.auditFirst()) auditContext = audit();
         for (int index = 0; index < stages.size(); index++) {
             Workflow.Stage stage = stages.get(index);
             String reason = plan.skipReason(stage);
@@ -346,8 +349,10 @@ final class WorkflowEngine {
             result = runSubtasks(stage, avoid);
         } else {
             String evidenceRunId = StageIds.stageRunId(runId, workflow, stage, attempt);
+            Path context = "implementer".equals(role) && attempt == 0 && auditContext != null
+                    ? auditContext : contextFor(stage);
             result = new StageOutcome.Role(roles.run(loaded, user, role, evidenceRunId,
-                    avoid, contextFor(stage), List.of(), dryRun, workflow.rotationPositionOf(stage)));
+                    avoid, context, List.of(), dryRun, workflow.rotationPositionOf(stage)));
             RoleRunner.Outcome outcome = result.outcome();
             StepRecord.record(steps, budget, role, attempt, outcome, stage.name());
             if (StageIds.isDedicated(runId, evidenceRunId) && outcome.report() != null) {
@@ -407,6 +412,53 @@ final class WorkflowEngine {
         summary.put("subtasks_completed", List.copyOf(finishedIds));
         summary.put("subtasks_total", (long) plan.size());
         return last;
+    }
+
+    /**
+     * #31, {@code mode: review-fix}: the first reviewer stage reads the branch as it stands,
+     * before anybody writes, and its findings become the implementer's first brief. The
+     * readers that later judge the fix are the workflow's own, unchanged. An audit with
+     * nothing to repair stops before a writer is paid ({@code audit_found_nothing}); a
+     * continuation does not audit again, because the run it continues already did.
+     */
+    private Path audit() throws Exception {
+        Workflow.Stage reader = null;
+        for (Workflow.Stage stage : workflow.stages()) {
+            if (stage.kind() == Workflow.Kind.ROLE && "reviewer".equals(stage.role())
+                    && plan.skipReason(stage) == null) {
+                reader = stage;
+                break;
+            }
+        }
+        if (reader == null) throw new StopException("audit_reader_unavailable");
+        if (carried != null && carried.fromRunId() != null) return null;
+        progress.line("[audit] " + RunNarration.pad(reader.name(), 10)
+                + "reads the existing branch before anybody writes");
+        if (dryRun) return null;
+        roles.atStage("audit");
+        budget.dispatching(reader.name());
+        String evidenceRunId = StageIds.stepRunId(runId, "audit", 0);
+        RoleRunner.Outcome outcome = roles.run(loaded, user, reader.role(), evidenceRunId,
+                candidateWriters.readersAvoid(), null, List.of(), false, 0);
+        StepRecord.record(steps, budget, reader.role(), 0, outcome, "audit");
+        Map<String, Object> row = steps.getLast();
+        row.put("audit", true);
+        row.put("evidence_dir", evidenceRunId);
+        if (outcome.report() != null) row.put("report", outcome.report().toString());
+        stampFingerprint();
+        baseline.requireUnchangedContract(loaded);
+        if (!outcome.ok()) throw new StopException(RunFailurePolicy.reasonFor(outcome, "reviewer_failed"));
+        String brief = RepairBrief.reviewContext(loaded.root(), outcome, reviews.repairSeverities(),
+                task.manualVerification(), task.acceptanceEvidence().recordsRealAcceptance());
+        long findings = brief.lines().filter(line -> line.startsWith("## ")).count();
+        summary.put("audit_findings", findings);
+        if (findings == 0) {
+            progress.line("      the audit found nothing to repair; no writer is dispatched");
+            throw new StopException("audit_found_nothing");
+        }
+        return RepairBrief.writeContext(ledger, 0, "audit",
+                "# Audit of the existing branch\n\nAn independent reader reviewed this branch as it "
+                        + "stands, before any change in this run. Repair what it found.\n\n" + brief);
     }
 
     private void recordReader(Workflow.Stage stage, RoleRunner.Outcome outcome) {

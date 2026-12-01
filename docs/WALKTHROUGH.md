@@ -276,6 +276,12 @@ have read, with `objecting_stages` naming who objected. Machine gates still run 
 checks on the branch. Each reader gets its own finding history. Reports keep both the
 stage-scoped identifier and the ID the reader supplied, so two readers can both use `F1`.
 
+To have the findings repaired in the same run, use `mode: review-fix` instead: the first
+reviewer stage audits the branch before anybody writes, the implementer's first brief is that
+audit (`context/fix-0-audit.md`), and the workflow's readers then judge the fix as usual. A
+clean audit stops as `audit_found_nothing` without paying a writer. The dashboard's next-run
+editor offers both modes.
+
 A single reading works the same way: `oseer role reviewer review-pr-72 --use grok-review`
 picks the profile for that one dispatch (it need not be on the roster) and honours the task's
 `prior_writers`. API readers get the diff without whole files when the change is too big for

@@ -128,6 +128,10 @@
                                              branch: writing stages are skipped, no fix
                                              round runs, every reader runs, and the
                                              authors come from prior_writers
+                                             mode: review-fix audits the branch with the
+                                             first reviewer stage before anybody writes,
+                                             then repairs what it found; nothing found
+                                             stops as audit_found_nothing
                                              --use <stage>=<profile>  pin a profile for one
                                              stage this run (review-second=claude-review).
                                              Filtered by the roster's independence rule

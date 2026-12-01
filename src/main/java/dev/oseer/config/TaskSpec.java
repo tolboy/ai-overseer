@@ -55,8 +55,13 @@ public record TaskSpec(
      *             even after an earlier one objected, and the run stops at the human gate
      *             with all of their findings. Requires `prior_writers`, because the vendors
      *             that wrote the branch are the ones every reader must differ from.
+     *   review-fix  review an existing branch, then fix it (#31): the first reviewer stage
+     *             reads the branch as it stands before anybody writes, its findings become
+     *             the implementer's first brief, and the normal chain then judges the fix. An
+     *             audit with nothing to fix stops at the human gate without paying a writer.
+     *             Requires `prior_writers`.
      */
-    public static final Set<String> MODES = Set.of("quick", "bug", "task", "refactor", "review");
+    public static final Set<String> MODES = Set.of("quick", "bug", "task", "refactor", "review", "review-fix");
 
     /**
      * The modes `oseer do` can draft a contract for. A review has nothing to plan and its
@@ -349,6 +354,10 @@ public record TaskSpec(
             if (item != null && !item.isBlank()) priorWriters.add(item.trim());
         }
 
+        if ("review-fix".equals(mode) && priorWriters.isEmpty()) {
+            root.collector().add("mode: review-fix needs prior_writers: the vendors that wrote the branch "
+                    + "being audited, so the auditor and every later reader can be required to differ from them");
+        }
         if ("review".equals(mode) && priorWriters.isEmpty()) {
             root.collector().add("mode: review needs prior_writers: the vendors that wrote the branch "
                     + "under review, so every reader can be required to differ from them");
@@ -367,6 +376,9 @@ public record TaskSpec(
                     row.optStringList("depends_on", List.of())));
         }
         List<Subtask> subtasks = orderSubtasks(writtenSubtasks, root.collector());
+        if ("review-fix".equals(mode) && !writtenSubtasks.isEmpty()) {
+            root.collector().add("mode: review-fix fixes the audit's findings in one dispatch; it cannot have subtasks");
+        }
         if ("review".equals(mode) && !writtenSubtasks.isEmpty()) {
             root.collector().add("mode: review writes nothing, so it cannot have subtasks");
         }
@@ -556,7 +568,8 @@ public record TaskSpec(
                 priorWriters,
                 "review".equals(mode),
                 acceptanceEvidence,
-                subtasks);
+                subtasks,
+                "review-fix".equals(mode));
     }
 
     private static List<String> resolveCommands(List<String> requested, boolean bareChecks,
@@ -598,13 +611,29 @@ public record TaskSpec(
             List<String> priorWriters,
             boolean reviewOnly,
             AcceptanceEvidence acceptanceEvidence,
-            List<Subtask> subtasks) {
+            List<Subtask> subtasks,
+            boolean auditFirst) {
 
         public ResolvedTask {
             subtasks = subtasks == null ? List.of() : List.copyOf(subtasks);
             manualVerification = manualVerification == null ? List.of() : List.copyOf(manualVerification);
             priorWriters = priorWriters == null ? List.of() : List.copyOf(priorWriters);
             if (acceptanceEvidence == null) acceptanceEvidence = AcceptanceEvidence.NONE;
+        }
+
+        /** Without the audit-first flag: the shape callers used before #31. */
+        public ResolvedTask(String id, String goal, List<String> nonGoals, String risk,
+                            String baseRef, List<String> scopePaths, List<String> baselineCommands,
+                            List<String> acceptanceCommands, List<String> reproduceCommands,
+                            Authority authority, VisualQa visualQa, Budget budget,
+                            long maxFixAttempts, long timeoutMinutes, String reviewAssurance,
+                            List<String> manualVerification, List<String> priorWriters,
+                            boolean reviewOnly, AcceptanceEvidence acceptanceEvidence,
+                            List<Subtask> subtasks) {
+            this(id, goal, nonGoals, risk, baseRef, scopePaths, baselineCommands,
+                    acceptanceCommands, reproduceCommands, authority, visualQa, budget,
+                    maxFixAttempts, timeoutMinutes, reviewAssurance, manualVerification,
+                    priorWriters, reviewOnly, acceptanceEvidence, subtasks, false);
         }
 
         /** Without subtasks: the shape every caller used before #27. */
@@ -721,6 +750,8 @@ public record TaskSpec(
             // A review-only run and a run that may write are judged by different terms.
             // Omitted when false, so every existing contract keeps its hash.
             if (reviewOnly) fields.put("review_only", "true");
+            // An audit before the first write changes what the implementer is asked to do.
+            if (auditFirst) fields.put("audit_first", "true");
             // How the goal is split changes what each dispatch is asked to do. Omitted when
             // empty, so every existing contract keeps its hash.
             if (!subtasks.isEmpty()) {

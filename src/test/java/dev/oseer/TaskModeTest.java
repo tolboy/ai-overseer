@@ -204,6 +204,18 @@ public final class TaskModeTest implements Suite {
                     goal: y"""), "d.yaml"));
         check.rejects("a review writes nothing and so has no subtasks", "cannot have subtasks",
                 () -> TaskSpec.parse(task("mode: review\nprior_writers: [codex]\nsubtasks:\n  - id: a\n    goal: x"), "r.yaml"));
+
+        // #31: review-fix audits an existing branch before the first write.
+        var reviewFix = TaskSpec.parse(task("mode: review-fix\nprior_writers: [codex]"), "rf.yaml").resolve(lowNoBaseline, "rf.yaml");
+        check.that("review-fix audits first", reviewFix.auditFirst());
+        check.that("but is not read-only", !reviewFix.reviewOnly());
+        check.that("auditing first is part of the acceptance terms",
+                !reviewFix.acceptanceFingerprint().equals(
+                        TaskSpec.parse(task("prior_writers: [codex]"), "t.yaml").resolve(lowNoBaseline, "t.yaml").acceptanceFingerprint()));
+        check.rejects("review-fix needs to know who wrote the branch", "review-fix needs prior_writers",
+                () -> TaskSpec.parse(task("mode: review-fix"), "rf.yaml"));
+        check.rejects("review-fix fixes in one dispatch", "cannot have subtasks",
+                () -> TaskSpec.parse(task("mode: review-fix\nprior_writers: [codex]\nsubtasks:\n  - id: a\n    goal: x"), "rf.yaml"));
     }
 
     private static String task(String extra) {

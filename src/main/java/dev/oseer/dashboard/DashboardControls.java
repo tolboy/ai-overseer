@@ -5,7 +5,7 @@ final class DashboardControls {
     private DashboardControls() {}
     static final String BUDGET_HTML = """
             <fieldset><legend>{{t:next.task_mode}}</legend><div class="next-fields">
-            <label>{{t:next.mode}}<select id="task-mode" aria-describedby="task-mode-help"><option value="">{{t:next.not_set}}</option><option value="quick">{{t:next.quick_small_change}}</option><option value="bug">{{t:next.bug_bug_fix}}</option><option value="task">{{t:next.task_regular_task}}</option><option value="refactor">{{t:next.refactor_no_behavior_changes}}</option></select></label>
+            <label>{{t:next.mode}}<select id="task-mode" aria-describedby="task-mode-help"><option value="">{{t:next.not_set}}</option><option value="quick">{{t:next.quick_small_change}}</option><option value="bug">{{t:next.bug_bug_fix}}</option><option value="task">{{t:next.task_regular_task}}</option><option value="refactor">{{t:next.refactor_no_behavior_changes}}</option><option value="review">{{t:next.review_read_only}}</option><option value="review-fix">{{t:next.review_fix_audit_then_fix}}</option></select></label>
             </div><p id="task-mode-help" class="muted">{{t:next.mode_fills_only_what_the}}</p></fieldset>
             <fieldset><legend>{{t:next.task_budgets}}</legend><div class="next-fields">
             <label>{{t:next.calls_1_50}}<input id="limit-max_role_runs" type="number" min="1" max="50" step="1" required></label>

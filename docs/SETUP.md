@@ -321,7 +321,9 @@ task file through the same reviewed diff and **Apply** as budgets, and a mode th
 cannot satisfy is explained in the preview instead. From the command line,
 `oseer do "<goal>" --mode quick|task|refactor` writes the mode into the contract that
 run drafts. For `bug`, supply a task contract with a `reproduce` command among its acceptance
-checks. Existing contracts keep their declared mode.
+checks. Existing contracts keep their declared mode. The select also offers `review` (read an
+existing branch, change nothing) and `review-fix` (audit an existing branch, then fix what the
+audit found); both need `prior_writers` in the task, and the preview says so when it is missing.
 See [the specification](../spec/SPEC.md#oseertasksidyaml--a-task) for what each mode sets.
 
 ### Scan a new project first

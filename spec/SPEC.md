@@ -190,6 +190,17 @@ dispatch. Each dispatch counts against `max_role_runs`. The summary records
 `subtasks` are written into the contract it drafts. Subtasks are part of `acceptance_sha256`,
 and are refused with `mode: review`.
 
+`mode: review-fix` (#31) reviews an existing branch, then fixes it. It requires
+`prior_writers`, like `mode: review`, and is not read-only. Before the stage loop, the first
+active `reviewer` stage of the workflow reads the branch as it stands (step `audit: true`,
+evidence `<run>--audit-0`, readers avoid the prior writers). A failed audit stops with the
+reader's failure reason. The audit's repairable findings (the same filter as a fix round) are
+written to `context/fix-0-audit.md`, which becomes the implementer's first brief; the
+workflow then runs unchanged, and its own readers judge the fix. An audit with nothing to
+repair stops as `audit_found_nothing` before any writer is dispatched; the summary records
+`audit_findings`. A continuation does not audit again. `audit_first` is part of
+`acceptance_sha256`. `mode: review-fix` cannot have `subtasks`.
+
 A gate command that cannot run on this machine — the shell cannot find it, Node cannot
 resolve a bare package (`Cannot find module 'x'`, `Cannot find package 'x'`), or a child
 cannot be spawned (`spawn x ENOENT`) — is `gate_environment_error`, at the baseline or

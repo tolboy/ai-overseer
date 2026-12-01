@@ -53,6 +53,7 @@ public final class TaskLoopTest implements Suite {
             recordedAcceptanceChecks(check, sandbox, home);
             unverifiedCitationDoesNotBlock(check, sandbox, home);
             subtasksRunInDependencyOrder(check, sandbox, home);
+            reviewFixAuditsBeforeWriting(check, sandbox, home);
 
             // Clean run: implement, gates pass, review passes, stop for a human.
             Path clean = newProject(sandbox, "clean");
@@ -6890,6 +6891,41 @@ public final class TaskLoopTest implements Suite {
                 Files.isDirectory(split.resolve(".oseer/runs/st1--subtask-3-0")));
         check.eq("the reviewer still reads once", "1",
                 Files.readString(sandbox.resolve("subtasks-review.count")).strip());
+    }
+
+    /**
+     * #31, mode review-fix: an independent reader audits the branch before anybody writes,
+     * its findings are the implementer's first brief, and the usual reader judges the fix.
+     * An audit that finds nothing stops before a writer is paid.
+     */
+    private void reviewFixAuditsBeforeWriting(Check check, Path sandbox, Path home) throws Exception {
+        Path branch = newProject(sandbox, "review-fix");
+        Files.writeString(branch.resolve("src/result.txt"), "already on the branch\n");
+        Path task = branch.resolve(".oseer/tasks/hello.yaml");
+        Files.writeString(task, Files.readString(task) + "mode: review-fix\nprior_writers: [authorvendor]\n");
+        writeProfiles(home, sandbox, "review-fix", 1, 2);
+        TaskLoop.Outcome fixed = loop(branch, home, "rf1");
+        check.eq("an audited and repaired branch reaches the human gate", "ready_for_human", fixed.reason());
+        check.eq("the reader ran for the audit and again for the fix", "2",
+                Files.readString(sandbox.resolve("review-fix-review.count")).strip());
+        check.eq("and the writer ran once", "1",
+                Files.readString(sandbox.resolve("review-fix-impl.count")).strip());
+        Map<?, ?> first = (Map<?, ?>) ((List<?>) fixed.summaryReport().get("steps")).get(0);
+        check.eq("the first step is the audit", Boolean.TRUE, first.get("audit"));
+        check.eq("by the reviewer", "reviewer", first.get("step"));
+        check.that("with its own evidence directory",
+                Files.isDirectory(branch.resolve(".oseer/runs/rf1--audit-0")));
+        check.contains("the writer's first brief is the audit",
+                Files.readString(branch.resolve(".oseer/runs/rf1/context/fix-0-audit.md")),
+                "Audit of the existing branch");
+
+        Path clean = newProject(sandbox, "review-fix-clean");
+        Path cleanTask = clean.resolve(".oseer/tasks/hello.yaml");
+        Files.writeString(cleanTask, Files.readString(cleanTask) + "mode: review-fix\nprior_writers: [authorvendor]\n");
+        writeProfiles(home, sandbox, "review-fix-clean", 1, 1);
+        TaskLoop.Outcome nothing = loop(clean, home, "rf2");
+        check.eq("an audit with nothing to repair stops", "audit_found_nothing", nothing.reason());
+        check.that("before a writer is paid", !Files.exists(sandbox.resolve("review-fix-clean-impl.count")));
     }
 
     private TaskLoop.Outcome loop(Path project, Path home, String runId) throws Exception {
