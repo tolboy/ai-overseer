@@ -1,0 +1,333 @@
+package dev.oseer.cli;
+
+import dev.oseer.config.ConfigLoader;
+import dev.oseer.json.Json;
+import dev.oseer.yaml.Yaml;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletionService;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+
+/**
+ * {@code oseer batch <file.yaml>} (#32): several task runs, each in its own project or
+ * worktree, optionally in parallel, under one shared call ceiling, with one joined report.
+ *
+ * <p>Each entry is an ordinary {@code oseer run} subprocess, so isolation, leases, gates and
+ * the human gate are exactly what a single run does; nothing here reaches into the engine.
+ * The shared ceiling is enforced by admission: before an entry starts, its task's own
+ * {@code max_role_runs} is reserved from the batch's remaining calls, and when it finishes the
+ * calls it did not use ({@code role_runs} in its summary) are returned. A run can never spend
+ * more than its task allows, so the batch can never spend more than its ceiling. An entry
+ * whose reservation does not fit waits for a running entry to return calls, and is skipped
+ * with {@code batch_budget_exhausted} when nothing is left to wait for.</p>
+ *
+ * <pre>
+ * version: 1
+ * parallel: 2              # 1..4, default 1
+ * max_role_runs: 12        # shared ceiling, optional
+ * runs:
+ *   - task: review-pr-8    # a task id or YAML path, as for oseer run
+ *     project: ../wt-pr8   # optional, relative to this file; default: the current directory
+ *     base_ref: origin/pr-8  # optional, passed as --base-ref
+ *     in_place: false      # optional, passed as --in-place
+ * </pre>
+ */
+public final class BatchRuns {
+    public static final int MAX_RUNS = 20;
+    public static final int MAX_PARALLEL = 4;
+    private static final Set<String> TOP_KEYS = Set.of("version", "parallel", "max_role_runs", "runs");
+    private static final Set<String> ENTRY_KEYS = Set.of("task", "project", "base_ref", "in_place");
+    private static final Pattern BATCH_ID = Pattern.compile("[a-z0-9][a-z0-9-]{0,39}");
+    private static final Pattern SAFE_REF = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._/@-]{0,199}");
+
+    /** Starts one {@code oseer} subprocess and returns its exit code. */
+    public interface Launcher {
+        int launch(Path directory, List<String> argv, Path stdout, Path stderr) throws Exception;
+    }
+
+    public record Entry(int index, String task, Path project, String baseRef, boolean inPlace) {}
+
+    public record Batch(int parallel, Long maxRoleRuns, List<Entry> entries) {}
+
+    private BatchRuns() {}
+
+    /** Reads and validates a batch file; every problem is reported at once. */
+    public static Batch parse(Path file, Path cwd) throws IOException {
+        Map<String, Object> root = Yaml.parseMapping(Files.readString(file, StandardCharsets.UTF_8));
+        List<String> problems = new ArrayList<>();
+        for (String key : root.keySet()) if (!TOP_KEYS.contains(key)) problems.add("unknown key: " + key);
+        if (!Long.valueOf(1).equals(asLong(root.get("version")))) problems.add("version: must be 1");
+        Long parallel = root.containsKey("parallel") ? asLong(root.get("parallel")) : Long.valueOf(1);
+        if (parallel == null || parallel < 1 || parallel > MAX_PARALLEL) {
+            problems.add("parallel: must be 1.." + MAX_PARALLEL);
+            parallel = 1L;
+        }
+        Long ceiling = null;
+        if (root.containsKey("max_role_runs")) {
+            ceiling = asLong(root.get("max_role_runs"));
+            if (ceiling == null || ceiling < 1 || ceiling > 50L * MAX_RUNS) {
+                problems.add("max_role_runs: must be 1.." + 50 * MAX_RUNS);
+                ceiling = null;
+            }
+        }
+        List<Entry> entries = new ArrayList<>();
+        Object runs = root.get("runs");
+        if (!(runs instanceof List<?> list) || list.isEmpty()) {
+            problems.add("runs: must list at least one run");
+        } else if (list.size() > MAX_RUNS) {
+            problems.add("runs: at most " + MAX_RUNS + " runs");
+        } else {
+            Path base = file.toAbsolutePath().normalize().getParent();
+            for (int i = 0; i < list.size(); i++) {
+                String where = "runs[" + (i + 1) + "]";
+                if (!(list.get(i) instanceof Map<?, ?> raw)) {
+                    problems.add(where + ": must be a mapping with task");
+                    continue;
+                }
+                for (Object key : raw.keySet()) {
+                    if (!ENTRY_KEYS.contains(String.valueOf(key))) problems.add(where + ": unknown key " + key);
+                }
+                String task = raw.get("task") instanceof String text ? text.strip() : "";
+                if (task.isEmpty() || task.length() > 200 || task.startsWith("-")) {
+                    problems.add(where + ".task: name a task id or YAML path");
+                }
+                Path project = cwd.toAbsolutePath().normalize();
+                if (raw.get("project") != null) {
+                    if (raw.get("project") instanceof String text && !text.isBlank() && !text.startsWith("-")) {
+                        project = base.resolve(text.strip()).normalize();
+                        if (!Files.isDirectory(project)) problems.add(where + ".project: not a directory: " + project);
+                    } else {
+                        problems.add(where + ".project: must be a directory path");
+                    }
+                }
+                String baseRef = null;
+                if (raw.get("base_ref") != null) {
+                    if (raw.get("base_ref") instanceof String text && SAFE_REF.matcher(text).matches()
+                            && !text.contains("..")) {
+                        baseRef = text;
+                    } else {
+                        problems.add(where + ".base_ref: not a safe git revision name");
+                    }
+                }
+                Object inPlace = raw.get("in_place");
+                if (inPlace != null && !(inPlace instanceof Boolean)) problems.add(where + ".in_place: must be true or false");
+                entries.add(new Entry(i + 1, task, project, baseRef, Boolean.TRUE.equals(inPlace)));
+            }
+        }
+        if (!problems.isEmpty()) {
+            throw new IllegalArgumentException("batch file " + file + " is invalid:\n  " + String.join("\n  ", problems));
+        }
+        return new Batch(parallel.intValue(), ceiling, entries);
+    }
+
+    /** The CLI entry: {@code oseer batch <file> [--batch-id ID]}. */
+    static int run(String[] args) throws Exception {
+        if (args.length < 2 || args[1].startsWith("-")) {
+            throw new IllegalArgumentException("batch requires a batch YAML file (see oseer help)");
+        }
+        Path cwd = Path.of(".").toAbsolutePath().normalize();
+        String batchId = CliOptions.option(args, "--batch-id", defaultBatchId());
+        Map<String, Object> report = execute(parse(Path.of(args[1]), cwd), batchId, cwd, processLauncher());
+        CliOutput.json(report);
+        return Boolean.TRUE.equals(report.get("ok")) ? 0 : 1;
+    }
+
+    static String defaultBatchId() {
+        return "batch-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
+    }
+
+    /**
+     * Runs the batch. The joined report is also written to
+     * {@code <cwd>/.oseer/batches/<batch-id>/batch.json}, rewritten as each entry starts and ends
+     * so a person (or the dashboard) can read where the batch is.
+     */
+    public static Map<String, Object> execute(Batch batch, String batchId, Path cwd, Launcher launcher)
+            throws Exception {
+        if (!BATCH_ID.matcher(batchId).matches()) {
+            throw new IllegalArgumentException("--batch-id must be lowercase letters, digits and dashes, up to 40");
+        }
+        Path folder = cwd.resolve(".oseer/batches").resolve(batchId);
+        if (Files.exists(folder)) throw new IllegalArgumentException("batch " + batchId + " already exists: " + folder);
+        Files.createDirectories(folder);
+        Map<String, Object> report = new LinkedHashMap<>();
+        report.put("batch_id", batchId);
+        report.put("parallel", (long) batch.parallel());
+        report.put("max_role_runs", batch.maxRoleRuns());
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Entry entry : batch.entries()) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("index", (long) entry.index());
+            row.put("task", entry.task());
+            row.put("project", entry.project().toString());
+            row.put("run_id", batchId + "-" + entry.index());
+            row.put("state", "queued");
+            rows.add(row);
+        }
+        report.put("runs", rows);
+        Path reportFile = folder.resolve("batch.json");
+        long[] remaining = {batch.maxRoleRuns() == null ? Long.MAX_VALUE : batch.maxRoleRuns()};
+        ExecutorService pool = Executors.newFixedThreadPool(batch.parallel());
+        CompletionService<Integer> done = new ExecutorCompletionService<>(pool);
+        int inFlight = 0;
+        try {
+            synchronized (report) { write(reportFile, report); }
+            for (Entry entry : batch.entries()) {
+                Map<String, Object> row = rows.get(entry.index() - 1);
+                long reserve;
+                try {
+                    reserve = new ConfigLoader().load(entry.project(), entry.task()).resolved().budget().maxRoleRuns();
+                } catch (Exception invalid) {
+                    settle(report, reportFile, row, "task_invalid", String.valueOf(invalid.getMessage()));
+                    continue;
+                }
+                while (inFlight > 0 && (inFlight >= batch.parallel() || reserve > remaining[0])) {
+                    refund(remaining, rows.get(done.take().get() - 1));
+                    inFlight--;
+                }
+                if (reserve > remaining[0]) {
+                    row.put("reserved_role_runs", reserve);
+                    settle(report, reportFile, row, "batch_budget_exhausted",
+                            "the task allows " + reserve + " calls; the batch has " + remaining[0] + " left");
+                    continue;
+                }
+                remaining[0] -= reserve;
+                row.put("reserved_role_runs", reserve);
+                row.put("state", "running");
+                synchronized (report) { write(reportFile, report); }
+                done.submit(() -> {
+                    runOne(entry, row, folder, launcher);
+                    synchronized (report) { write(reportFile, report); }
+                    return entry.index();
+                });
+                inFlight++;
+            }
+            while (inFlight > 0) {
+                refund(remaining, rows.get(done.take().get() - 1));
+                inFlight--;
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        long used = 0;
+        boolean ok = true;
+        for (Map<String, Object> row : rows) {
+            if (row.get("role_runs") instanceof Long calls) used += calls;
+            ok &= "ready_for_human".equals(row.get("reason"));
+        }
+        report.put("role_runs_used", used);
+        report.put("ok", ok);
+        report.put("report_path", reportFile.toString());
+        synchronized (report) { write(reportFile, report); }
+        return report;
+    }
+
+    private static void refund(long[] remaining, Map<String, Object> row) {
+        if (remaining[0] == Long.MAX_VALUE) return;
+        long reserved = row.get("reserved_role_runs") instanceof Long value ? value : 0;
+        long used = row.get("role_runs") instanceof Long value ? Math.min(value, reserved) : reserved;
+        remaining[0] += reserved - used;
+    }
+
+    private static void settle(Map<String, Object> report, Path file, Map<String, Object> row,
+                               String reason, String message) throws IOException {
+        row.put("state", "skipped");
+        row.put("ok", false);
+        row.put("reason", reason);
+        row.put("message", message);
+        synchronized (report) { write(file, report); }
+    }
+
+    private static void runOne(Entry entry, Map<String, Object> row, Path folder, Launcher launcher) {
+        String runId = String.valueOf(row.get("run_id"));
+        List<String> argv = new ArrayList<>(List.of("run", entry.task(), "--run-id", runId,
+                "--no-wait-for-gate", "--no-decision-page", "--no-workspace-status", "--no-orca-gate"));
+        if (entry.baseRef() != null) argv.addAll(List.of("--base-ref", entry.baseRef()));
+        if (entry.inPlace()) argv.add("--in-place");
+        Path stdout = folder.resolve(entry.index() + ".out.json");
+        Path stderr = folder.resolve(entry.index() + ".log");
+        row.put("log", stderr.toString());
+        int exit;
+        try {
+            exit = launcher.launch(entry.project(), argv, stdout, stderr);
+        } catch (Exception failed) {
+            row.put("state", "finished");
+            row.put("ok", false);
+            row.put("reason", "launch_failed");
+            row.put("message", String.valueOf(failed.getMessage()));
+            return;
+        }
+        row.put("exit", (long) exit);
+        row.put("state", "finished");
+        Map<String, Object> result = null;
+        try {
+            if (Files.isRegularFile(stdout)) result = Json.findLastObject(Files.readString(stdout, StandardCharsets.UTF_8));
+        } catch (Exception unreadable) {
+            result = null;
+        }
+        if (result == null) {
+            row.put("ok", false);
+            row.put("reason", "run_report_missing");
+            return;
+        }
+        for (String key : List.of("ok", "reason", "next_action", "worktree", "report_path")) {
+            if (result.get(key) != null) row.put(key, result.get(key));
+        }
+        Path where = result.get("worktree") instanceof String tree ? Path.of(tree) : entry.project();
+        Path summary = where.resolve(".oseer/runs").resolve(runId).resolve("task-run.json");
+        try {
+            if (Files.isRegularFile(summary)
+                    && Json.parseObject(Files.readString(summary, StandardCharsets.UTF_8)).get("role_runs") instanceof Number calls) {
+                row.put("role_runs", calls.longValue());
+            }
+        } catch (Exception unreadable) {
+            // Without a summary the whole reservation stays charged: the conservative reading.
+        }
+    }
+
+    private static void write(Path file, Map<String, Object> report) throws IOException {
+        Path temp = file.resolveSibling(file.getFileName() + ".tmp");
+        Files.writeString(temp, Json.writePretty(report) + System.lineSeparator(), StandardCharsets.UTF_8);
+        Files.move(temp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    private static Long asLong(Object value) {
+        if (value instanceof Long number) return number;
+        if (value instanceof Integer number) return number.longValue();
+        if (value instanceof String text && text.matches("\\d{1,6}")) return Long.parseLong(text);
+        return null;
+    }
+
+    /** This process's own Java and class path, the same way the dashboard launches runs. */
+    static Launcher processLauncher() {
+        List<String> command = List.of(
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp",
+                String.join(File.pathSeparator, Stream.of(System.getProperty("java.class.path")
+                                .split(Pattern.quote(File.pathSeparator), -1))
+                        .map(entry -> Path.of(entry).toAbsolutePath().normalize().toString()).toList()),
+                "dev.oseer.Main");
+        return (directory, argv, stdout, stderr) -> {
+            List<String> full = new ArrayList<>(command);
+            full.addAll(argv);
+            Process process = new ProcessBuilder(full).directory(directory.toFile())
+                    .redirectOutput(stdout.toFile()).redirectError(stderr.toFile()).start();
+            process.getOutputStream().close();
+            return process.waitFor();
+        };
+    }
+}

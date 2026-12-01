@@ -71,6 +71,7 @@ public final class TestMain {
                 new dev.oseer.DashboardTest(),
                 new dev.oseer.RunTimelineTest(),
                 new dev.oseer.TaskModeTest(),
+                new dev.oseer.BatchRunsTest(),
                 new dev.oseer.MessagesTest(),
                 new dev.oseer.FallbackStandbyTest(),
                 new dev.oseer.CredentialAuditTest(),

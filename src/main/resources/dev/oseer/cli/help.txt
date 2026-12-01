@@ -210,6 +210,13 @@
                 oseer wait <run-id> [--timeout-minutes N] [--interval-seconds S]
                                              block until the run reaches its gate, stops or
                                              loses its controller; exit 1 on timeout
+                oseer batch <file.yaml> [--batch-id ID]
+                                             several oseer run subprocesses (runs: task,
+                                             project, base_ref, in_place), parallel: 1..4,
+                                             one shared max_role_runs ceiling by admission;
+                                             one joined JSON report, also written to
+                                             .oseer/batches/<id>/batch.json. Exit 0 when
+                                             every run reached the human gate
                 oseer approve <run-id> --decision <choice>
                                              record a decision; never lands changes.
                                              Must be run from the worktree the run lives in.

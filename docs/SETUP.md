@@ -606,6 +606,28 @@ Then run the cheap checks, before spending anything on an agent:
 
 Both must run with the target project as the current directory.
 
+### Several runs at once
+
+`oseer batch runs.yaml` starts one `oseer run` per entry, up to `parallel` at a time, under one
+shared call ceiling, and prints one joined report:
+
+```yaml
+version: 1
+parallel: 2
+max_role_runs: 12          # shared by every run in the batch
+runs:
+  - task: review-pr-8
+    project: ../wt-pr8     # relative to this file
+  - task: review-pr-9
+    project: ../wt-pr9
+    base_ref: origin/pr-9
+```
+
+A run starts only when its task's own `max_role_runs` fits in what the batch has left, and
+gives back what it did not spend, so the batch never exceeds its ceiling. Runs never wait on
+the human gate; each one's decision is waiting in the dashboard and in `oseer status
+--worktrees` as usual. The report is also kept in `.oseer/batches/<id>/batch.json`.
+
 ## 5. Isolation
 
 `oseer do` and `oseer run` cut a worktree from the branch you are actually on, so the loop
