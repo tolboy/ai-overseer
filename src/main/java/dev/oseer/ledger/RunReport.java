@@ -488,7 +488,7 @@ public final class RunReport {
         };
     }
 
-    private static Map<String, Object> visual(List<Map<String, Object>> stages) {
+    static Map<String, Object> visual(List<Map<String, Object>> stages) {
         Map<String, Object> visual = new LinkedHashMap<>();
         List<Map<String, Object>> scenarios = new ArrayList<>();
         Map<String, Object> screenshotsByPath = new LinkedHashMap<>();
