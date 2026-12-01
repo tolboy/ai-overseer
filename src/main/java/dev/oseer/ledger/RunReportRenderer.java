@@ -106,7 +106,9 @@ final class RunReportRenderer {
                     : "-";
             Map<String, Object> tokens = Maps.copyMap(stage.get("tokens"));
             out.append(String.format(Locale.ROOT, "%-15s %7s  %-3s %-30s  %-8s  %-12s %8s%n",
-                    clip(text(stage.get("step")), 15),
+                    // The harness and the visual_qa role are both recorded under the step
+                    // `visual_qa`; the table listed it twice. The harness row is the browser.
+                    clip("visual_harness".equals(stage.get("kind")) ? "browser" : text(stage.get("step")), 15),
                     text(stage.get("attempt")),
                     Boolean.TRUE.equals(stage.get("ok")) ? "ok"
                             : Boolean.FALSE.equals(stage.get("ok")) ? "NO" : "-",
@@ -176,10 +178,16 @@ final class RunReportRenderer {
     private static void appendVisual(StringBuilder out, Map<String, Object> report) {
         Map<String, Object> visual = Maps.copyMapOrNull(report.get("visual"));
         if (visual == null || !Boolean.TRUE.equals(visual.get("ran"))) return;
+        int all = Maps.listOf(visual.get("screenshots")).size();
+        long attempts = Maps.longOf(visual.get("attempts"), 1L);
+        long count = visual.get("screenshot_count") instanceof Number number ? number.longValue() : all;
         out.append('\n').append("browser  ")
                 .append(Boolean.TRUE.equals(visual.get("passed")) ? "passed" : "failed")
-                .append("  ").append(Maps.listOf(visual.get("screenshots")).size())
-                .append(" screenshot(s)\n");
+                .append("  ").append(count).append(" screenshot(s)");
+        if (attempts > 1) {
+            out.append("  (last of ").append(attempts).append(" attempts; ").append(all).append(" in all)");
+        }
+        out.append('\n');
 
         List<Map<String, Object>> scenarios = Maps.mapListOf(visual.get("scenarios"));
         boolean sharedA11y = true;

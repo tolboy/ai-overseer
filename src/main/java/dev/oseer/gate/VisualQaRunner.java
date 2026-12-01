@@ -333,6 +333,21 @@ public final class VisualQaRunner {
         return List.copyOf(evidence);
     }
 
+    /**
+     * Screenshots in an {@code image_evidence} list, counted once per file. The narration
+     * and {@code oseer report} both count through here, so they cannot disagree (#39): one
+     * counted entries and the other distinct paths, and a run said 19 in one place and 12
+     * in the other.
+     */
+    public static int screenshotCount(Object imageEvidence) {
+        if (!(imageEvidence instanceof List<?> rows)) return 0;
+        java.util.Set<String> paths = new java.util.LinkedHashSet<>();
+        for (Object row : rows) {
+            if (row instanceof Map<?, ?> image && image.get("path") != null) paths.add(String.valueOf(image.get("path")));
+        }
+        return paths.size();
+    }
+
     private static void addImage(List<Map<String, Object>> into, Object candidate) {
         if (!(candidate instanceof String text)) return;
         Path file = Path.of(text);

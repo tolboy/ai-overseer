@@ -494,10 +494,14 @@ public final class RunReport {
         Map<String, Object> screenshotsByPath = new LinkedHashMap<>();
         boolean ran = false;
         Boolean last = null;
+        long attempts = 0;
+        int lastCount = 0;
         for (Map<String, Object> stage : stages) {
             if (!"visual_harness".equals(stage.get("kind"))) continue;
             ran = true;
+            attempts++;
             last = stage.get("ok") instanceof Boolean value ? value : null;
+            lastCount = dev.oseer.gate.VisualQaRunner.screenshotCount(stage.get("screenshots"));
             scenarios.addAll(Maps.mapListOf(stage.get("scenarios")));
             for (Map<String, Object> shot : Maps.mapListOf(stage.get("screenshots"))) {
                 screenshotsByPath.putIfAbsent(text(shot.get("path")), shot);
@@ -507,6 +511,10 @@ public final class RunReport {
         visual.put("passed", last);
         visual.put("scenarios", scenarios);
         visual.put("screenshots", new ArrayList<>(screenshotsByPath.values()));
+        // The count beside `passed` is the attempt `passed` describes, counted the way the
+        // narration counts it; `screenshots` keeps every attempt's files (#39).
+        visual.put("screenshot_count", (long) lastCount);
+        visual.put("attempts", attempts);
         return visual;
     }
 

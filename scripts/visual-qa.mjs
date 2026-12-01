@@ -838,6 +838,23 @@ function describeMiss(step, info) {
   return `no element matched ${step.kind}=${step.value}`;
 }
 
+/**
+ * One file-name stem per scenario. Named by viewport, as before; a second scenario at the
+ * same viewport gets `-2`, `-3`. Two scenarios at 1280x720 used to write the same
+ * `1280x720.png` and `1280x720-after-click-1.png`: the later one silently replaced the
+ * earlier one's evidence, and the narration (which counted every entry) and the report
+ * (which counted distinct files) then disagreed about how many screenshots there were (#39).
+ */
+function scenarioLabels(parsed) {
+  const seen = new Map();
+  return parsed.map((scenario) => {
+    const base = `${scenario.width}x${scenario.height}${scenario.mobile ? "-mobile" : ""}`;
+    const count = (seen.get(base) || 0) + 1;
+    seen.set(base, count);
+    return count === 1 ? base : `${base}-${count}`;
+  });
+}
+
 /** The element step 1 needs on screen, or null when step 1 does not need one. */
 function firstTarget(step) {
   if (!step) return null;
@@ -1348,7 +1365,7 @@ async function runStep(cdp, step, outDir, label) {
   return { result, info: after };
 }
 
-async function runScenario(cdp, scenario, outDir, targetUrl) {
+async function runScenario(cdp, scenario, outDir, targetUrl, label) {
   await cdp.send("Emulation.setDeviceMetricsOverride", {
     width: scenario.width,
     height: scenario.height,
@@ -1373,7 +1390,6 @@ async function runScenario(cdp, scenario, outDir, targetUrl) {
   // is shown first should be the app, not the dev server's half-loaded page (#38).
   const settled = await settle(cdp, scenario.steps[0]);
 
-  const label = `${scenario.width}x${scenario.height}${scenario.mobile ? "-mobile" : ""}`;
   const screenshot = await shoot(cdp, outDir, label);
 
   // What the CSS actually saw. A page without <meta name="viewport"> lays out
@@ -1506,6 +1522,7 @@ async function main() {
   const problem = contractProblem(scenarios);
   if (problem) fail("visual_qa_unavailable", problem);
   const parsed = scenarios.map(parseScenario);
+  const labels = scenarioLabels(parsed);
 
   const debugPort = await freePort();
   // Outside --out on purpose: Chrome writes megabytes of its own state into a profile
@@ -1565,8 +1582,8 @@ async function main() {
     await cdp.send("Accessibility.enable").catch(() => {});
     await cdp.send("DOM.enable").catch(() => {});
     const results = [];
-    for (const scenario of parsed) {
-      results.push(await runScenario(cdp, scenario, outDir, url));
+    for (const [position, scenario] of parsed.entries()) {
+      results.push(await runScenario(cdp, scenario, outDir, url, labels[position]));
     }
     cdp.close();
     const ok = results.every((row) => row.ok);

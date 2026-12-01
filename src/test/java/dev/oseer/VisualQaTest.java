@@ -833,7 +833,7 @@ public final class VisualQaTest implements Suite {
                   required: true
                   start: "echo the test thread binds this port late"
                   url: "http://127.0.0.1:%d/"
-                  scenarios: ["800x600: testid=late visible"]
+                  scenarios: ["800x600: testid=late visible", "800x600: css=button visible"]
                 """.formatted(port));
         java.util.concurrent.atomic.AtomicReference<com.sun.net.httpserver.HttpServer> server =
                 new java.util.concurrent.atomic.AtomicReference<>();
@@ -850,7 +850,9 @@ public final class VisualQaTest implements Suite {
         try {
             VisualQaRunner.Outcome late = new VisualQaRunner(new ProcessRunner())
                     .run(new ConfigLoader().load(project, "late"), "vq-late");
-            check.eq("a late server and a late control pass once both are ready", "passed", late.code());
+            check.eq("a late server and a late control pass once both are ready", "passed",
+                    late.code() + ("passed".equals(late.code()) ? "" : " " + late.data().get("message")));
+            if (!"passed".equals(late.code())) return;
             Map<?, ?> readiness = (Map<?, ?>) late.data().get("readiness");
             check.eq("the readiness wait is recorded", Boolean.TRUE, readiness.get("ready"));
             Map<?, ?> body = (Map<?, ?>) late.data().get("adapter");
@@ -858,6 +860,14 @@ public final class VisualQaTest implements Suite {
             Map<?, ?> settle = (Map<?, ?>) scenario.get("settle");
             check.eq("the adapter waited for the first step's control", Boolean.TRUE,
                     settle.get("first_target_visible"));
+            // #39: two scenarios at one viewport used to write the same files, so the later
+            // replaced the earlier and the narration and the report counted differently.
+            Map<?, ?> second = (Map<?, ?>) ((List<?>) body.get("scenarios")).get(1);
+            check.that("a second scenario at the same viewport keeps its own screenshot",
+                    String.valueOf(second.get("screenshot")).endsWith("800x600-2.png"));
+            List<?> images = (List<?>) late.data().get("image_evidence");
+            check.eq("so every evidence entry is a distinct file", images.size(),
+                    VisualQaRunner.screenshotCount(images));
         } finally {
             starter.join(10_000);
             if (server.get() != null) server.get().stop(0);
