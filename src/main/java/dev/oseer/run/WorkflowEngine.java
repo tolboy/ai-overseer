@@ -388,7 +388,7 @@ final class WorkflowEngine {
         StageOutcome.Role last = null;
         for (int index = 0; index < plan.size(); index++) {
             dev.oseer.config.TaskSpec.Subtask subtask = plan.get(index);
-            budget.dispatching(stage.name());
+            budget.dispatching(index == 0 ? stage.name() : WorkflowAdmission.subtaskStage(stage, index + 1));
             String evidenceRunId = StageIds.subtaskRunId(runId, index + 1, attempt);
             Path context = RepairBrief.writeContext(ledger, attempt, "subtask-" + (index + 1),
                     BriefingComposer.subtaskPackage(task, plan, index));
@@ -438,11 +438,14 @@ final class WorkflowEngine {
         progress.line("[audit] " + RunNarration.pad(reader.name(), 10)
                 + "reads the existing branch before anybody writes");
         if (dryRun) return null;
-        roles.atStage("audit");
-        budget.dispatching(reader.name());
+        // Routed as the reader stage it borrows, so a --use/--effort/--host or task use:
+        // overlay on that stage applies, and budgeted under its own key, so the reader's
+        // later judgement of the fix is still owed under a strict cap.
+        roles.atStage(reader.name());
+        budget.dispatching(WorkflowAdmission.AUDIT_STAGE);
         String evidenceRunId = StageIds.stepRunId(runId, "audit", 0);
         RoleRunner.Outcome outcome = roles.run(loaded, user, reader.role(), evidenceRunId,
-                candidateWriters.readersAvoid(), null, List.of(), false, 0);
+                candidateWriters.readersAvoid(), null, List.of(), false, workflow.rotationPositionOf(reader));
         StepRecord.record(steps, budget, reader.role(), 0, outcome, "audit");
         Map<String, Object> row = steps.getLast();
         row.put("audit", true);

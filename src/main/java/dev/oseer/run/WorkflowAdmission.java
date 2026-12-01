@@ -169,6 +169,19 @@ final class WorkflowAdmission {
             }
             bounds.put(stage.name(), worst);
         }
+        // The first pass also owes the audit (the first reader's worst case) and every
+        // subtask after the first (the implementer's), each under its own key so the
+        // dispatch that pays it marks it paid.
+        if (task.auditFirst()) {
+            Workflow.Stage reader = firstReader(workflow, user, task, reviewByRisk);
+            if (reader != null && bounds.containsKey(reader.name())) bounds.put(AUDIT_STAGE, bounds.get(reader.name()));
+        }
+        Workflow.Stage writer = firstImplementer(workflow, user, task, reviewByRisk);
+        if (writer != null && bounds.containsKey(writer.name())) {
+            for (int number = 2; number <= task.subtasks().size(); number++) {
+                bounds.put(subtaskStage(writer, number), bounds.get(writer.name()));
+            }
+        }
         return bounds;
     }
 
@@ -221,7 +234,48 @@ final class WorkflowAdmission {
         boolean reviewByRisk = user.policy() != null && user.policy().reviewRequired(task.risk());
         return new CallPlan(workflow,
                 stage -> skipReason(stage, user, task, reviewByRisk) != null,
-                preparationStages);
+                preparationStages, firstPassExtras(workflow, user, task, reviewByRisk));
+    }
+
+    /** Budget key for the review-fix audit, a reader call before the chain starts. */
+    static final String AUDIT_STAGE = "audit";
+
+    /** Budget key for subtask {@code number} (2..n) of a split implementer stage. */
+    static String subtaskStage(Workflow.Stage stage, int number) {
+        return stage.name() + "#subtask-" + number;
+    }
+
+    /**
+     * The calls a task's own shape adds to the first pass: the review-fix audit, and the
+     * second and later subtasks of the first implementer stage (#27, #31).
+     */
+    static List<String> firstPassExtras(Workflow workflow, UserConfig user, TaskSpec.ResolvedTask task,
+                                        boolean reviewByRisk) {
+        List<String> extras = new java.util.ArrayList<>();
+        if (task.auditFirst()) extras.add(AUDIT_STAGE);
+        Workflow.Stage writer = firstImplementer(workflow, user, task, reviewByRisk);
+        if (writer != null) {
+            for (int number = 2; number <= task.subtasks().size(); number++) extras.add(subtaskStage(writer, number));
+        }
+        return extras;
+    }
+
+    static Workflow.Stage firstImplementer(Workflow workflow, UserConfig user, TaskSpec.ResolvedTask task,
+                                           boolean reviewByRisk) {
+        for (Workflow.Stage stage : workflow.stages()) {
+            if (stage.kind() == Workflow.Kind.ROLE && "implementer".equals(stage.role())
+                    && skipReason(stage, user, task, reviewByRisk) == null) return stage;
+        }
+        return null;
+    }
+
+    static Workflow.Stage firstReader(Workflow workflow, UserConfig user, TaskSpec.ResolvedTask task,
+                                      boolean reviewByRisk) {
+        for (Workflow.Stage stage : workflow.stages()) {
+            if (stage.kind() == Workflow.Kind.ROLE && "reviewer".equals(stage.role())
+                    && skipReason(stage, user, task, reviewByRisk) == null) return stage;
+        }
+        return null;
     }
 
     /**

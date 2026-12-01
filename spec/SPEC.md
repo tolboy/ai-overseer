@@ -184,17 +184,24 @@ order (written order breaks ties) over the same worktree, each with
 `context/fix-0-subtask-<n>.md` naming the step, what earlier subtasks did and what is left;
 evidence goes to `<run>--subtask-<n>-0`. A failed subtask stops the chain and is handled as a
 failed implementer stage. Gates and readers judge the whole candidate once; a fix round is one
-dispatch. Each dispatch counts against `max_role_runs`. The summary records
+dispatch. Each dispatch counts against `max_role_runs`, and the budget plan counts subtasks
+2..n as `<stage>#subtask-<n>` (also reserved under `cost_cap: strict`). A single entry is
+refused. A continuation dispatches once, with the continuation note. The summary records
 `subtasks_completed`/`subtasks_total`; steps carry `subtask`, `subtask_index`,
 `subtasks_total`, which the dashboard shows as a chip on the stage card. The planner's
 `subtasks` are written into the contract it drafts. Subtasks are part of `acceptance_sha256`,
 and are refused with `mode: review`.
 
 `mode: review-fix` (#31) reviews an existing branch, then fixes it. It requires
-`prior_writers`, like `mode: review`, and is not read-only. Before the stage loop, the first
+`prior_writers`, like `mode: review`, and is not read-only; like `refactor`, it refuses
+`risk: low` and raises a low project default to `medium`, and preflight requires an active
+reviewer stage. The declared `prior_writers` are always writers, even when the branch has
+no diff against the base. Before the stage loop, the first
 active `reviewer` stage of the workflow reads the branch as it stands (step `audit: true`,
 evidence `<run>--audit-0`, readers avoid the prior writers). A failed audit stops with the
-reader's failure reason. The audit's repairable findings (the same filter as a fix round) are
+reader's failure reason. The audit is routed as that reader stage (its overlays apply) and
+budgeted as its own `audit` call. The audit's repairable findings (the same filter as a fix
+round: verified `product_defect`, P1 or a repaired severity, counted from the findings) are
 written to `context/fix-0-audit.md`, which becomes the implementer's first brief; the
 workflow then runs unchanged, and its own readers judge the fix. An audit with nothing to
 repair stops as `audit_found_nothing` before any writer is dispatched; the summary records

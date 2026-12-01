@@ -6892,6 +6892,9 @@ public final class TaskLoopTest implements Suite {
                 Files.isDirectory(split.resolve(".oseer/runs/st1--subtask-3-0")));
         check.eq("the reviewer still reads once", "1",
                 Files.readString(sandbox.resolve("subtasks-review.count")).strip());
+        List<?> paying = (List<?>) ((Map<?, ?>) outcome.summaryReport().get("budget_plan")).get("paying_stages");
+        check.that("the budget plan counts every subtask dispatch", paying.contains("implement#subtask-2")
+                && paying.contains("implement#subtask-3"));
     }
 
     /**
@@ -6950,6 +6953,8 @@ public final class TaskLoopTest implements Suite {
                 Files.readString(sandbox.resolve("review-fix-impl.count")).strip());
         Map<?, ?> first = (Map<?, ?>) ((List<?>) fixed.summaryReport().get("steps")).get(0);
         check.eq("the first step is the audit", Boolean.TRUE, first.get("audit"));
+        check.that("and the budget plan counts the audit call", ((List<?>) ((Map<?, ?>) fixed.summaryReport()
+                .get("budget_plan")).get("paying_stages")).contains("audit"));
         check.eq("by the reviewer", "reviewer", first.get("step"));
         check.that("with its own evidence directory",
                 Files.isDirectory(branch.resolve(".oseer/runs/rf1--audit-0")));
