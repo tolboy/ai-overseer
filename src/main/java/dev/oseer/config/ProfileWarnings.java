@@ -15,7 +15,8 @@ import java.util.function.Predicate;
  * so two runs of "the same" profile cannot be compared. A bare {@code command} is resolved on
  * the PATH of whichever process starts the run; when that process cannot find it — the
  * dashboard started from a shortcut, a scheduler — the profile fails at dispatch, after the
- * baseline has already been paid for.</p>
+ * baseline has already been paid for. A bare command this process does find is still named,
+ * at a lower level ({@code command_path_relative}): it works here and nowhere is promised.</p>
  */
 public final class ProfileWarnings {
     private ProfileWarnings() {}
@@ -37,11 +38,20 @@ public final class ProfileWarnings {
             String command = profile.command();
             boolean bare = command != null && !command.isBlank()
                     && !command.contains("/") && !command.contains("\\");
-            if (cli && !"orca".equals(profile.runner()) && bare && !commandFound.test(profile)) {
-                warnings.add(warning(profile, "command_not_on_path",
-                        "command '" + command + "' is resolved on PATH and this process cannot find it; "
-                                + "a run started from here stops at dispatch. Use an absolute path, "
-                                + "or start Overseer from a shell whose PATH has it"));
+            if (cli && !"orca".equals(profile.runner()) && bare) {
+                if (!commandFound.test(profile)) {
+                    warnings.add(warning(profile, "command_not_on_path",
+                            "command '" + command + "' is resolved on PATH and this process cannot find it; "
+                                    + "a run started from here stops at dispatch. Use an absolute path, "
+                                    + "or start Overseer from a shell whose PATH has it"));
+                } else {
+                    // Found here is not found everywhere: the same profile started from the
+                    // dashboard shortcut or a scheduler resolves it on a different PATH (#39).
+                    warnings.add(warning(profile, "command_path_relative",
+                            "command '" + command + "' is resolved on PATH; this process finds it, but a "
+                                    + "process started with another PATH (a shortcut, a scheduler) may "
+                                    + "not, or may find a different version. Pin an absolute path"));
+                }
             }
         }
         return warnings;
@@ -51,6 +61,8 @@ public final class ProfileWarnings {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("profile", profile.name());
         row.put("code", code);
+        // Path-relative but found is advice; the others change what a run does.
+        row.put("level", "command_path_relative".equals(code) ? "info" : "warning");
         row.put("message", message);
         return row;
     }

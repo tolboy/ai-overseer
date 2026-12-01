@@ -40,7 +40,7 @@ public final class Cli {
                 entry("role", RoleCommands::role),
                 entry("run", runs::runLoop),
                 entry("do", runs::doIntent),
-                entry("doctor", args -> InspectionCommands.doctor()),
+                entry("doctor", InspectionCommands::doctor),
                 entry("dashboard", args -> DashboardCommand.run(args, observation)),
                 entry("ledger", InspectionCommands::ledger),
                 entry("report", InspectionCommands::report),

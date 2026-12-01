@@ -22,6 +22,7 @@ public final class TestMain {
                 new dev.oseer.config.ConfigFileStoreTest(),
                 new dev.oseer.config.ProfileWarningsTest(),
                 new dev.oseer.gate.ServerReadinessTest(),
+                new dev.oseer.cli.DoctorLiveTest(),
                 new dev.oseer.git.RunsExclusionTest(),
                 new dev.oseer.role.ExecutableProbeTest(),
                 new dev.oseer.run.AuditBriefTest(),

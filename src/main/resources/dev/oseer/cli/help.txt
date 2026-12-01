@@ -2,6 +2,11 @@
 
                 oseer setup                 create a starter ~/.oseer (never overwrites)
                 oseer doctor                verify Java, vendor profiles and live Orca readiness
+                oseer doctor --live [--probe] [--profile NAME]... [--live-timeout SECONDS]
+                                             also ask each CLI profile's command for --version
+                                             (no model call); --probe runs each declared
+                                             verification.probe instead, without stamping. API,
+                                             harness, local and Orca profiles are skipped
                 oseer dashboard [--project DIR] [--port N] [--open-orca] [--no-launcher]
                                              serve the local browser UI on 127.0.0.1; stays
                                              running until Ctrl+C. Its Launch tab previews and

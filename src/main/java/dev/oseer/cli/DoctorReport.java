@@ -26,12 +26,24 @@ final class DoctorReport {
     private DoctorReport() {}
 
     static Map<String, Object> inspect(Path directory, ProcessRunner processes) throws Exception {
+        return inspect(directory, processes, new DoctorLive.Options(false, false, DoctorLive.VERSION_TIMEOUT,
+                java.util.Set.of()));
+    }
+
+    static Map<String, Object> inspect(Path directory, ProcessRunner processes, DoctorLive.Options live)
+            throws Exception {
+        UserConfig loaded = UserConfig.load();
+        return inspect(directory, processes, live, loaded,
+                DoctorLive.defaultProber(processes, DoctorLive.credentialVariables(loaded)));
+    }
+
+    static Map<String, Object> inspect(Path directory, ProcessRunner processes, DoctorLive.Options live,
+                                       UserConfig user, DoctorLive.Prober prober) throws Exception {
         Map<String, Object> orca = new OrcaClient(processes).status(directory);
         int javaFeature = Runtime.version().feature();
         boolean javaSupported = javaFeature >= MINIMUM_JAVA_FEATURE;
         boolean projectConfig = Files.isRegularFile(directory.resolve(".oseer/project.yaml"));
         boolean machineGatesReady = javaSupported && projectConfig;
-        UserConfig user = UserConfig.load();
         RoleReadiness roles = RoleReadiness.check(user, processes);
 
         Map<String, Object> report = new LinkedHashMap<>();
@@ -58,6 +70,16 @@ final class DoctorReport {
                 "creates_worktrees", false,
                 "completion", "worker_done or dispatch-show settlement only; terminal text is not evidence"));
         report.put("note", readinessNote(machineGatesReady, roles.ready()));
+        if (live.live()) {
+            // Asked for, so it counts: a roster CLI that does not start fails doctor (#39).
+            Map<String, Object> probes = DoctorLive.run(user, live, prober);
+            report.put("live", probes);
+            if (!Boolean.TRUE.equals(probes.get("ok"))) {
+                report.put("ok", false);
+                report.put("live_note", "a CLI the roster dispatches did not answer: "
+                        + probes.get("failed_in_roster") + ". Runs that reach it stop at dispatch.");
+            }
+        }
         return report;
     }
 

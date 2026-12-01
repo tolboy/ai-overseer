@@ -21,8 +21,10 @@ import static dev.oseer.cli.CliOptions.hasFlag;
 final class InspectionCommands {
     private InspectionCommands() {}
 
-    static int doctor() throws Exception {
-        return CliOutput.report(DoctorReport.inspect(Path.of("."), new ProcessRunner()));
+    /** {@code oseer doctor [--live [--probe] [--profile NAME]... [--live-timeout SECONDS]]}. */
+    static int doctor(String[] args) throws Exception {
+        DoctorLive.Options live = DoctorLive.Options.parse(args);
+        return CliOutput.report(DoctorReport.inspect(Path.of("."), new ProcessRunner(), live));
     }
 
     static int ledger(String[] args) throws Exception {
