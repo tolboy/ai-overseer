@@ -154,6 +154,11 @@ public final class StatusCommand {
         return rows;
     }
 
+    /** Every non-bare checkout of the repository {@code from} is in, from `git worktree list`. */
+    public List<Path> worktrees(Path from) throws IOException, InterruptedException {
+        return listWorktrees(from);
+    }
+
     private List<Path> listWorktrees(Path from) throws IOException, InterruptedException {
         String porcelain = new GitRepository(gitRoot(from), processes)
                 .git(List.of("worktree", "list", "--porcelain"))

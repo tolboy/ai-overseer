@@ -48,6 +48,7 @@ public final class CallPlan {
     private final Workflow workflow;
     private final Predicate<Workflow.Stage> skipped;
     private final List<String> preparationStages;
+    private final List<String> firstPassExtras;
 
     /**
      * @param skipped whether a stage will not run at all — the same predicate the loop uses,
@@ -65,10 +66,22 @@ public final class CallPlan {
      */
     public CallPlan(Workflow workflow, Predicate<Workflow.Stage> skipped,
                     List<String> preparationStages) {
+        this(workflow, skipped, preparationStages, List.of());
+    }
+
+    /**
+     * @param firstPassExtras calls the task's own shape adds to the first pass only: the
+     *                        {@code review-fix} audit, and one implementer dispatch per
+     *                        subtask after the first. A repair round is one dispatch again,
+     *                        so they are not counted past the top of the chain.
+     */
+    public CallPlan(Workflow workflow, Predicate<Workflow.Stage> skipped,
+                    List<String> preparationStages, List<String> firstPassExtras) {
         this.workflow = workflow;
         this.stages = workflow.stages();
         this.skipped = skipped;
         this.preparationStages = List.copyOf(preparationStages);
+        this.firstPassExtras = List.copyOf(firstPassExtras);
     }
 
     /** Vendor calls a run that never repairs anything needs, from the top of the chain. */
@@ -163,6 +176,7 @@ public final class CallPlan {
     /** The stages that would be dispatched, named, for a preview that spends nothing. */
     public List<String> payingStages() {
         List<String> names = new ArrayList<>(preparationStages);
+        names.addAll(firstPassExtras);
         for (Workflow.Stage stage : stages) {
             if (stage.kind() == Workflow.Kind.ROLE && !skipped.test(stage)) names.add(stage.name());
         }
@@ -236,7 +250,7 @@ public final class CallPlan {
 
     private int callsFrom(int index) {
         int calls = 0;
-        if (index <= 0) calls += preparationStages.size();
+        if (index <= 0) calls += preparationStages.size() + firstPassExtras.size();
         for (int position = Math.max(0, index); position < stages.size(); position++) {
             Workflow.Stage stage = stages.get(position);
             if (stage.kind() == Workflow.Kind.ROLE && !skipped.test(stage)) calls++;

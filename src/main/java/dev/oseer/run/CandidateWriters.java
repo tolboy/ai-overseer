@@ -42,6 +42,13 @@ final class CandidateWriters {
 
     void restore(Continuation carried, BooleanSupplier hasCandidateChanges) {
         restoreWriters(carried, hasCandidateChanges);
+        if (task.auditFirst()) {
+            // review-fix: the audit reads the branch whatever the diff base shows (a branch
+            // already committed onto HEAD has no candidate diff), so its declared authors
+            // must never be the reader, on a fresh run or a continuation.
+            if (writerVendors.isEmpty()) declarePriorWriters();
+            else addDeclaredPriorWriters();
+        }
         publishWriters();
     }
 

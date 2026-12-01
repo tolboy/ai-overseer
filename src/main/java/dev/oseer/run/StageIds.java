@@ -22,6 +22,18 @@ final class StageIds {
     }
 
     /**
+     * One implementer dispatch of a split goal (#27): {@code <run>--subtask-<n>-<attempt>},
+     * or {@code <run>--s<n>-<attempt>} when the long form would pass the run-id limit.
+     */
+    static String subtaskRunId(String runId, int index, int attempt) {
+        String id = stepRunId(runId, "subtask-" + index, attempt);
+        if (id.length() <= MAX_RUN_ID_LENGTH) return id;
+        String shorter = stepRunId(runId, "s" + index, attempt);
+        if (shorter.length() <= MAX_RUN_ID_LENGTH) return shorter;
+        throw new StopException("subtask_run_id_too_long");
+    }
+
+    /**
      * Keep the historical path wherever its label identifies exactly one dispatch.
      */
     static String stageRunId(String runId, Workflow workflow, Workflow.Stage stage, int attempt) {

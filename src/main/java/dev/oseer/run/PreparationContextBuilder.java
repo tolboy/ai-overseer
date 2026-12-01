@@ -247,7 +247,7 @@ final class PreparationContextBuilder {
         if (task == null && !stage.when().isEmpty()) return "the contract could not be measured";
         for (String condition : stage.when()) {
             boolean holds = switch (condition) {
-                case "review_required" -> reviewByRisk;
+                case "review_required" -> reviewByRisk || (task != null && task.auditFirst());
                 case "visual_qa_required" -> task != null && task.visualQa().required();
                 case "risk_low" -> "low".equals(risk);
                 case "risk_medium" -> "medium".equals(risk);

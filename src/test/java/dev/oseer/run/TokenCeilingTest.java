@@ -121,5 +121,20 @@ public final class TokenCeilingTest implements Suite {
         stop.put("budget_limit_hit", "max_tokens");
         check.eq("a token stop asks for a token edit", "raise_token_budget",
                 NextStep.kindOf("budget_exhausted", stop));
+
+        // PR review round 2: a continuation reserves no audit and no later subtasks it will
+        // never dispatch; forgoing them frees the strict cap without charging anything.
+        RunBudget strict = new RunBudget(6, 10.0, null, () -> clock[0]);
+        strict.strictBounds(Map.of("implement", 4.0, "implement#subtask-2", 4.0, "audit", 3.0));
+        strict.dispatching("implement");
+        check.rejects("phantom audit and subtask bounds block a strict continuation", "strict cap",
+                strict::requireRoleRun);
+        strict.forgo("audit");
+        strict.forgo("implement#subtask-2");
+        strict.forgo("not-reserved");
+        strict.dispatching("implement");
+        strict.requireRoleRun();
+        check.eq("forgone bounds are not owed", 4.0, strict.outstandingBounds());
+        check.eq("and nothing was charged for them", 0.0, strict.spent());
     }
 }

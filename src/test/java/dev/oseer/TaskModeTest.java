@@ -152,6 +152,75 @@ public final class TaskModeTest implements Suite {
         check.eq("choosing no mode removes it from the task", null, next.describe("hello").get("mode"));
         unknown.put("revision", next.describe("hello").get("revision"));
         check.rejects("an unknown mode is refused by the editor", "mode must be one of", () -> editor.preview(unknown));
+
+        // #34: a task may name its own base; without one it inherits the project's.
+        check.eq("a task without base_ref inherits the project's", "HEAD",
+                quick.resolve(lowNoBaseline, "q.yaml").baseRef());
+        TaskSpec stacked = TaskSpec.parse(task("base_ref: origin/feature/parent"), "s.yaml");
+        check.eq("the task records its base", "origin/feature/parent", stacked.baseRef());
+        var stackedResolved = stacked.resolve(lowNoBaseline, "s.yaml");
+        check.eq("a task's base_ref overrides the project's", "origin/feature/parent", stackedResolved.baseRef());
+        check.that("the base a candidate is judged against is part of its acceptance terms",
+                !stackedResolved.acceptanceFingerprint().equals(
+                        TaskSpec.parse(task(""), "t.yaml").resolve(lowNoBaseline, "t.yaml").acceptanceFingerprint()));
+        check.rejects("an unsafe base_ref is refused", "base_ref is not a safe git revision name",
+                () -> TaskSpec.parse(task("base_ref: \"--upload-pack=x\""), "u.yaml"));
+
+        // #27: subtasks are ordered by depends_on and validated like a DAG.
+        TaskSpec split = TaskSpec.parse(task("""
+                subtasks:
+                  - id: b
+                    goal: second
+                    depends_on: [a]
+                  - id: a
+                    goal: first
+                  - id: c
+                    goal: third"""), "s.yaml");
+        check.eq("subtasks come after what they depend on, otherwise in written order",
+                java.util.List.of("a", "b", "c"), split.subtasks().stream().map(TaskSpec.Subtask::id).toList());
+        var splitResolved = split.resolve(lowNoBaseline, "s.yaml");
+        check.eq("the resolved task carries them", 3, splitResolved.subtasks().size());
+        check.that("how the goal is split is part of its acceptance terms",
+                !splitResolved.acceptanceFingerprint().equals(
+                        TaskSpec.parse(task(""), "t.yaml").resolve(lowNoBaseline, "t.yaml").acceptanceFingerprint()));
+        check.rejects("a cycle is refused", "cycle", () -> TaskSpec.parse(task("""
+                subtasks:
+                  - id: a
+                    goal: x
+                    depends_on: [b]
+                  - id: b
+                    goal: y
+                    depends_on: [a]"""), "c.yaml"));
+        check.rejects("an unknown dependency is refused", "not another subtask", () -> TaskSpec.parse(task("""
+                subtasks:
+                  - id: a
+                    goal: x
+                    depends_on: [ghost]"""), "g.yaml"));
+        check.rejects("a single subtask is not a split", "2 to 8 steps",
+                () -> TaskSpec.parse(task("subtasks:\n  - id: a\n    goal: x"), "one.yaml"));
+        check.rejects("a duplicate id is refused", "listed twice", () -> TaskSpec.parse(task("""
+                subtasks:
+                  - id: a
+                    goal: x
+                  - id: a
+                    goal: y"""), "d.yaml"));
+        check.rejects("a review writes nothing and so has no subtasks", "cannot have subtasks",
+                () -> TaskSpec.parse(task("mode: review\nprior_writers: [codex]\nsubtasks:\n  - id: a\n    goal: x"), "r.yaml"));
+
+        // #31: review-fix audits an existing branch before the first write.
+        var reviewFix = TaskSpec.parse(task("mode: review-fix\nprior_writers: [codex]"), "rf.yaml").resolve(lowNoBaseline, "rf.yaml");
+        check.that("review-fix audits first", reviewFix.auditFirst());
+        check.that("but is not read-only", !reviewFix.reviewOnly());
+        check.that("auditing first is part of the acceptance terms",
+                !reviewFix.acceptanceFingerprint().equals(
+                        TaskSpec.parse(task("prior_writers: [codex]"), "t.yaml").resolve(lowNoBaseline, "t.yaml").acceptanceFingerprint()));
+        check.rejects("review-fix needs to know who wrote the branch", "review-fix needs prior_writers",
+                () -> TaskSpec.parse(task("mode: review-fix"), "rf.yaml"));
+        check.eq("review-fix raises a low project default so a reviewer runs", "medium", reviewFix.risk());
+        check.rejects("review-fix is reviewed work", "mode: review-fix is reviewed work",
+                () -> TaskSpec.parse(task("mode: review-fix\nprior_writers: [codex]\nrisk: low"), "rf.yaml"));
+        check.rejects("review-fix fixes in one dispatch", "cannot have subtasks",
+                () -> TaskSpec.parse(task("mode: review-fix\nprior_writers: [codex]\nsubtasks:\n  - id: a\n    goal: x"), "rf.yaml"));
     }
 
     private static String task(String extra) {

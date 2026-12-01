@@ -100,6 +100,8 @@ public final class VisualQaTest implements Suite {
 
         if (!Files.isRegularFile(adapter) || !nodeAvailable()) return;
 
+        browserIsStoppedOnFailure(check, adapter);
+
         check.eq("a contract that states an assertion passes preflight", null,
                 new VisualQaRunner(new ProcessRunner(), adapter).contractProblem(loaded));
 
@@ -581,6 +583,55 @@ public final class VisualQaTest implements Suite {
         for (String scenario : scenarios) yaml.append("    - \"").append(scenario).append("\"\n");
         Files.writeString(project.resolve(".oseer/tasks/" + id + ".yaml"), yaml.toString());
         return new ConfigLoader().load(project, id);
+    }
+
+    /**
+     * #44: the adapter's failure path called process.exit, which skips finally, so the
+     * browser it had started and its temporary profile outlived every failed run. A fake
+     * browser that never answers DevTools and forks a child stands in for Chrome here.
+     */
+    private static void browserIsStoppedOnFailure(Check check, Path adapter) throws Exception {
+        if (dev.oseer.core.Platform.isWindows()) return; // the fake browser is a POSIX script
+        Path dir = Files.createTempDirectory("oseer-vqa-leak-");
+        Path fake = dir.resolve("fake-browser.sh");
+        Files.writeString(fake, """
+                #!/bin/sh
+                for a in "$@"; do
+                  case "$a" in --user-data-dir=*) printf '%s' "${a#--user-data-dir=}" > "$FAKE_DIR/profile";; esac
+                done
+                sleep 300 &
+                echo $! > "$FAKE_DIR/child"
+                echo $$ > "$FAKE_DIR/pid"
+                wait
+                """);
+        fake.toFile().setExecutable(true);
+        ProcessBuilder builder = new ProcessBuilder(nodeExecutable(), adapter.toString(),
+                "--url", "http://127.0.0.1:9/", "--out", dir.resolve("out").toString(),
+                "--browser", fake.toString(), "--scenario", "1280x720: testid=hello visible")
+                .redirectErrorStream(true);
+        builder.environment().put("FAKE_DIR", dir.toString());
+        builder.environment().put("OSEER_VISUAL_QA_CDP_TIMEOUT_MS", "1500");
+        Process node = builder.start();
+        String output = new String(node.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        check.that("the adapter exits", node.waitFor(60, java.util.concurrent.TimeUnit.SECONDS));
+        check.contains("a browser without DevTools is reported unavailable", output, "visual_qa_unavailable");
+        check.eq("and with the unavailable exit code", 2, node.exitValue());
+        long browserPid = Long.parseLong(Files.readString(dir.resolve("pid")).strip());
+        long childPid = Long.parseLong(Files.readString(dir.resolve("child")).strip());
+        Path profile = Path.of(Files.readString(dir.resolve("profile")).strip());
+        check.that("the browser process is stopped", !alive(browserPid));
+        check.that("and so is the process it forked", !alive(childPid));
+        check.that("its temporary profile is removed", !Files.exists(profile));
+        deleteTree(dir);
+    }
+
+    private static boolean alive(long pid) throws InterruptedException {
+        for (int i = 0; i < 20; i++) {
+            var handle = ProcessHandle.of(pid);
+            if (handle.isEmpty() || !handle.get().isAlive()) return false;
+            Thread.sleep(100);
+        }
+        return true;
     }
 
     private static boolean nodeAvailable() {

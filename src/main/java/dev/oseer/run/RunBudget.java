@@ -119,6 +119,17 @@ final class RunBudget {
     /** The stage about to dispatch, so its own bound counts once and is retired after. */
     void dispatching(String stage) { this.dispatchingStage = stage; }
 
+    /**
+     * A reserved call the run will not make after all (a continuation does not audit again
+     * or split its implementer again; a failed subtask ends the chain): its bound is no
+     * longer owed, and nothing is charged for it.
+     */
+    void forgo(String stage) {
+        if (strictBounds != null && strictBounds.containsKey(stage) && !stage.equals(dispatchingStage)) {
+            stagesPaid.add(stage);
+        }
+    }
+
     /** Bounds still owed: every paying stage not yet paid, the dispatching one included. */
     double outstandingBounds() {
         if (strictBounds == null) return 0;

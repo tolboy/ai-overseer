@@ -45,6 +45,8 @@ public final class Cli {
                 entry("ledger", InspectionCommands::ledger),
                 entry("report", InspectionCommands::report),
                 entry("status", InspectionCommands::status),
+                entry("wait", InspectionCommands::waitFor),
+                entry("batch", BatchRuns::run),
                 entry("approve", args -> ApprovalCommand.approve(args, observation)),
                 entry("decide", args -> DecideCommand.decide(args, observation)),
                 entry("land", ProjectCommands::land),

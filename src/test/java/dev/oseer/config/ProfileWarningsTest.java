@@ -1,0 +1,53 @@
+package dev.oseer.config;
+
+import dev.oseer.testing.Check;
+import dev.oseer.testing.Suite;
+
+import java.util.List;
+import java.util.Map;
+
+/** #39: doctor names profiles whose model is unpinned or whose bare command this process cannot find. */
+public final class ProfileWarningsTest implements Suite {
+    @Override public String name() { return "profile-warnings"; }
+
+    @Override public void run(Check check) {
+        Profile pinned = cli("pinned", "model: gemini-4-neon-high\n", "agy");
+        Profile unpinned = cli("unpinned", "", "agy");
+        Profile absolute = cli("absolute", "model: m\n", "/opt/tools/bin/agy");
+        Profile missing = cli("missing", "model: m\n", "no-such-cli");
+        Profile local = Profile.parse("""
+                version: 1
+                profile: local-only
+                role: reviewer
+                vendor: local
+                command: ollama
+                runner: local
+                endpoint: http://127.0.0.1:11434/v1/chat/completions
+                """, "local-only.yaml");
+
+        List<Map<String, Object>> warnings = ProfileWarnings.of(
+                List.of(pinned, unpinned, absolute, missing, local),
+                profile -> !profile.command().equals("no-such-cli"));
+        check.eq("one warning per problem", 2, warnings.size());
+        check.eq("an unpinned model is named", "unpinned", warnings.get(0).get("profile"));
+        check.eq("with its code", "model_unset", warnings.get(0).get("code"));
+        check.eq("a bare command this process cannot find is named", "missing", warnings.get(1).get("profile"));
+        check.eq("with its code", "command_not_on_path", warnings.get(1).get("code"));
+        check.contains("and the way out", String.valueOf(warnings.get(1).get("message")), "absolute path");
+        check.eq("an absolute command is never probed on PATH", List.of(),
+                ProfileWarnings.of(List.of(absolute), profile -> false));
+        check.eq("an HTTP runner needs no model or command warning", List.of(),
+                ProfileWarnings.of(List.of(local), profile -> false));
+    }
+
+    private static Profile cli(String name, String model, String command) {
+        return Profile.parse("""
+                version: 1
+                profile: %s
+                role: reviewer
+                vendor: google
+                %scommand: "%s"
+                read_only: true
+                """.formatted(name, model, command), name + ".yaml");
+    }
+}

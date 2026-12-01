@@ -362,9 +362,7 @@ public final class GitRepository {
     }
 
     private static boolean isEvidencePath(String path) {
-        String normalized = normalize(path);
-        return normalized.equals(dev.oseer.config.OverseerTree.EVIDENCE)
-                || normalized.startsWith(dev.oseer.config.OverseerTree.EVIDENCE + "/");
+        return dev.oseer.config.OverseerTree.isEvidence(normalize(path));
     }
 
     private static boolean isOverseerPath(String path) {
@@ -647,7 +645,7 @@ public final class GitRepository {
         // excluded: the run controller snapshots them before the first agent and a mutation
         // must remain observable. GateRunner exempts only the two exact snapshotted contract
         // paths from source blast-radius checks; any other .oseer edit is a violation.
-        if (path.equals(".oseer/runs") || path.startsWith(".oseer/runs/")) return;
+        if (dev.oseer.config.OverseerTree.isEvidence(path)) return;
         paths.add(path);
     }
 }

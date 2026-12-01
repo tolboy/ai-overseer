@@ -36,6 +36,13 @@ public final class OverseerTree {
 
     public static final String DIRECTORY = ".oseer";
     public static final String EVIDENCE = ".oseer/runs";
+    /**
+     * Batch reports and per-entry logs `oseer batch` rewrites while its runs are in flight.
+     * Like run evidence, Overseer writes them itself, so they are runtime state rather than
+     * contract: counting them would fail a run started from the same checkout with
+     * `contract_mutated` or convict a read-only reviewer of a write it never made.
+     */
+    public static final String BATCHES = ".oseer/batches";
 
     private OverseerTree() {}
 
@@ -150,8 +157,11 @@ public final class OverseerTree {
         return paths;
     }
 
-    private static boolean isEvidence(String relative) {
-        return relative.equals(EVIDENCE) || relative.startsWith(EVIDENCE + "/");
+    /** True for Overseer's own runtime output: run evidence and batch reports. */
+    public static boolean isEvidence(String relative) {
+        String path = relative.replace('\\', '/');
+        return path.equals(EVIDENCE) || path.startsWith(EVIDENCE + "/")
+                || path.equals(BATCHES) || path.startsWith(BATCHES + "/");
     }
 
     private static String relative(Path root, Path file) {

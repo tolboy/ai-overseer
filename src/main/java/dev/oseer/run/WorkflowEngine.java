@@ -67,6 +67,8 @@ final class WorkflowEngine {
 
     private String deferredFindingsStop;
     private int attempt;
+    /** #31: the audit's findings, handed to the implementer's first dispatch. */
+    private Path auditContext;
 
     WorkflowEngine(WorkflowPlan plan, CandidateBaseline baseline, WorkflowEvidence evidence,
                    RunBudget budget, RoleRunner roles, WorkflowChecks checks, StageProgress progress)
@@ -119,6 +121,7 @@ final class WorkflowEngine {
     void run() throws Exception {
         escalation.requireAvailable();
         List<Workflow.Stage> stages = workflow.stages();
+        if (task.auditFirst()) auditContext = audit();
         for (int index = 0; index < stages.size(); index++) {
             Workflow.Stage stage = stages.get(index);
             String reason = plan.skipReason(stage);
@@ -329,6 +332,7 @@ final class WorkflowEngine {
         String role = stage.role();
         Map<String, Object> standing = takeReusableVerdict(stage, role);
         if (standing != null) {
+            forgoSubtasks(stage);
             consumeReusableVerdict(stage, role, standing);
             return StageOutcome.Reused.INSTANCE;
         }
@@ -337,12 +341,26 @@ final class WorkflowEngine {
         budget.dispatching(stage.name());
         boolean visualReview = "visual_qa".equals(role);
         StageOutcome.Role result;
+        Path continuationContext = "implementer".equals(role) && attempt == 0 && !dryRun
+                && !task.subtasks().isEmpty() ? contextFor(stage) : null;
+        boolean splitDispatch = "implementer".equals(role) && attempt == 0 && !dryRun
+                && !task.subtasks().isEmpty() && continuationContext == null;
+        // A single dispatch of a split stage (a continuation, a fix round) does not owe the
+        // later subtasks a strict cap reserved for the first pass.
+        if ("implementer".equals(role) && !splitDispatch && !dryRun) forgoSubtasks(stage);
         if (visualReview) {
             result = new StageOutcome.Role(checks.visualReview(stage, attempt, roles, avoid, budget));
+        } else if (splitDispatch) {
+            result = runSubtasks(stage, avoid);
         } else {
             String evidenceRunId = StageIds.stageRunId(runId, workflow, stage, attempt);
+            // contextFor hands a continuation note out once; the subtasks check above may
+            // already have taken it, so reuse that instead of asking twice.
+            Path context = continuationContext != null ? continuationContext
+                    : "implementer".equals(role) && attempt == 0 && auditContext != null
+                    ? auditContext : contextFor(stage);
             result = new StageOutcome.Role(roles.run(loaded, user, role, evidenceRunId,
-                    avoid, contextFor(stage), List.of(), dryRun, workflow.rotationPositionOf(stage)));
+                    avoid, context, List.of(), dryRun, workflow.rotationPositionOf(stage)));
             RoleRunner.Outcome outcome = result.outcome();
             StepRecord.record(steps, budget, role, attempt, outcome, stage.name());
             if (StageIds.isDedicated(runId, evidenceRunId) && outcome.report() != null) {
@@ -360,6 +378,111 @@ final class WorkflowEngine {
         stampFingerprint();
         baseline.requireUnchangedContract(loaded);
         return result;
+    }
+
+    /**
+     * #27: a goal split into subtasks is implemented one dispatch per subtask, in
+     * {@code depends_on} order, over the same worktree, each with its own turn budget and a
+     * brief that says which step this is and what is already done. Gates and readers then
+     * judge the whole candidate once. A failed subtask stops the chain there and is handled
+     * like any failed implementer stage (a fix round when the stage allows one).
+     */
+    private StageOutcome.Role runSubtasks(Workflow.Stage stage, RoleResolver.Writers avoid) throws Exception {
+        List<dev.oseer.config.TaskSpec.Subtask> plan = task.subtasks();
+        List<String> finishedIds = new ArrayList<>();
+        StageOutcome.Role last = null;
+        for (int index = 0; index < plan.size(); index++) {
+            dev.oseer.config.TaskSpec.Subtask subtask = plan.get(index);
+            budget.dispatching(index == 0 ? stage.name() : WorkflowAdmission.subtaskStage(stage, index + 1));
+            String evidenceRunId = StageIds.subtaskRunId(runId, index + 1, attempt);
+            Path context = RepairBrief.writeContext(ledger, attempt, "subtask-" + (index + 1),
+                    BriefingComposer.subtaskPackage(task, plan, index));
+            progress.line("      subtask " + (index + 1) + "/" + plan.size() + " " + subtask.id());
+            last = new StageOutcome.Role(roles.run(loaded, user, stage.role(), evidenceRunId,
+                    avoid, context, List.of(), false, workflow.rotationPositionOf(stage)));
+            RoleRunner.Outcome outcome = last.outcome();
+            StepRecord.record(steps, budget, stage.role(), attempt, outcome, stage.name());
+            Map<String, Object> row = steps.getLast();
+            row.put("subtask", subtask.id());
+            row.put("subtask_index", (long) (index + 1));
+            row.put("subtasks_total", (long) plan.size());
+            row.put("evidence_dir", evidenceRunId);
+            if (outcome.report() != null) row.put("report", outcome.report().toString());
+            if (index < plan.size() - 1) {
+                // The last one is recorded by the caller, like a single dispatch.
+                candidateWriters.recordWriterOutcome(outcome);
+                stampFingerprint();
+                baseline.requireUnchangedContract(loaded);
+            }
+            if (!outcome.ok()) break;
+            finishedIds.add(subtask.id());
+        }
+        // A failed subtask ends the chain: the ones after it are not dispatched, nor owed.
+        forgoSubtasks(stage);
+        summary.put("subtasks_completed", List.copyOf(finishedIds));
+        summary.put("subtasks_total", (long) plan.size());
+        return last;
+    }
+
+    private void forgoSubtasks(Workflow.Stage stage) {
+        for (int number = 2; number <= task.subtasks().size(); number++) {
+            budget.forgo(WorkflowAdmission.subtaskStage(stage, number));
+        }
+    }
+
+    /**
+     * #31, {@code mode: review-fix}: the first reviewer stage reads the branch as it stands,
+     * before anybody writes, and its findings become the implementer's first brief. The
+     * readers that later judge the fix are the workflow's own, unchanged. An audit with
+     * nothing to repair stops before a writer is paid ({@code audit_found_nothing}); a
+     * continuation does not audit again, because the run it continues already did.
+     */
+    private Path audit() throws Exception {
+        Workflow.Stage reader = null;
+        for (Workflow.Stage stage : workflow.stages()) {
+            if (stage.kind() == Workflow.Kind.ROLE && "reviewer".equals(stage.role())
+                    && plan.skipReason(stage) == null) {
+                reader = stage;
+                break;
+            }
+        }
+        if (reader == null) throw new StopException("audit_reader_unavailable");
+        if (carried != null && carried.fromRunId() != null) {
+            // The run this continues already audited; its reserved bound is not owed again.
+            budget.forgo(WorkflowAdmission.AUDIT_STAGE);
+            return null;
+        }
+        progress.line("[audit] " + RunNarration.pad(reader.name(), 10)
+                + "reads the existing branch before anybody writes");
+        if (dryRun) return null;
+        // Routed as the reader stage it borrows, so a --use/--effort/--host or task use:
+        // overlay on that stage applies, and budgeted under its own key, so the reader's
+        // later judgement of the fix is still owed under a strict cap.
+        roles.atStage(reader.name());
+        budget.dispatching(WorkflowAdmission.AUDIT_STAGE);
+        String evidenceRunId = StageIds.stepRunId(runId, "audit", 0);
+        RoleRunner.Outcome outcome = roles.run(loaded, user, reader.role(), evidenceRunId,
+                candidateWriters.readersAvoid(), null, List.of(), false, workflow.rotationPositionOf(reader));
+        StepRecord.record(steps, budget, reader.role(), 0, outcome, "audit");
+        Map<String, Object> row = steps.getLast();
+        row.put("audit", true);
+        row.put("evidence_dir", evidenceRunId);
+        if (outcome.report() != null) row.put("report", outcome.report().toString());
+        stampFingerprint();
+        baseline.requireUnchangedContract(loaded);
+        if (!outcome.ok()) throw new StopException(RunFailurePolicy.reasonFor(outcome, "reviewer_failed"));
+        RepairBrief.Audit audited = RepairBrief.auditContext(loaded.root(), outcome, reviews.repairSeverities(),
+                task.manualVerification(), task.acceptanceEvidence().recordsRealAcceptance());
+        String brief = audited.brief();
+        long findings = audited.findings();
+        summary.put("audit_findings", findings);
+        if (findings == 0) {
+            progress.line("      the audit found nothing to repair; no writer is dispatched");
+            throw new StopException("audit_found_nothing");
+        }
+        return RepairBrief.writeContext(ledger, 0, "audit",
+                "# Audit of the existing branch\n\nAn independent reader reviewed this branch as it "
+                        + "stands, before any change in this run. Repair what it found.\n\n" + brief);
     }
 
     private void recordReader(Workflow.Stage stage, RoleRunner.Outcome outcome) {

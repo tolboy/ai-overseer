@@ -321,7 +321,9 @@ task file through the same reviewed diff and **Apply** as budgets, and a mode th
 cannot satisfy is explained in the preview instead. From the command line,
 `oseer do "<goal>" --mode quick|task|refactor` writes the mode into the contract that
 run drafts. For `bug`, supply a task contract with a `reproduce` command among its acceptance
-checks. Existing contracts keep their declared mode.
+checks. Existing contracts keep their declared mode. The select also offers `review` (read an
+existing branch, change nothing) and `review-fix` (audit an existing branch, then fix what the
+audit found); both need `prior_writers` in the task, and the preview says so when it is missing.
 See [the specification](../spec/SPEC.md#oseertasksidyaml--a-task) for what each mode sets.
 
 ### Scan a new project first
@@ -580,6 +582,16 @@ name the reviewed base such as `origin/main`. The command creates:
 <project>/.oseer/runs/.gitignore
 ```
 
+Run evidence is never part of the product: `runs/.gitignore` ignores everything in it, and
+`init` (and every run reservation) adds `/.oseer/runs/` and `/.oseer/batches/` to the repository's local
+`info/exclude`, shared by all linked worktrees and never committed. `git status` and
+Git-driven tools then skip it. A repository
+that committed `.oseer/runs/.gitignore` from an older `init` (it un-ignored `*.json` and
+`*.jsonl`) has to replace that file's content with `*` and `!.gitignore`: a `.gitignore`
+inside the folder takes precedence over `info/exclude`. A linter that reads only its own ignore file (`prettier
+--check .` reads the root `.gitignore`/`.prettierignore`) still needs `.oseer/` there, or a
+gate scoped to the product paths.
+
 `init` recognises npm, a Gradle wrapper, Maven, Cargo and Make, and writes a conservative
 starter contract. **Its inferred check commands are a review starting point, not policy** —
 read every one and replace the placeholder goal. A directory with files but no recognised
@@ -596,6 +608,30 @@ Then run the cheap checks, before spending anything on an agent:
 ```
 
 Both must run with the target project as the current directory.
+
+### Several runs at once
+
+`oseer batch runs.yaml` starts one `oseer run` per entry, up to `parallel` at a time, under one
+shared call ceiling, and prints one joined report:
+
+```yaml
+version: 1
+parallel: 2
+max_role_runs: 12          # shared by every run in the batch
+runs:
+  - task: review-pr-8
+    project: ../wt-pr8     # relative to this file
+  - task: review-pr-9
+    project: ../wt-pr9
+    base_ref: origin/pr-9
+```
+
+A run starts only when its task's own `max_role_runs` fits in what the batch has left, and
+gives back what it did not spend, so the batch never exceeds its ceiling. Runs never wait on
+the human gate; each one's decision is waiting in the dashboard and in `oseer status
+--worktrees` as usual. The report is also kept in `.oseer/batches/<id>/batch.json`. Like run evidence, that folder
+is runtime output: it is excluded from Git and from the contract snapshot, so a batch run
+from inside a project does not trip `contract_mutated` or a reviewer's read-only check.
 
 ## 5. Isolation
 

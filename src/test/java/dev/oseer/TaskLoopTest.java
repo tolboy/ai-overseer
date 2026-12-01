@@ -52,6 +52,9 @@ public final class TaskLoopTest implements Suite {
             reviewOnlyKeepsFindingsSeparate(check, sandbox, home);
             recordedAcceptanceChecks(check, sandbox, home);
             unverifiedCitationDoesNotBlock(check, sandbox, home);
+            subtasksRunInDependencyOrder(check, sandbox, home);
+            subtasksContinuationKeepsTheRejectionNote(check, sandbox, home);
+            reviewFixAuditsBeforeWriting(check, sandbox, home);
 
             // Clean run: implement, gates pass, review passes, stop for a human.
             Path clean = newProject(sandbox, "clean");
@@ -6850,6 +6853,150 @@ public final class TaskLoopTest implements Suite {
                 new TaskLoop.Continuation("tj1", null, false));
         check.that("a judged stop hands the next writer no interruption note",
                 !Files.exists(judged.resolve(".oseer/runs/tj2/context/fix-0-interrupted.md")));
+    }
+
+    /**
+     * #27: a goal split into subtasks is one implementer dispatch per subtask, in depends_on
+     * order, each told which step it is; the gates and the reviewer then judge once.
+     */
+    private void subtasksRunInDependencyOrder(Check check, Path sandbox, Path home) throws Exception {
+        Path split = newProject(sandbox, "subtasks");
+        Path task = split.resolve(".oseer/tasks/hello.yaml");
+        Files.writeString(task, Files.readString(task) + """
+                subtasks:
+                  - id: wire-ui
+                    goal: Show the result on the page
+                    depends_on: [model]
+                  - id: model
+                    goal: Write the result model
+                  - id: docs
+                    goal: Document the result
+                    depends_on: [wire-ui]
+                """);
+        writeProfiles(home, sandbox, "subtasks", 1, 1);
+        TaskLoop.Outcome outcome = loop(split, home, "st1");
+        check.that("a split goal reaches the human gate", outcome.ok());
+        check.eq("every subtask was implemented", List.of("model", "wire-ui", "docs"),
+                outcome.summaryReport().get("subtasks_completed"));
+        check.eq("and the implementer was called once per subtask", "3",
+                Files.readString(sandbox.resolve("subtasks-impl.count")).strip());
+        List<?> steps = (List<?>) outcome.summaryReport().get("steps");
+        List<Object> order = new java.util.ArrayList<>();
+        for (Object step : steps) if (step instanceof Map<?, ?> row && row.get("subtask") != null) order.add(row.get("subtask"));
+        check.eq("in depends_on order", List.of("model", "wire-ui", "docs"), order);
+        String second = Files.readString(split.resolve(".oseer/runs/st1/context/fix-0-subtask-2.md"));
+        check.contains("each dispatch is told which step it is", second, "Subtask 2 of 3: wire-ui");
+        check.contains("and what is already done", second, "- model: Write the result model");
+        check.contains("and what is left for later", second, "- docs: Document the result");
+        check.that("each subtask has its own evidence directory",
+                Files.isDirectory(split.resolve(".oseer/runs/st1--subtask-3-0")));
+        check.eq("the reviewer still reads once", "1",
+                Files.readString(sandbox.resolve("subtasks-review.count")).strip());
+        List<?> paying = (List<?>) ((Map<?, ?>) outcome.summaryReport().get("budget_plan")).get("paying_stages");
+        check.that("the budget plan counts every subtask dispatch", paying.contains("implement#subtask-2")
+                && paying.contains("implement#subtask-3"));
+    }
+
+    /**
+     * A continuation of a split goal hands the implementer the person's rejection note. The
+     * subtasks check used to take the one-shot note and the dispatch then asked again and
+     * got nothing.
+     */
+    private void subtasksContinuationKeepsTheRejectionNote(Check check, Path sandbox, Path home)
+            throws Exception {
+        Path project = newProject(sandbox, "subtasks-rejected");
+        Path task = project.resolve(".oseer/tasks/hello.yaml");
+        Files.writeString(task, Files.readString(task) + """
+                subtasks:
+                  - id: model
+                    goal: Write the result model
+                  - id: docs
+                    goal: Document the result
+                    depends_on: [model]
+                """);
+        writeProfiles(home, sandbox, "subtasks-rejected", 1, 1);
+        TaskLoop.Outcome first = loop(project, home, "sr1");
+        check.that("the split goal reaches the human gate", first.ok());
+        dev.oseer.approval.ApprovalStore decisions = new dev.oseer.approval.ApprovalStore(project);
+        decisions.resolve("sr1", decisions.read("sr1").updatedAt().toString(), "reject", "operator",
+                "the docs describe a field the model does not have");
+        ConfigLoader.Loaded loaded = new ConfigLoader().load(project, "hello");
+        TaskLoop.Outcome second = new TaskLoop(new ProcessRunner())
+                .run(loaded, UserConfig.load(home), "sr2", false, Map.of(),
+                        new TaskLoop.Continuation("sr1", "the docs describe a field the model does not have"));
+        check.that("the continuation reaches the human gate", second.ok());
+        Map<String, Object> implement = steps(second).stream()
+                .filter(s -> "implementer".equals(s.get("step")) && s.get("reused_from") == null)
+                .findFirst().orElseThrow();
+        Path prompt = project.resolve(String.valueOf(implement.get("artifact_path")))
+                .getParent().getParent().resolve("prompts/implementer.md");
+        check.contains("the implementer of a split goal is handed the person's rejection",
+                Files.readString(prompt), "does not have");
+    }
+
+    /**
+     * #31, mode review-fix: an independent reader audits the branch before anybody writes,
+     * its findings are the implementer's first brief, and the usual reader judges the fix.
+     * An audit that finds nothing stops before a writer is paid.
+     */
+    private void reviewFixAuditsBeforeWriting(Check check, Path sandbox, Path home) throws Exception {
+        Path branch = newProject(sandbox, "review-fix");
+        Files.writeString(branch.resolve("src/result.txt"), "already on the branch\n");
+        Path task = branch.resolve(".oseer/tasks/hello.yaml");
+        Files.writeString(task, Files.readString(task) + "mode: review-fix\nprior_writers: [authorvendor]\n");
+        writeProfiles(home, sandbox, "review-fix", 1, 2);
+        TaskLoop.Outcome fixed = loop(branch, home, "rf1");
+        check.eq("an audited and repaired branch reaches the human gate", "ready_for_human", fixed.reason());
+        check.eq("the reader ran for the audit and again for the fix", "2",
+                Files.readString(sandbox.resolve("review-fix-review.count")).strip());
+        check.eq("and the writer ran once", "1",
+                Files.readString(sandbox.resolve("review-fix-impl.count")).strip());
+        Map<?, ?> first = (Map<?, ?>) ((List<?>) fixed.summaryReport().get("steps")).get(0);
+        check.eq("the first step is the audit", Boolean.TRUE, first.get("audit"));
+        check.that("and the budget plan counts the audit call", ((List<?>) ((Map<?, ?>) fixed.summaryReport()
+                .get("budget_plan")).get("paying_stages")).contains("audit"));
+        check.eq("by the reviewer", "reviewer", first.get("step"));
+        check.that("with its own evidence directory",
+                Files.isDirectory(branch.resolve(".oseer/runs/rf1--audit-0")));
+        check.contains("the writer's first brief is the audit",
+                Files.readString(branch.resolve(".oseer/runs/rf1/context/fix-0-audit.md")),
+                "Audit of the existing branch");
+
+        Path clean = newProject(sandbox, "review-fix-clean");
+        Path cleanTask = clean.resolve(".oseer/tasks/hello.yaml");
+        Files.writeString(cleanTask, Files.readString(cleanTask) + "mode: review-fix\nprior_writers: [authorvendor]\n");
+        writeProfiles(home, sandbox, "review-fix-clean", 1, 1);
+        TaskLoop.Outcome nothing = loop(clean, home, "rf2");
+        check.eq("an audit with nothing to repair stops", "audit_found_nothing", nothing.reason());
+        check.that("before a writer is paid", !Files.exists(sandbox.resolve("review-fix-clean-impl.count")));
+
+        // A branch already committed onto the diff base still has authors (major 3).
+        Path own = newProject(sandbox, "review-fix-own");
+        Path ownTask = own.resolve(".oseer/tasks/hello.yaml");
+        Files.writeString(ownTask, Files.readString(ownTask) + "mode: review-fix\nprior_writers: [reviewvendor]\n");
+        writeProfiles(home, sandbox, "review-fix-own", 1, 1);
+        TaskLoop.Outcome refused = loop(own, home, "rf3");
+        check.that("a declared author never audits its own branch, even with no diff",
+                !Files.exists(sandbox.resolve("review-fix-own-review.count")));
+        check.that("so the run does not report a clean audit", !"audit_found_nothing".equals(refused.reason())
+                && !refused.ok());
+        check.eq("and nobody wrote", false, Files.exists(sandbox.resolve("review-fix-own-impl.count")));
+
+        // Round-2 major 5: a policy that only reviews high risk still reviews review-fix work,
+        // so the audit finds its reviewer instead of stopping late after the baseline gates.
+        Path highOnly = newProject(sandbox, "review-fix-high");
+        Files.writeString(highOnly.resolve("src/result.txt"), "already on the branch\n");
+        Path highTask = highOnly.resolve(".oseer/tasks/hello.yaml");
+        Files.writeString(highTask, Files.readString(highTask) + "mode: review-fix\nprior_writers: [authorvendor]\n");
+        writeProfiles(home, sandbox, "review-fix-high", 1, 2);
+        Path policy = home.resolve("policy.yaml");
+        Files.writeString(policy, Files.readString(policy).replace("required_for_risk: [medium, high]",
+                "required_for_risk: [high]"));
+        TaskLoop.Outcome audited = loop(highOnly, home, "rf4");
+        check.eq("review-fix is reviewed even when the policy reviews only high risk", "ready_for_human",
+                audited.reason());
+        check.eq("the reader audited and judged the fix", "2",
+                Files.readString(sandbox.resolve("review-fix-high-review.count")).strip());
     }
 
     private TaskLoop.Outcome loop(Path project, Path home, String runId) throws Exception {

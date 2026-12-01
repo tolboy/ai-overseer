@@ -227,8 +227,17 @@ final class WorkflowPreview {
                 double minimum = 0;
                 for (Workflow.Stage stage : workflow.stages()) {
                     if (stage.kind() != Workflow.Kind.ROLE || skipReason(stage, user, task, reviewByRisk) != null) continue;
-                    minimum += selectableProfiles(stage, user, overlay, Map.of()).stream()
-                            .filter(p -> p.maxCostUsd() != null).mapToDouble(p -> p.maxCostUsd()).min().orElse(0);
+                    minimum += cheapestBound(stage, user, overlay);
+                }
+                // The first pass also makes the review-fix audit (a reader call) and every
+                // subtask after the first (implementer calls), as the strict reservation does.
+                if (task.auditFirst()) {
+                    Workflow.Stage reader = WorkflowAdmission.firstReader(workflow, user, task, reviewByRisk);
+                    if (reader != null) minimum += cheapestBound(reader, user, overlay);
+                }
+                Workflow.Stage writer = WorkflowAdmission.firstImplementer(workflow, user, task, reviewByRisk);
+                if (writer != null && task.subtasks().size() > 1) {
+                    minimum += (task.subtasks().size() - 1) * cheapestBound(writer, user, overlay);
                 }
                 result.put("strict_minimum_bound_usd", minimum);
                 if (task.budget().maxCostUsd() > 0 && minimum > task.budget().maxCostUsd())
@@ -324,4 +333,11 @@ final class WorkflowPreview {
         }
         return prepared.targets();
     }
+
+    /** The cheapest declared worst case among the profiles a stage might dispatch. */
+    private static double cheapestBound(Workflow.Stage stage, UserConfig user, RunOverride overlay) {
+        return selectableProfiles(stage, user, overlay, Map.of()).stream()
+                .filter(p -> p.maxCostUsd() != null).mapToDouble(p -> p.maxCostUsd()).min().orElse(0);
+    }
+
 }

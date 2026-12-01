@@ -649,7 +649,7 @@ public final class TaskLoop {
             String diffBaseCommit, Map<String, String> configSnapshot, String contractHash,
             RunOverride overlay, Map<String, String> authorizedFailover, boolean reviewByRisk,
             CallPlan callPlan, RunBudget budget, List<Map<String, Object>> steps) {
-        boolean reviewRequired = task.reviewOnly() || (reviewByRisk
+        boolean reviewRequired = task.reviewOnly() || task.auditFirst() || (reviewByRisk
                 && user.policy().roles().containsKey("reviewer"));
         boolean visualRoleConfigured = user.policy() != null
                 && user.policy().roles().containsKey("visual_qa");

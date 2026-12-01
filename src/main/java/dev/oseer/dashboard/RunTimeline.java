@@ -97,15 +97,21 @@ public final class RunTimeline {
         } else {
             boolean running = false;
             boolean controllerStopped = false;
+            boolean alive = summary == null && reserved != null && DashboardState.controllerAlive(reserved);
+            // A step folder with no verdict yet is only running while its controller is: one
+            // that died mid-gate would otherwise read as running forever, and `oseer wait`
+            // would sit out its whole timeout.
+            boolean dead = summary == null && reserved != null
+                    && reserved.get("controller_pid") instanceof Number && !alive;
             steps = new ArrayList<>();
             for (Path step : stepDirectories(runsRoot, runId)) {
                 Map<String, Object> row = liveStep(step, runsRoot, runId);
                 if (row == null) continue;
+                if (dead && "running".equals(row.get("status"))) row.put("status", "controller_stopped");
                 if ("running".equals(row.get("status"))) running = true;
                 if ("controller_stopped".equals(row.get("status"))) controllerStopped = true;
                 steps.add(row);
             }
-            boolean alive = summary == null && reserved != null && DashboardState.controllerAlive(reserved);
             // Alive with steps already on disk is between stages, not back at the start.
             result.put("state", running ? "running" : controllerStopped ? "controller_stopped"
                     : summary != null ? "stopped"
@@ -284,7 +290,8 @@ public final class RunTimeline {
             if (!(item instanceof Map<?, ?> step)) continue;
             Map<String, Object> row = new LinkedHashMap<>();
             for (String key : List.of("step", "stage", "attempt", "ok", "code", "profile", "vendor", "cost_usd", "role",
-                    "reused_from", "fix_for", "blocking_findings", "independence")) {
+                    "reused_from", "fix_for", "blocking_findings", "independence",
+                    "subtask", "subtask_index", "subtasks_total", "audit")) {
                 copyScalar(row, step, key);
             }
             if (!row.containsKey("stage")) row.put("stage", step.get("step"));

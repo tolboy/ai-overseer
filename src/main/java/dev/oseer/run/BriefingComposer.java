@@ -81,6 +81,44 @@ final class BriefingComposer {
         return out.toString();
     }
 
+    /**
+     * What one subtask dispatch is told (#27): the whole goal for orientation, which step this
+     * is, what earlier dispatches already did, and that the gates judge only at the end.
+     */
+    static String subtaskPackage(dev.oseer.config.TaskSpec.ResolvedTask task,
+                                 List<dev.oseer.config.TaskSpec.Subtask> plan, int index) {
+        dev.oseer.config.TaskSpec.Subtask current = plan.get(index);
+        StringBuilder brief = new StringBuilder();
+        brief.append("# Subtask ").append(index + 1).append(" of ").append(plan.size())
+                .append(": ").append(current.id()).append("\n\n");
+        brief.append("This dispatch implements only this step of the task goal:\n\n")
+                .append(current.goal().strip()).append("\n\n");
+        if (index > 0) {
+            brief.append("Already done by earlier dispatches in this worktree (build on it, do not redo it):\n");
+            for (int earlier = 0; earlier < index; earlier++) {
+                brief.append("- ").append(plan.get(earlier).id()).append(": ")
+                        .append(firstLine(plan.get(earlier).goal())).append('\n');
+            }
+            brief.append('\n');
+        }
+        if (index < plan.size() - 1) {
+            brief.append("Later dispatches will do (leave them for later):\n");
+            for (int later = index + 1; later < plan.size(); later++) {
+                brief.append("- ").append(plan.get(later).id()).append(": ")
+                        .append(firstLine(plan.get(later).goal())).append('\n');
+            }
+            brief.append('\n');
+        }
+        brief.append("The acceptance checks and reviewers judge the whole candidate after the last "
+                + "subtask, so do not spend turns building your own end-to-end check of the full goal.\n");
+        return brief.toString();
+    }
+
+    private static String firstLine(String text) {
+        String line = text.strip().lines().findFirst().orElse("");
+        return line.length() > 160 ? line.substring(0, 157) + "..." : line;
+    }
+
     String reviewerPackage(Workflow.Stage stage) {
         if (task.reviewOnly()) return null;
         Map<String, Object> own = reviews.lastFindingRound(stage.name());
