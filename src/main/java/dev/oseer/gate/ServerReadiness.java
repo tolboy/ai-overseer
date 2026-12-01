@@ -47,7 +47,15 @@ public final class ServerReadiness {
     public static final int SETTLE_ANSWERS = 2;
     public static final Duration DEFAULT_INTERVAL = Duration.ofMillis(300);
 
+    static final Duration PROBE_CONNECT_TIMEOUT = Duration.ofSeconds(2);
+    static final Duration PROBE_READ_TIMEOUT = Duration.ofSeconds(5);
+
     private ServerReadiness() {}
+
+    private static Duration clamp(Duration wanted, Duration left, Duration floor) {
+        Duration bounded = wanted.compareTo(left) > 0 ? left : wanted;
+        return bounded.compareTo(floor) < 0 ? floor : bounded;
+    }
 
     public static Result await(String url, Duration limit) throws InterruptedException {
         return await(url, limit, DEFAULT_INTERVAL, SETTLE_ANSWERS);
@@ -62,7 +70,7 @@ public final class ServerReadiness {
         String last = "not probed";
         while (true) {
             attempts++;
-            last = answer(url);
+            last = answer(url, Duration.ofNanos(Math.max(0, deadline - System.nanoTime())));
             streak = last.startsWith("HTTP ") && status(last) < 500 ? streak + 1 : 0;
             long now = System.nanoTime();
             long waited = Duration.ofNanos(now - started).toMillis();
@@ -83,24 +91,26 @@ public final class ServerReadiness {
 
     /**
      * One probe: {@code HTTP <status>} when the server answered, otherwise a short reason.
-     * HTTP/1.1 for the reason {@link VisualQaRunner#httpOk} gives.
+     * HTTP/1.1 for the reason {@link VisualQaRunner#httpOk} gives. The connect and read
+     * timeouts are clamped to {@code left}, the time before the caller's deadline, so a
+     * stalled server cannot carry the wait past its bound. An interrupt is a cancellation,
+     * not an answer, so it propagates.
      */
-    static String answer(String url) {
+    static String answer(String url, Duration left) throws InterruptedException {
+        Duration floor = Duration.ofMillis(100);
+        Duration read = clamp(PROBE_READ_TIMEOUT, left, floor);
         HttpClient client = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
-                .connectTimeout(Duration.ofSeconds(2)).build();
+                .connectTimeout(clamp(PROBE_CONNECT_TIMEOUT, left, floor)).build();
         try {
             HttpRequest request = HttpRequest.newBuilder(URI.create(url)).GET()
-                    .timeout(Duration.ofSeconds(5)).build();
+                    .timeout(read).build();
             HttpResponse<Void> response = client.send(request, HttpResponse.BodyHandlers.discarding());
             return "HTTP " + response.statusCode();
         } catch (java.net.ConnectException refused) {
             return "connection refused";
         } catch (java.net.http.HttpTimeoutException slow) {
-            return "no answer within 5s";
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            return "interrupted";
+            return "no answer within " + read.toMillis() + " ms";
         } catch (Exception failed) {
             String message = failed.getMessage();
             return failed.getClass().getSimpleName() + (message == null || message.isBlank() ? "" : ": " + message);

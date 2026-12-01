@@ -20,6 +20,62 @@ public final class ServerReadinessTest implements Suite {
         slowStartingServerIsWaitedFor(check);
         serverThatNeverAnswersTimesOutClearly(check);
         serverErrorsAreNotReady(check);
+        stalledServerKeepsTheBound(check);
+        interruptIsACancellation(check);
+    }
+
+    /** A server that accepts and never answers: the probe's read timeout is clamped to the bound. */
+    private static void stalledServerKeepsTheBound(Check check) throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newCachedThreadPool(task -> {
+            Thread thread = new Thread(task, "stalled-server");
+            thread.setDaemon(true);
+            return thread;
+        });
+        server.setExecutor(pool);
+        server.createContext("/", exchange -> {
+            try {
+                Thread.sleep(30_000);
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+            }
+            exchange.close();
+        });
+        server.start();
+        try {
+            long started = System.nanoTime();
+            ServerReadiness.Result result = ServerReadiness.await(url(server.getAddress().getPort()),
+                    Duration.ofSeconds(1));
+            long took = Duration.ofNanos(System.nanoTime() - started).toMillis();
+            check.that("a stalled server is not ready", !result.ready());
+            check.that("and the wait stays near its 1 s bound, not the 5 s read timeout (" + took + " ms)",
+                    took < 3_000);
+            check.that("the last answer names the clamped timeout, not 5s",
+                    result.lastAnswer().startsWith("no answer within") && !result.lastAnswer().contains("5s"));
+        } finally {
+            server.stop(0);
+            pool.shutdownNow();
+        }
+    }
+
+    /** Interrupting the wait cancels it; it is not recorded as a server that never came up. */
+    private static void interruptIsACancellation(Check check) throws Exception {
+        int port = freePort();
+        java.util.concurrent.atomic.AtomicReference<Throwable> thrown = new java.util.concurrent.atomic.AtomicReference<>();
+        Thread waiter = new Thread(() -> {
+            try {
+                ServerReadiness.await(url(port), Duration.ofSeconds(20));
+            } catch (Throwable failure) {
+                thrown.set(failure);
+            }
+        });
+        waiter.start();
+        Thread.sleep(300);
+        waiter.interrupt();
+        waiter.join(10_000);
+        check.that("the wait ends promptly on an interrupt", !waiter.isAlive());
+        check.that("with an InterruptedException, not a not-ready result",
+                thrown.get() instanceof InterruptedException);
     }
 
     /** A dev server that binds its port 1.5 s after it was started, the way a cold one does. */
