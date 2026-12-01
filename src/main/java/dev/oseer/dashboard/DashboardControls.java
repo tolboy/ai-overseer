@@ -59,7 +59,7 @@ final class DashboardControls {
             async function settingsPost(path,request){const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Overseer-Token':token},body:JSON.stringify(request)});const result=await response.json();
             if(!response.ok)throw Error(response.status===409?'{{t:next.settings_conflict}}'+(result.error??'config_conflict')+'{{t:next.reload_and_check_the_diff}}':result.message??result.error);return result}
             function clearTaskEdit(){taskEdit=null;$('task-apply').disabled=true;$('task-edit-diff').textContent='';$('task-edit-file').textContent='';$('task-save-status').textContent=''}
-            const modeHelp={'':'{{t:next.mode_not_set_task_and}}',quick:'{{t:next.quick_low_risk_policy_usually}}',bug:'{{t:next.bug_requires_reproduce_a_command}}',task:'{{t:next.task_no_preset_same_as}}',refactor:'{{t:next.refactor_behavior_stays_the_same}}'};
+            const modeHelp={'':'{{t:next.mode_not_set_task_and}}',quick:'{{t:next.quick_low_risk_policy_usually}}',bug:'{{t:next.bug_requires_reproduce_a_command}}',task:'{{t:next.task_no_preset_same_as}}',refactor:'{{t:next.refactor_behavior_stays_the_same}}',review:'{{t:next.review_help}}','review-fix':'{{t:next.review_fix_help}}'};
             function drawModeHelp(){$('task-mode-help').textContent=modeHelp[$('task-mode').value]??''}
             function fillLimits(d){for(const key of limitKeys)$('limit-'+key).value=d[key]??'';$('task-mode').value=d.mode??'';drawModeHelp()}
             $('task-mode').addEventListener('change',()=>{drawModeHelp();clearNext();$('next-status').textContent='{{t:next.mode_changed_click_check_lineup}}';$('next-preview').disabled=false});
