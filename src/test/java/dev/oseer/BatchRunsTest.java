@@ -154,6 +154,27 @@ public final class BatchRunsTest implements Suite {
             Thread.sleep(300);
             check.that("and so is everything it started", grandchildren.stream().noneMatch(ProcessHandle::isAlive));
 
+            // Round-3 major 1: an interrupted worker still gives the run its grace period,
+            // and keeps its interrupt. The child traps SIGTERM and needs ~1 s to settle; a
+            // forced kill would end it with 137 instead of 0.
+            if (!dev.oseer.core.Platform.isWindows()) {
+                Process settling = new ProcessBuilder("sh", "-c",
+                        "trap 'sleep 1; exit 0' TERM; while :; do sleep 0.1; done")
+                        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                        .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+                Thread.sleep(300);
+                Thread.currentThread().interrupt();
+                long started = System.nanoTime();
+                BatchRuns.stopTree(settling);
+                long tookMillis = (System.nanoTime() - started) / 1_000_000;
+                boolean stillInterrupted = Thread.interrupted(); // also clears it for the rest
+                check.that("an interrupted worker keeps its interrupt", stillInterrupted);
+                check.that("the run has stopped", !settling.isAlive());
+                check.that("it was given time to settle (" + tookMillis + " ms)", tookMillis >= 700);
+                check.that("and was not force-killed (exit " + settling.exitValue() + ")",
+                        settling.exitValue() != 137);
+            }
+
             // Round-2 minor 6: the batch folder is excluded in the repository it is started
             // from, even when no entry runs there (here none runs at all).
             Path home = sandbox.resolve("home-repo");

@@ -419,16 +419,39 @@ public final class BatchRuns {
         };
     }
 
-    /** Stops a run and everything it started: vendor CLIs, browsers, gate commands. */
+    /** How long a stopped run gets to settle (record the interrupt, release its lease). */
+    static final long STOP_GRACE_SECONDS = 5;
+
+    /**
+     * Stops a run and everything it started: vendor CLIs, browsers, gate commands.
+     *
+     * <p>Usually called from a worker thread that was just interrupted (Ctrl-C, a failed
+     * entry ending the batch). Waiting on an interrupted thread throws at once, which used to
+     * kill the run with no grace at all, so its {@code oseer run} never recorded
+     * {@code controller_interrupted} or settled its worktree lease, and the catch then
+     * cleared the flag the caller had just set. The flag is now set aside for the wait and
+     * restored afterwards, and the wait runs to its deadline (round-3 follow-up to #67).</p>
+     */
     public static void stopTree(Process process) {
-        List<ProcessHandle> children = process.descendants().toList();
-        process.destroy();
-        children.forEach(ProcessHandle::destroy);
+        boolean interrupted = Thread.interrupted();
         try {
-            if (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) process.destroyForcibly();
-        } catch (InterruptedException stillInterrupted) {
-            process.destroyForcibly();
+            List<ProcessHandle> children = process.descendants().toList();
+            process.destroy();
+            children.forEach(ProcessHandle::destroy);
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(STOP_GRACE_SECONDS);
+            while (process.isAlive()) {
+                long left = deadline - System.nanoTime();
+                if (left <= 0) break;
+                try {
+                    process.waitFor(left, java.util.concurrent.TimeUnit.NANOSECONDS);
+                } catch (InterruptedException again) {
+                    interrupted = true; // remembered; the grace period still runs out
+                }
+            }
+            if (process.isAlive()) process.destroyForcibly();
+            children.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
-        children.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
     }
 }
