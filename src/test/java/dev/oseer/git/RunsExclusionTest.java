@@ -56,6 +56,27 @@ public final class RunsExclusionTest implements Suite {
         Files.writeString(linked.resolve(".oseer/runs/run-2/run.json"), "{}");
         check.eq("and its evidence is hidden too", "", git(linked, "status", "--porcelain").strip());
 
+        // A project in a subdirectory of its repository (review minor 11).
+        Path mono = sandbox.resolve("mono");
+        Files.createDirectories(mono.resolve("apps/web"));
+        git(mono, "init", "-q");
+        RunsExclusion.ensure(mono.resolve("apps/web"));
+        String monoExclude = Files.readString(mono.resolve(".git/info/exclude"));
+        check.contains("a nested project gets its own anchored line", monoExclude, "/apps/web/.oseer/runs/");
+        Files.createDirectories(mono.resolve("apps/web/.oseer/runs/r1"));
+        Files.writeString(mono.resolve("apps/web/.oseer/runs/r1/run.json"), "{}");
+        check.eq("and its evidence is hidden", "", git(mono, "status", "--porcelain").strip());
+
+        if (!dev.oseer.core.Platform.isWindows()) {
+            Path linkedExclude = sandbox.resolve("linked-exclude");
+            Files.createDirectories(linkedExclude.resolve(".git/info"));
+            Path target = sandbox.resolve("shared-exclude");
+            Files.writeString(target, "# shared\n");
+            Files.createSymbolicLink(linkedExclude.resolve(".git/info/exclude"), target);
+            check.eq("a symlinked exclude file is left alone", null, RunsExclusion.ensure(linkedExclude));
+            check.eq("and nothing is written through it", "# shared\n", Files.readString(target));
+        }
+
         Path other = sandbox.resolve("other");
         Files.createDirectories(other.resolve(".git/info"));
         Files.writeString(other.resolve(".git/info/exclude"), "# mine\n.oseer/\n");

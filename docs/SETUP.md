@@ -585,7 +585,10 @@ name the reviewed base such as `origin/main`. The command creates:
 Run evidence is never part of the product: `runs/.gitignore` ignores everything in it, and
 `init` (and every run reservation) adds `/.oseer/runs/` and `/.oseer/batches/` to the repository's local
 `info/exclude`, shared by all linked worktrees and never committed. `git status` and
-Git-driven tools then skip it. A linter that reads only its own ignore file (`prettier
+Git-driven tools then skip it. A repository
+that committed `.oseer/runs/.gitignore` from an older `init` (it un-ignored `*.json` and
+`*.jsonl`) has to replace that file's content with `*` and `!.gitignore`: a `.gitignore`
+inside the folder takes precedence over `info/exclude`. A linter that reads only its own ignore file (`prettier
 --check .` reads the root `.gitignore`/`.prettierignore`) still needs `.oseer/` there, or a
 gate scoped to the product paths.
 
