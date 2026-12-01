@@ -57,6 +57,7 @@ public final class VisualQaTest implements Suite {
             upgradeHostileServerChecks(check);
             occupiedPortChecks(check, project);
             coldServerChecks(check, project);
+            busyNetworkChecks(check, project);
             contractPreflightChecks(check, project);
             a11yRankingChecks(check, sandbox);
         } finally {
@@ -871,6 +872,76 @@ public final class VisualQaTest implements Suite {
         } finally {
             starter.join(10_000);
             if (server.get() != null) server.get().stop(0);
+        }
+    }
+
+    /**
+     * PR review M5: a page that holds a request open (a long poll, a streaming fetch) must not
+     * use up the whole settle bound before step 1. The held request stops counting once it is
+     * stale, the control that appears late is still waited for, and the settle ends well
+     * before the 15 s default bound.
+     */
+    private void busyNetworkChecks(Check check, Path project) throws Exception {
+        Path adapter = Path.of("scripts", "visual-qa.mjs").toAbsolutePath();
+        if (!Files.isRegularFile(adapter) || !nodeAvailable() || browser() == null) return;
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newCachedThreadPool(task -> {
+            Thread thread = new Thread(task, "busy-network");
+            thread.setDaemon(true);
+            return thread;
+        });
+        server.setExecutor(pool);
+        server.createContext("/poll", exchange -> {
+            try {
+                Thread.sleep(40_000);
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+            }
+            exchange.close();
+        });
+        server.createContext("/", exchange -> {
+            byte[] body = """
+                    <html><body><div id="app">loading</div><script>
+                    fetch('/poll').catch(function () {});
+                    setTimeout(function () {
+                      var button = document.createElement('button');
+                      button.setAttribute('data-testid', 'busy');
+                      button.textContent = 'Busy';
+                      document.body.appendChild(button);
+                    }, 2000);
+                    </script></body></html>
+                    """.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "text/html; charset=utf-8");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            Files.writeString(project.resolve(".oseer/tasks/busy.yaml"), """
+                    version: 1
+                    id: busy
+                    goal: Check a page that keeps a request open
+                    scope: code
+                    visual_qa:
+                      required: true
+                      url: "http://127.0.0.1:%d/"
+                      scenarios: ["800x600: testid=busy visible"]
+                    """.formatted(server.getAddress().getPort()));
+            VisualQaRunner.Outcome busy = new VisualQaRunner(new ProcessRunner())
+                    .run(new ConfigLoader().load(project, "busy"), "vq-busy");
+            check.eq("a page holding a request open still passes", "passed", busy.code());
+            Map<?, ?> body = (Map<?, ?>) busy.data().get("adapter");
+            Map<?, ?> scenario = (Map<?, ?>) ((List<?>) body.get("scenarios")).get(0);
+            Map<?, ?> settle = (Map<?, ?>) scenario.get("settle");
+            check.eq("the late control is still waited for", Boolean.TRUE, settle.get("first_target_visible"));
+            long waited = ((Number) settle.get("waited_ms")).longValue();
+            check.that("and the held request does not use up the settle bound (" + waited + " ms)",
+                    waited < 12_000);
+        } finally {
+            server.stop(0);
+            pool.shutdownNow();
         }
     }
 

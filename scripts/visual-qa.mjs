@@ -639,12 +639,16 @@ class Cdp {
 
   /**
    * Requests in flight, for the settle before step 1. Long-lived streams (an HMR event
-   * source, a WebSocket) never finish, so they are not counted.
+   * source, a WebSocket) never finish, so they are not counted. A main-frame navigation
+   * (a dev server reloading the page) starts the count over: the old document's requests
+   * never report finishing.
    */
   trackRequests(message) {
     if (!this.inflight) this.inflight = new Map();
     const params = message.params || {};
-    if (message.method === "Network.requestWillBeSent") {
+    if (message.method === "Page.frameNavigated" && params.frame && !params.frame.parentId) {
+      this.inflight.clear();
+    } else if (message.method === "Network.requestWillBeSent") {
       if (params.type === "EventSource" || params.type === "WebSocket") return;
       this.inflight.set(params.requestId, Date.now());
     } else if (message.method === "Network.loadingFinished" || message.method === "Network.loadingFailed") {
@@ -883,38 +887,41 @@ async function safeProbe(cdp, matcher) {
 /**
  * Let a freshly navigated page settle before step 1 (#38): the document complete, no
  * request in flight for half a second, and the element step 1 names on screen. All three
- * share one deadline, `--ready-seconds`. Nothing here fails a scenario: when the deadline
- * passes, step 1 runs anyway and reports what it finds, and the result says how long the
- * page was given.
+ * are checked together under one deadline, `--ready-seconds`, so a busy network cannot use
+ * up the time the first element needs. A request older than STALE_REQUEST_MS (a long poll,
+ * a streaming fetch) stops counting, and once the document is complete and the element is
+ * on screen, network quiet is waited for only up to half the deadline. Nothing here fails
+ * a scenario: when the deadline passes, step 1 runs anyway and reports what it finds, and
+ * the result says how long the page was given.
  */
+const STALE_REQUEST_MS = 5_000;
+
 async function settle(cdp, step) {
   const started = Date.now();
-  const deadline = started + Math.round(readySeconds * 1000);
+  const limitMs = Math.round(readySeconds * 1000);
+  const deadline = started + limitMs;
   const quietFor = 500;
-  let state = await readyState(cdp);
+  const target = firstTarget(step);
+  let state = null;
   let quietSince = null;
   let networkIdle = false;
+  let targetVisible = null;
   while (true) {
-    const busy = cdp.inflight ? cdp.inflight.size : 0;
+    state = await readyState(cdp);
+    const now = Date.now();
+    let busy = 0;
+    for (const since of (cdp.inflight || new Map()).values()) if (now - since < STALE_REQUEST_MS) busy++;
     if (state === "complete" && busy === 0) {
-      quietSince = quietSince ?? Date.now();
-      if (Date.now() - quietSince >= quietFor) { networkIdle = true; break; }
+      quietSince = quietSince ?? now;
     } else {
       quietSince = null;
     }
-    if (Date.now() >= deadline) break;
-    await sleep(100);
-    state = await readyState(cdp);
-  }
-  const target = firstTarget(step);
-  let targetVisible = null;
-  if (target) {
-    let info = await safeProbe(cdp, target);
-    while (!isVisible(info.found) && Date.now() < deadline) {
-      await sleep(200);
-      info = await safeProbe(cdp, target);
-    }
-    targetVisible = isVisible(info.found);
+    networkIdle = quietSince !== null && now - quietSince >= quietFor;
+    if (target) targetVisible = isVisible((await safeProbe(cdp, target)).found);
+    const targetReady = !target || targetVisible;
+    const done = state === "complete" && targetReady && (networkIdle || now - started >= limitMs / 2);
+    if (done || Date.now() >= deadline) break;
+    await sleep(150);
   }
   return {
     ready_state: state,
