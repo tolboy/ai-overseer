@@ -55,6 +55,7 @@ public final class TaskLoopTest implements Suite {
             subtasksRunInDependencyOrder(check, sandbox, home);
             subtasksContinuationKeepsTheRejectionNote(check, sandbox, home);
             reviewFixAuditsBeforeWriting(check, sandbox, home);
+            roundThreeStrictCapChecks(check, sandbox, home);
 
             // Clean run: implement, gates pass, review passes, stop for a human.
             Path clean = newProject(sandbox, "clean");
@@ -6997,6 +6998,125 @@ public final class TaskLoopTest implements Suite {
                 audited.reason());
         check.eq("the reader audited and judged the fix", "2",
                 Files.readString(sandbox.resolve("review-fix-high-review.count")).strip());
+    }
+
+    /**
+     * Round-3 follow-ups to #67: the strict cap and preflight for review-fix and subtasks.
+     * (b) the settings preview counts the audit and the later subtasks in its minimum;
+     * (c) fresh review-fix and subtasks runs finish under a strict cap, and a continuation
+     * that reuses the implement verdict is not charged its bound a second time;
+     * (d) review-fix is refused at preflight when no reviewer stage would run, even with a
+     * visual_qa role on the roster.
+     */
+    @SuppressWarnings("unchecked")
+    private void roundThreeStrictCapChecks(Check check, Path sandbox, Path home) throws Exception {
+        String reviewFix = "mode: review-fix\nprior_writers: [authorvendor]\n";
+        String subtasks = """
+                subtasks:
+                  - id: model
+                    goal: Write the result model
+                  - id: view
+                    goal: Show the result
+                    depends_on: [model]
+                  - id: docs
+                    goal: Document the result
+                    depends_on: [view]
+                """;
+
+        // (b) The preview's minimum: implement 0.02 + review 0.03, plus the audit (a
+        // reviewer call, 0.03) for review-fix, plus two more implementer calls for three
+        // subtasks.
+        Path previewFix = newProject(sandbox, "r3-preview-fix", "medium", 20, "0.07");
+        writeBoundedProfiles(home, sandbox, "r3-preview-fix", 0.02, 0.03);
+        appendTask(previewFix, reviewFix);
+        Map<String, Object> fixPreview = TaskLoop.settingsPreview(previewFix,
+                new ConfigLoader().load(previewFix, "hello"), UserConfig.load(home), RunOverride.NONE,
+                profile -> true);
+        check.that("the review-fix preview counts the audit in its strict minimum ("
+                        + fixPreview.get("strict_minimum_bound_usd") + ")",
+                Math.abs(((Number) fixPreview.get("strict_minimum_bound_usd")).doubleValue() - 0.08) < 1e-9);
+        check.contains("and a cap below it is budget_insufficient", Json.write(fixPreview.get("problems")),
+                "budget_insufficient");
+        Path previewSplit = newProject(sandbox, "r3-preview-split", "medium", 20, "0.20");
+        writeBoundedProfiles(home, sandbox, "r3-preview-split", 0.02, 0.03);
+        appendTask(previewSplit, subtasks);
+        Map<String, Object> splitPreview = TaskLoop.settingsPreview(previewSplit,
+                new ConfigLoader().load(previewSplit, "hello"), UserConfig.load(home), RunOverride.NONE,
+                profile -> true);
+        check.that("the subtasks preview counts every implementer call ("
+                        + splitPreview.get("strict_minimum_bound_usd") + ")",
+                Math.abs(((Number) splitPreview.get("strict_minimum_bound_usd")).doubleValue() - 0.09) < 1e-9);
+        check.that("and a cap above it raises no budget problem",
+                !Json.write(splitPreview.get("problems")).contains("budget_insufficient"));
+
+        // (c) Fresh runs under a strict cap reach the gate and stay under it.
+        Path strictFix = newProject(sandbox, "r3-strict-fix", "medium", 20, "0.50");
+        Files.writeString(strictFix.resolve("src/result.txt"), "already on the branch\n");
+        writeBoundedProfiles(home, sandbox, "r3-strict-fix", 0.02, 0.03);
+        appendTask(strictFix, reviewFix);
+        // The stand-in reviewer objects once (the audit), then approves the fix.
+        Path strictReviewer = home.resolve("profiles/loop-review.yaml");
+        String reviewerYaml = Files.readString(strictReviewer);
+        String objectingOnce = reviewerYaml.replaceFirst("(\"--threshold\"\\s*\\n\\s*- \")1\"", "$12\"");
+        check.that("the reviewer stand-in is set to object once", !objectingOnce.equals(reviewerYaml));
+        Files.writeString(strictReviewer, objectingOnce);
+        TaskLoop.Outcome fixedStrict = loop(strictFix, home, "r3f1");
+        check.eq("a review-fix run finishes under a strict cap", "ready_for_human", fixedStrict.reason());
+        check.eq("recording the strict mode", "strict", fixedStrict.summaryReport().get("cost_cap"));
+        Path strictSplit = newProject(sandbox, "r3-strict-split", "medium", 20, "0.50");
+        writeBoundedProfiles(home, sandbox, "r3-strict-split", 0.02, 0.03);
+        appendTask(strictSplit, subtasks);
+        TaskLoop.Outcome splitStrict = loop(strictSplit, home, "r3s1");
+        check.eq("a subtasks run finishes under a strict cap", "ready_for_human", splitStrict.reason());
+        check.eq("with one implementer call per subtask", "3",
+                Files.readString(sandbox.resolve("r3-strict-split-impl.count")).strip());
+
+        // (c, major 2) A continuation that reuses the implement verdict owes only the reviewer.
+        // The first run pays the implementer and one rate-limited reviewer call; the retry
+        // reuses implement and calls the reviewer once more. Charging implement's bound again
+        // on top of its inherited spend refused that call as budget_exhausted.
+        Path continued = newProject(sandbox, "r3-strict-continue", "medium", 20, R3_CONTINUE_CAP);
+        writeBoundedProfiles(home, sandbox, "r3-strict-continue", 0.02, 0.03);
+        writeCostlyProfile(home, sandbox, "loop-review", "reviewer", "reviewvendor",
+                "rate-limit-once", 0.03, 0.03);
+        TaskLoop.Outcome limited = loop(continued, home, "r3c1");
+        check.eq("the first run stops on the rate limit", "rate_limited", limited.reason());
+        TaskLoop.Outcome resumed = new TaskLoop(new ProcessRunner())
+                .run(new ConfigLoader().load(continued, "hello"), UserConfig.load(home), "r3c2",
+                        false, Map.of(), new TaskLoop.Continuation("r3c1", null, true));
+        check.eq("the continuation keeps the implement verdict",
+                List.of("implement"), ((Map<String, Object>) resumed.summaryReport()
+                        .getOrDefault("reused_judgements", Map.of())).get("stages"));
+        check.eq("and reaches the gate under the strict cap (" + resumed.summaryReport().get("budget_stop") + ")",
+                "ready_for_human", resumed.reason());
+        writeProfiles(home, sandbox, "r3-restore", 1, 1);
+
+        // (d) review-fix with no reviewer role: the visual_qa role does not audit.
+        Path noReader = newProject(sandbox, "r3-no-reader");
+        appendTask(noReader, reviewFix);
+        writeProfiles(home, sandbox, "r3-no-reader", 1, 1);
+        Files.writeString(home.resolve("policy.yaml"), """
+                version: 1
+                roles:
+                  implementer: { profiles: [loop-impl], strategy: first, require_independent_vendor: false }
+                  visual_qa: { profiles: [loop-review], strategy: first, require_independent_vendor: true }
+                review: { required_for_risk: [medium, high] }
+                """);
+        TaskLoop.Outcome refusedNoReader = loop(noReader, home, "r3n1");
+        check.that("review-fix with only a visual_qa reader is refused (" + refusedNoReader.reason() + ")",
+                !refusedNoReader.ok());
+        check.contains("at preflight, saying it needs a review stage",
+                Json.write(refusedNoReader.summaryReport()), "requires an active review stage");
+        check.that("and nothing was dispatched", !Files.exists(sandbox.resolve("r3-no-reader-review.count"))
+                && !Files.exists(sandbox.resolve("r3-no-reader-impl.count")));
+        writeProfiles(home, sandbox, "r3-restore-2", 1, 1);
+    }
+
+    private static final String R3_CONTINUE_CAP = "0.09";
+
+    private static void appendTask(Path project, String yaml) throws IOException {
+        Path task = project.resolve(".oseer/tasks/hello.yaml");
+        Files.writeString(task, Files.readString(task) + yaml);
     }
 
     private TaskLoop.Outcome loop(Path project, Path home, String runId) throws Exception {
