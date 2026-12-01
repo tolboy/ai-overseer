@@ -167,6 +167,28 @@ final class RepairBrief {
     static String reviewContext(Path root, RoleRunner.Outcome review, java.util.Set<String> severities,
                                  List<String> manual, boolean realAcceptance)
             throws Exception {
+        return render(root, review, severities, manual, realAcceptance, false, new long[1]);
+    }
+
+    /** An audit's brief and how many findings in it are the writer's to repair. */
+    record Audit(String brief, long findings) {}
+
+    /**
+     * #31: the audit of an existing branch is counted from the findings themselves, with the
+     * same filter a fix round uses (a verified {@code product_defect}, P1 or a severity the
+     * policy repairs), never from the rendered text, where a reviewer's own heading in its
+     * summary would look like a finding.
+     */
+    static Audit auditContext(Path root, RoleRunner.Outcome review, java.util.Set<String> severities,
+                              List<String> manual, boolean realAcceptance) throws Exception {
+        long[] count = new long[1];
+        String brief = render(root, review, severities, manual, realAcceptance, true, count);
+        return new Audit(brief, count[0]);
+    }
+
+    private static String render(Path root, RoleRunner.Outcome review, java.util.Set<String> severities,
+                                 List<String> manual, boolean realAcceptance, boolean productDefectsOnly,
+                                 long[] count) throws Exception {
         Map<String, Object> artifact = readArtifact(root, review);
         StringBuilder builder = new StringBuilder("# An independent reading asked for changes\n\n");
         if (artifact == null) return builder.append("(the reviewer artifact could not be read)\n").toString();
@@ -180,6 +202,8 @@ final class RepairBrief {
             // non-blocking finding handed over here is what the operator would otherwise have
             // had to read at the gate and send back by hand.
             if (!finding.blocking() && !severities.contains(finding.severity())) continue;
+            if (productDefectsOnly && !"product_defect".equals(finding.category())) continue;
+            count[0]++;
             Map<String, Object> raw = finding.raw();
             builder.append("## ").append(finding.id()).append(" — ").append(finding.path());
             if (raw.get("line") != null) builder.append(':').append(raw.get("line"));

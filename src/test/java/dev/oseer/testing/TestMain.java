@@ -23,6 +23,7 @@ public final class TestMain {
                 new dev.oseer.config.ProfileWarningsTest(),
                 new dev.oseer.git.RunsExclusionTest(),
                 new dev.oseer.role.ExecutableProbeTest(),
+                new dev.oseer.run.AuditBriefTest(),
                 new dev.oseer.RuntimeTest(),
                 new dev.oseer.WorktreeLeaseTest(),
                 new dev.oseer.DirectCaptureTest(),

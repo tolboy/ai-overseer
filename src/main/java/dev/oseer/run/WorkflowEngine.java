@@ -451,9 +451,10 @@ final class WorkflowEngine {
         stampFingerprint();
         baseline.requireUnchangedContract(loaded);
         if (!outcome.ok()) throw new StopException(RunFailurePolicy.reasonFor(outcome, "reviewer_failed"));
-        String brief = RepairBrief.reviewContext(loaded.root(), outcome, reviews.repairSeverities(),
+        RepairBrief.Audit audited = RepairBrief.auditContext(loaded.root(), outcome, reviews.repairSeverities(),
                 task.manualVerification(), task.acceptanceEvidence().recordsRealAcceptance());
-        long findings = brief.lines().filter(line -> line.startsWith("## ")).count();
+        String brief = audited.brief();
+        long findings = audited.findings();
         summary.put("audit_findings", findings);
         if (findings == 0) {
             progress.line("      the audit found nothing to repair; no writer is dispatched");
