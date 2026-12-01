@@ -52,6 +52,7 @@ public final class TaskLoopTest implements Suite {
             reviewOnlyKeepsFindingsSeparate(check, sandbox, home);
             recordedAcceptanceChecks(check, sandbox, home);
             unverifiedCitationDoesNotBlock(check, sandbox, home);
+            subtasksRunInDependencyOrder(check, sandbox, home);
 
             // Clean run: implement, gates pass, review passes, stop for a human.
             Path clean = newProject(sandbox, "clean");
@@ -6850,6 +6851,45 @@ public final class TaskLoopTest implements Suite {
                 new TaskLoop.Continuation("tj1", null, false));
         check.that("a judged stop hands the next writer no interruption note",
                 !Files.exists(judged.resolve(".oseer/runs/tj2/context/fix-0-interrupted.md")));
+    }
+
+    /**
+     * #27: a goal split into subtasks is one implementer dispatch per subtask, in depends_on
+     * order, each told which step it is; the gates and the reviewer then judge once.
+     */
+    private void subtasksRunInDependencyOrder(Check check, Path sandbox, Path home) throws Exception {
+        Path split = newProject(sandbox, "subtasks");
+        Path task = split.resolve(".oseer/tasks/hello.yaml");
+        Files.writeString(task, Files.readString(task) + """
+                subtasks:
+                  - id: wire-ui
+                    goal: Show the result on the page
+                    depends_on: [model]
+                  - id: model
+                    goal: Write the result model
+                  - id: docs
+                    goal: Document the result
+                    depends_on: [wire-ui]
+                """);
+        writeProfiles(home, sandbox, "subtasks", 1, 1);
+        TaskLoop.Outcome outcome = loop(split, home, "st1");
+        check.that("a split goal reaches the human gate", outcome.ok());
+        check.eq("every subtask was implemented", List.of("model", "wire-ui", "docs"),
+                outcome.summaryReport().get("subtasks_completed"));
+        check.eq("and the implementer was called once per subtask", "3",
+                Files.readString(sandbox.resolve("subtasks-impl.count")).strip());
+        List<?> steps = (List<?>) outcome.summaryReport().get("steps");
+        List<Object> order = new java.util.ArrayList<>();
+        for (Object step : steps) if (step instanceof Map<?, ?> row && row.get("subtask") != null) order.add(row.get("subtask"));
+        check.eq("in depends_on order", List.of("model", "wire-ui", "docs"), order);
+        String second = Files.readString(split.resolve(".oseer/runs/st1/context/fix-0-subtask-2.md"));
+        check.contains("each dispatch is told which step it is", second, "Subtask 2 of 3: wire-ui");
+        check.contains("and what is already done", second, "- model: Write the result model");
+        check.contains("and what is left for later", second, "- docs: Document the result");
+        check.that("each subtask has its own evidence directory",
+                Files.isDirectory(split.resolve(".oseer/runs/st1--subtask-3-0")));
+        check.eq("the reviewer still reads once", "1",
+                Files.readString(sandbox.resolve("subtasks-review.count")).strip());
     }
 
     private TaskLoop.Outcome loop(Path project, Path home, String runId) throws Exception {

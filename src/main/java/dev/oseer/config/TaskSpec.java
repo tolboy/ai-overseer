@@ -35,7 +35,8 @@ public record TaskSpec(
         List<String> priorWriters,
         String mode,
         AcceptanceEvidence acceptanceEvidence,
-        String baseRef) {
+        String baseRef,
+        List<Subtask> subtasks) {
 
     /**
      * Task modes: named presets for the shape of a piece of work, borrowed from the way people
@@ -71,11 +72,12 @@ public record TaskSpec(
                     RunOverride use, List<String> manualVerification, List<String> priorWriters) {
         this(id, goal, nonGoals, risk, scope, checks, acceptance, reproduce, authority, visualQa,
                 budget, maxFixAttempts, timeoutMinutes, reviewAssurance, use, manualVerification,
-                priorWriters, null, null, null);
+                priorWriters, null, null, null, null);
     }
 
     public TaskSpec {
         if (use == null) use = RunOverride.NONE;
+        subtasks = subtasks == null ? List.of() : List.copyOf(subtasks);
         manualVerification = manualVerification == null ? List.of() : List.copyOf(manualVerification);
         priorWriters = priorWriters == null ? List.of() : List.copyOf(priorWriters);
         if (acceptanceEvidence == null) acceptanceEvidence = AcceptanceEvidence.NONE;
@@ -88,7 +90,7 @@ public record TaskSpec(
                     RunOverride use, List<String> manualVerification) {
         this(id, goal, nonGoals, risk, scope, checks, acceptance, reproduce, authority, visualQa,
                 budget, maxFixAttempts, timeoutMinutes, reviewAssurance, use, manualVerification,
-                List.of(), null, null, null);
+                List.of(), null, null, null, null);
     }
 
     /**
@@ -102,6 +104,73 @@ public record TaskSpec(
     public static final Set<String> REVIEW_ASSURANCES = Set.of("independent", "same_vendor_peer");
 
     public record Authority(boolean workspaceWrite, boolean network, boolean land) {}
+
+    /**
+     * One step of a multi-step goal (#27). The implementer is dispatched once per subtask, in
+     * {@code depends_on} order, over the same worktree, before any gate runs; a fix round is
+     * still one dispatch with the failure in hand.
+     */
+    public record Subtask(String id, String goal, List<String> dependsOn) {
+        public Subtask {
+            dependsOn = dependsOn == null ? List.of() : List.copyOf(dependsOn);
+        }
+    }
+
+    /** At most this many subtasks: the planner schema's limit, and a bound on role calls. */
+    public static final int MAX_SUBTASKS = 8;
+
+    /**
+     * Subtasks in an order where every one comes after what it depends on (stable: ties keep
+     * the written order). Problems are added to {@code collector}; the result is then empty.
+     */
+    public static List<Subtask> orderSubtasks(List<Subtask> written, ConfigException.Collector collector) {
+        if (written.isEmpty()) return List.of();
+        if (written.size() > MAX_SUBTASKS) {
+            collector.add("subtasks may list at most " + MAX_SUBTASKS + ", got " + written.size());
+            return List.of();
+        }
+        java.util.Map<String, Subtask> byId = new java.util.LinkedHashMap<>();
+        for (Subtask subtask : written) {
+            if (subtask.id() == null || !RepoPath.isSlug(subtask.id()) || subtask.id().length() > 40) {
+                collector.add("subtask id must be a lowercase slug of at most 40 characters, got '" + subtask.id() + "'");
+                return List.of();
+            }
+            if (subtask.goal() == null || subtask.goal().isBlank() || subtask.goal().length() > 2000) {
+                collector.add("subtask '" + subtask.id() + "' needs a goal of 1-2000 characters");
+                return List.of();
+            }
+            if (byId.put(subtask.id(), subtask) != null) {
+                collector.add("subtask id '" + subtask.id() + "' is listed twice");
+                return List.of();
+            }
+        }
+        for (Subtask subtask : written) {
+            for (String dependency : subtask.dependsOn()) {
+                if (!byId.containsKey(dependency) || dependency.equals(subtask.id())) {
+                    collector.add("subtask '" + subtask.id() + "' depends on '" + dependency
+                            + "', which is not another subtask of this task");
+                    return List.of();
+                }
+            }
+        }
+        List<Subtask> ordered = new ArrayList<>();
+        Set<String> placed = new LinkedHashSet<>();
+        while (ordered.size() < written.size()) {
+            boolean progressed = false;
+            for (Subtask subtask : written) {
+                if (placed.contains(subtask.id()) || !placed.containsAll(subtask.dependsOn())) continue;
+                ordered.add(subtask);
+                placed.add(subtask.id());
+                progressed = true;
+                break;
+            }
+            if (!progressed) {
+                collector.add("subtasks depend on each other in a cycle; depends_on must form a DAG");
+                return List.of();
+            }
+        }
+        return List.copyOf(ordered);
+    }
     public record VisualQa(boolean required, List<String> scenarios, String start, String url,
                            String evidence) {
         public VisualQa {
@@ -163,7 +232,7 @@ public record TaskSpec(
             "version", "id", "goal", "non_goals", "risk", "scope", "checks", "acceptance", "reproduce",
             "authority", "visual_qa", "budgets", "max_fix_attempts", "timeout_minutes",
             "review_assurance", "use", "manual_verification", "prior_writers", "mode",
-            "acceptance_evidence", "base_ref");
+            "acceptance_evidence", "base_ref", "subtasks");
     private static final Set<String> AUTHORITY_KEYS = Set.of("workspace_write", "network", "land");
     private static final Set<String> VISUAL_KEYS =
             Set.of("required", "scenarios", "start", "url", "evidence");
@@ -291,11 +360,23 @@ public record TaskSpec(
 
         AcceptanceEvidence acceptanceEvidence = parseAcceptanceEvidence(root);
 
+        List<Subtask> writtenSubtasks = new ArrayList<>();
+        for (Values row : root.mapList("subtasks")) {
+            row.rejectUnknownKeys(Set.of("id", "goal", "depends_on"));
+            writtenSubtasks.add(new Subtask(row.requireString("id"), row.requireString("goal"),
+                    row.optStringList("depends_on", List.of())));
+        }
+        List<Subtask> subtasks = orderSubtasks(writtenSubtasks, root.collector());
+        if ("review".equals(mode) && !writtenSubtasks.isEmpty()) {
+            root.collector().add("mode: review writes nothing, so it cannot have subtasks");
+        }
+
         root.throwIfAny();
         if (risk == null && "quick".equals(mode)) risk = "low";
         return new TaskSpec(id, goal, List.copyOf(nonGoals), risk, scope, checks, acceptance, reproduce,
                 authority, visualQa, budget, maxFixAttempts, timeoutMinutes, reviewAssurance, use,
-                manualVerification, List.copyOf(priorWriters), mode, acceptanceEvidence, baseRef);
+                manualVerification, List.copyOf(priorWriters), mode, acceptanceEvidence, baseRef,
+                subtasks);
     }
 
     /**
@@ -474,7 +555,8 @@ public record TaskSpec(
                 manualVerification,
                 priorWriters,
                 "review".equals(mode),
-                acceptanceEvidence);
+                acceptanceEvidence,
+                subtasks);
     }
 
     private static List<String> resolveCommands(List<String> requested, boolean bareChecks,
@@ -515,12 +597,28 @@ public record TaskSpec(
             List<String> manualVerification,
             List<String> priorWriters,
             boolean reviewOnly,
-            AcceptanceEvidence acceptanceEvidence) {
+            AcceptanceEvidence acceptanceEvidence,
+            List<Subtask> subtasks) {
 
         public ResolvedTask {
+            subtasks = subtasks == null ? List.of() : List.copyOf(subtasks);
             manualVerification = manualVerification == null ? List.of() : List.copyOf(manualVerification);
             priorWriters = priorWriters == null ? List.of() : List.copyOf(priorWriters);
             if (acceptanceEvidence == null) acceptanceEvidence = AcceptanceEvidence.NONE;
+        }
+
+        /** Without subtasks: the shape every caller used before #27. */
+        public ResolvedTask(String id, String goal, List<String> nonGoals, String risk,
+                            String baseRef, List<String> scopePaths, List<String> baselineCommands,
+                            List<String> acceptanceCommands, List<String> reproduceCommands,
+                            Authority authority, VisualQa visualQa, Budget budget,
+                            long maxFixAttempts, long timeoutMinutes, String reviewAssurance,
+                            List<String> manualVerification, List<String> priorWriters,
+                            boolean reviewOnly, AcceptanceEvidence acceptanceEvidence) {
+            this(id, goal, nonGoals, risk, baseRef, scopePaths, baselineCommands,
+                    acceptanceCommands, reproduceCommands, authority, visualQa, budget,
+                    maxFixAttempts, timeoutMinutes, reviewAssurance, manualVerification,
+                    priorWriters, reviewOnly, acceptanceEvidence, List.of());
         }
 
         public ResolvedTask(String id, String goal, List<String> nonGoals, String risk,
@@ -623,6 +721,16 @@ public record TaskSpec(
             // A review-only run and a run that may write are judged by different terms.
             // Omitted when false, so every existing contract keeps its hash.
             if (reviewOnly) fields.put("review_only", "true");
+            // How the goal is split changes what each dispatch is asked to do. Omitted when
+            // empty, so every existing contract keeps its hash.
+            if (!subtasks.isEmpty()) {
+                StringBuilder plan = new StringBuilder();
+                for (Subtask subtask : subtasks) {
+                    plan.append(subtask.id()).append('\u0001').append(subtask.goal()).append('\u0001')
+                            .append(String.join(",", subtask.dependsOn())).append('\u0000');
+                }
+                fields.put("subtasks", plan.toString());
+            }
             // What a reader is told already passed. Changing it changes whether a contract_gap
             // about "nothing was tested" is noise. Omitted when empty, so existing contracts
             // keep the hash they had before the key existed.

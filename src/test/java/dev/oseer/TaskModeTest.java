@@ -165,6 +165,45 @@ public final class TaskModeTest implements Suite {
                         TaskSpec.parse(task(""), "t.yaml").resolve(lowNoBaseline, "t.yaml").acceptanceFingerprint()));
         check.rejects("an unsafe base_ref is refused", "base_ref is not a safe git revision name",
                 () -> TaskSpec.parse(task("base_ref: \"--upload-pack=x\""), "u.yaml"));
+
+        // #27: subtasks are ordered by depends_on and validated like a DAG.
+        TaskSpec split = TaskSpec.parse(task("""
+                subtasks:
+                  - id: b
+                    goal: second
+                    depends_on: [a]
+                  - id: a
+                    goal: first
+                  - id: c
+                    goal: third"""), "s.yaml");
+        check.eq("subtasks come after what they depend on, otherwise in written order",
+                java.util.List.of("a", "b", "c"), split.subtasks().stream().map(TaskSpec.Subtask::id).toList());
+        var splitResolved = split.resolve(lowNoBaseline, "s.yaml");
+        check.eq("the resolved task carries them", 3, splitResolved.subtasks().size());
+        check.that("how the goal is split is part of its acceptance terms",
+                !splitResolved.acceptanceFingerprint().equals(
+                        TaskSpec.parse(task(""), "t.yaml").resolve(lowNoBaseline, "t.yaml").acceptanceFingerprint()));
+        check.rejects("a cycle is refused", "cycle", () -> TaskSpec.parse(task("""
+                subtasks:
+                  - id: a
+                    goal: x
+                    depends_on: [b]
+                  - id: b
+                    goal: y
+                    depends_on: [a]"""), "c.yaml"));
+        check.rejects("an unknown dependency is refused", "not another subtask", () -> TaskSpec.parse(task("""
+                subtasks:
+                  - id: a
+                    goal: x
+                    depends_on: [ghost]"""), "g.yaml"));
+        check.rejects("a duplicate id is refused", "listed twice", () -> TaskSpec.parse(task("""
+                subtasks:
+                  - id: a
+                    goal: x
+                  - id: a
+                    goal: y"""), "d.yaml"));
+        check.rejects("a review writes nothing and so has no subtasks", "cannot have subtasks",
+                () -> TaskSpec.parse(task("mode: review\nprior_writers: [codex]\nsubtasks:\n  - id: a\n    goal: x"), "r.yaml"));
     }
 
     private static String task(String extra) {

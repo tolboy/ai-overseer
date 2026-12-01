@@ -284,7 +284,8 @@ public final class RunTimeline {
             if (!(item instanceof Map<?, ?> step)) continue;
             Map<String, Object> row = new LinkedHashMap<>();
             for (String key : List.of("step", "stage", "attempt", "ok", "code", "profile", "vendor", "cost_usd", "role",
-                    "reused_from", "fix_for", "blocking_findings", "independence")) {
+                    "reused_from", "fix_for", "blocking_findings", "independence",
+                    "subtask", "subtask_index", "subtasks_total")) {
                 copyScalar(row, step, key);
             }
             if (!row.containsKey("stage")) row.put("stage", step.get("step"));

@@ -61,8 +61,10 @@ Authority of this call (you): you have none
 - `task_kind` — the kind of work, not a slogan.
 - `deliverable` — what "done" looks like, in one or two sentences.
 - `non_goals` — what this run will not do.
-- `subtasks` — a bounded list with `id`, `goal` and `depends_on`. Overseer records
-  them and does not execute them. Do not invent a scheduler.
+- `subtasks` — a bounded list (2–8, or empty) with `id` (lowercase slug), `goal` and
+  `depends_on`. When the goal is several steps, Overseer dispatches the implementer once per
+  subtask in `depends_on` order over the same worktree, then runs the gates on the whole
+  result. Split only where a step can be finished and left; leave it empty for a one-step goal.
 - `target` — `local` or `live`.
 - `risk` — `low`, `medium` or `high`.
 - `estimate` — why this is that size, not a promise.

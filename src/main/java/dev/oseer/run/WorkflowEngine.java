@@ -337,8 +337,13 @@ final class WorkflowEngine {
         budget.dispatching(stage.name());
         boolean visualReview = "visual_qa".equals(role);
         StageOutcome.Role result;
+        Path continuationContext = "implementer".equals(role) && attempt == 0 && !dryRun
+                && !task.subtasks().isEmpty() ? contextFor(stage) : null;
         if (visualReview) {
             result = new StageOutcome.Role(checks.visualReview(stage, attempt, roles, avoid, budget));
+        } else if ("implementer".equals(role) && attempt == 0 && !dryRun
+                && !task.subtasks().isEmpty() && continuationContext == null) {
+            result = runSubtasks(stage, avoid);
         } else {
             String evidenceRunId = StageIds.stageRunId(runId, workflow, stage, attempt);
             result = new StageOutcome.Role(roles.run(loaded, user, role, evidenceRunId,
@@ -360,6 +365,48 @@ final class WorkflowEngine {
         stampFingerprint();
         baseline.requireUnchangedContract(loaded);
         return result;
+    }
+
+    /**
+     * #27: a goal split into subtasks is implemented one dispatch per subtask, in
+     * {@code depends_on} order, over the same worktree, each with its own turn budget and a
+     * brief that says which step this is and what is already done. Gates and readers then
+     * judge the whole candidate once. A failed subtask stops the chain there and is handled
+     * like any failed implementer stage (a fix round when the stage allows one).
+     */
+    private StageOutcome.Role runSubtasks(Workflow.Stage stage, RoleResolver.Writers avoid) throws Exception {
+        List<dev.oseer.config.TaskSpec.Subtask> plan = task.subtasks();
+        List<String> finishedIds = new ArrayList<>();
+        StageOutcome.Role last = null;
+        for (int index = 0; index < plan.size(); index++) {
+            dev.oseer.config.TaskSpec.Subtask subtask = plan.get(index);
+            budget.dispatching(stage.name());
+            String evidenceRunId = StageIds.subtaskRunId(runId, index + 1, attempt);
+            Path context = RepairBrief.writeContext(ledger, attempt, "subtask-" + (index + 1),
+                    BriefingComposer.subtaskPackage(task, plan, index));
+            progress.line("      subtask " + (index + 1) + "/" + plan.size() + " " + subtask.id());
+            last = new StageOutcome.Role(roles.run(loaded, user, stage.role(), evidenceRunId,
+                    avoid, context, List.of(), false, workflow.rotationPositionOf(stage)));
+            RoleRunner.Outcome outcome = last.outcome();
+            StepRecord.record(steps, budget, stage.role(), attempt, outcome, stage.name());
+            Map<String, Object> row = steps.getLast();
+            row.put("subtask", subtask.id());
+            row.put("subtask_index", (long) (index + 1));
+            row.put("subtasks_total", (long) plan.size());
+            row.put("evidence_dir", evidenceRunId);
+            if (outcome.report() != null) row.put("report", outcome.report().toString());
+            if (index < plan.size() - 1) {
+                // The last one is recorded by the caller, like a single dispatch.
+                candidateWriters.recordWriterOutcome(outcome);
+                stampFingerprint();
+                baseline.requireUnchangedContract(loaded);
+            }
+            if (!outcome.ok()) break;
+            finishedIds.add(subtask.id());
+        }
+        summary.put("subtasks_completed", List.copyOf(finishedIds));
+        summary.put("subtasks_total", (long) plan.size());
+        return last;
     }
 
     private void recordReader(Workflow.Stage stage, RoleRunner.Outcome outcome) {

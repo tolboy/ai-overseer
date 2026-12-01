@@ -298,6 +298,22 @@ public final class PlannerTest implements Suite {
         check.contains("two named checks are written as names", two.yaml(), "names: [fast, full]");
         check.that("not as a list of identifiers that resolve can demote to commands",
                 !two.yaml().contains("checks: [fast, full]"));
+
+        // #27: the planner's split becomes the contract's subtasks, validated as a DAG.
+        PlannerDraft.Compiled split = PlannerDraft.compile("hello", GOAL, project, granted, draft(Map.of(
+                "subtasks", List.of(
+                        Map.of("id", "ui", "goal", "Show it", "depends_on", List.of("model")),
+                        Map.of("id", "model", "goal", "Model it", "depends_on", List.of())))));
+        dev.oseer.config.TaskSpec splitSpec = dev.oseer.config.TaskSpec.parse(split.yaml(), "hello.yaml");
+        check.eq("a planner split is written into the contract in dependency order",
+                List.of("model", "ui"), splitSpec.subtasks().stream().map(dev.oseer.config.TaskSpec.Subtask::id).toList());
+        check.that("a single subtask is no split and is not written",
+                !PlannerDraft.compile("hello", GOAL, project, granted, draft(Map.of("subtasks",
+                        List.of(Map.of("id", "only", "goal", "All of it"))))).yaml().contains("subtasks:"));
+        check.rejects("a cyclic split is refused", "cycle",
+                () -> PlannerDraft.compile("hello", GOAL, project, granted, draft(Map.of("subtasks", List.of(
+                        Map.of("id", "a", "goal", "x", "depends_on", List.of("b")),
+                        Map.of("id", "b", "goal", "y", "depends_on", List.of("a")))))));
         TaskSpec.ResolvedTask resolvedTwo = TaskSpec.parse(two.yaml(), "compiled").resolve(project, "compiled");
         check.eq("and resolve to the project's commands, not the names as shell strings",
                 List.of("echo ok", "echo full"), resolvedTwo.acceptanceCommands());

@@ -495,6 +495,7 @@ public final class PlannerDraft {
         }
 
         Visual visual = readVisual(artifact, handed, projectRoot, collector);
+        List<TaskSpec.Subtask> subtasks = readSubtasks(artifact.get("subtasks"), collector);
 
         if (taskId == null || !RepoPath.isSlug(taskId)) {
             collector.add("task id must be a lowercase slug of at most 80 characters, got '"
@@ -509,7 +510,7 @@ public final class PlannerDraft {
                 requested.land());
 
         String yaml = render(taskId, contractGoal, nonGoals, risk, scope, checkNames, access,
-                projectRoot, handed, visual);
+                projectRoot, handed, visual, subtasks);
         return new Compiled(yaml, List.copyOf(checkNames), scope, risk, access);
     }
 
@@ -581,9 +582,32 @@ public final class PlannerDraft {
         return false;
     }
 
+    /**
+     * The planner's split of the goal (#27), validated by the same rule a handwritten
+     * contract is: unique slugs, known dependencies, no cycle, at most eight. A single
+     * subtask is no split at all and is dropped.
+     */
+    private static List<TaskSpec.Subtask> readSubtasks(Object raw, ConfigException.Collector collector) {
+        if (!(raw instanceof List<?> items) || items.size() < 2) return List.of();
+        List<TaskSpec.Subtask> written = new ArrayList<>();
+        for (Object item : items) {
+            if (!(item instanceof Map<?, ?> object)) {
+                collector.add("subtasks entries must be objects with id, goal and depends_on");
+                return List.of();
+            }
+            List<String> dependsOn = new ArrayList<>();
+            if (object.get("depends_on") instanceof List<?> deps) {
+                for (Object dep : deps) if (dep instanceof String name) dependsOn.add(name);
+            }
+            written.add(new TaskSpec.Subtask(text(object.get("id")), text(object.get("goal")), dependsOn));
+        }
+        return TaskSpec.orderSubtasks(written, collector);
+    }
+
     private static String render(String id, String goal, List<String> nonGoals, String risk,
                                  String scope, List<String> checks, Access access,
-                                 Path projectRoot, String operatorGoal, Visual visual) {
+                                 Path projectRoot, String operatorGoal, Visual visual,
+                                 List<TaskSpec.Subtask> subtasks) {
         StringBuilder yaml = new StringBuilder();
         yaml.append("version: 1\n");
         yaml.append("id: ").append(id).append('\n');
@@ -600,6 +624,16 @@ public final class PlannerDraft {
         yaml.append("  network: ").append(access.network()).append('\n');
         yaml.append("  land: ").append(access.land()).append('\n');
         appendVisualQa(yaml, projectRoot, operatorGoal, visual);
+        if (!subtasks.isEmpty()) {
+            yaml.append("subtasks:\n");
+            for (TaskSpec.Subtask subtask : subtasks) {
+                yaml.append("  - id: ").append(subtask.id()).append('\n');
+                yaml.append("    goal: ").append(TaskDraft.quote(subtask.goal())).append('\n');
+                if (!subtask.dependsOn().isEmpty()) {
+                    yaml.append("    depends_on: [").append(String.join(", ", subtask.dependsOn())).append("]\n");
+                }
+            }
+        }
         return yaml.toString();
     }
 

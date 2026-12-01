@@ -178,6 +178,18 @@ pull request whose base is another feature branch, so one `project.yaml` serves 
 `main`-based PRs alike. It must be a safe revision name, and it is part of
 `acceptance_sha256`. `oseer run --base-ref` still only chooses where a new worktree is cut.
 
+Optional task `subtasks:` (2-8 entries of `id`, `goal`, `depends_on`) splits a multi-step
+goal. On the first pass the implementer stage dispatches once per subtask in `depends_on`
+order (written order breaks ties) over the same worktree, each with
+`context/fix-0-subtask-<n>.md` naming the step, what earlier subtasks did and what is left;
+evidence goes to `<run>--subtask-<n>-0`. A failed subtask stops the chain and is handled as a
+failed implementer stage. Gates and readers judge the whole candidate once; a fix round is one
+dispatch. Each dispatch counts against `max_role_runs`. The summary records
+`subtasks_completed`/`subtasks_total`; steps carry `subtask`, `subtask_index`,
+`subtasks_total`, which the dashboard shows as a chip on the stage card. The planner's
+`subtasks` are written into the contract it drafts. Subtasks are part of `acceptance_sha256`,
+and are refused with `mode: review`.
+
 A gate command that cannot run on this machine — the shell cannot find it, Node cannot
 resolve a bare package (`Cannot find module 'x'`, `Cannot find package 'x'`), or a child
 cannot be spawned (`spawn x ENOENT`) — is `gate_environment_error`, at the baseline or

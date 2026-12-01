@@ -824,6 +824,7 @@ shell.tokens = tokens:
 shell.unpriced_call_s_total_is = unpriced call(s) — total is incomplete
 shell.unverified_findings = unverified findings:
 shell.verdict_reused_from = verdict reused from
+shell.subtask = subtask
 shell.visual_qa = visual QA
 shell.who_works_on_the_next = Who works on the next run
 shell.workflow_stages = Workflow stages

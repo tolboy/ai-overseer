@@ -824,6 +824,7 @@ shell.tokens = токены:
 shell.unpriced_call_s_total_is = вызов(ов) без цены — сумма неполная
 shell.unverified_findings = неподтверждённые находки:
 shell.verdict_reused_from = вердикт переиспользован из
+shell.subtask = подзадача
 shell.visual_qa = визуальная проверка
 shell.who_works_on_the_next = Кто работает в следующем запуске
 shell.workflow_stages = Стадии workflow

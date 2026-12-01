@@ -198,6 +198,7 @@ final class DashboardShell {
             const list=el('run-detail-steps');list.replaceChildren();
             for(const s of d.steps||[]){const st=stepStatus(s);const li=make('li',null,st);const head=make('div',null,'head');head.append(make('strong',s.stage??s.step??'—'),make('span',s.kind==='gate'?'{{t:shell.check}}':'{{t:shell.role}}','chip'),make('span',statusText[st]??st,'chip '+st));
             if(s.reused)head.append(make('span','{{t:shell.verdict_reused_from}} '+s.reused_from,'chip'));
+            if(s.subtask)head.append(make('span','{{t:shell.subtask}} '+s.subtask_index+'/'+s.subtasks_total+' · '+s.subtask,'chip'));
             const cost=s.cost_usd!=null||s.unpriced_calls?costText(s.cost_usd,s.unpriced_calls):'';head.append(make('span',[duration(s.duration_ms),cost,s.vendor_attempts>1?s.vendor_attempts+' {{t:shell.attempts}}':''].filter(Boolean).join(' · '),'nums'));li.append(head);
             const who=[s.role?roleText[s.role]??s.role:null,s.profile,s.vendor,s.model,s.effort?('effort '+s.effort):null,s.runner].filter(Boolean);if(who.length)li.append(make('div',who.join(' · '),'who'));
             if(s.tokens)li.append(make('div','{{t:shell.tokens}} '+(s.tokens.input??'—')+' in · '+(s.tokens.output??'—')+' out','who'));
