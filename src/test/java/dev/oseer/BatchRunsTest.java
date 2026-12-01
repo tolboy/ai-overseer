@@ -153,6 +153,22 @@ public final class BatchRunsTest implements Suite {
             check.that("the run process is stopped", child.waitFor(10, java.util.concurrent.TimeUnit.SECONDS));
             Thread.sleep(300);
             check.that("and so is everything it started", grandchildren.stream().noneMatch(ProcessHandle::isAlive));
+
+            // Round-2 minor 6: the batch folder is excluded in the repository it is started
+            // from, even when no entry runs there (here none runs at all).
+            Path home = sandbox.resolve("home-repo");
+            Files.createDirectories(home.resolve(".git/info"));
+            Files.writeString(file, """
+                    version: 1
+                    runs:
+                      - task: missing-task
+                        project: wt-a
+                    """);
+            Map<String, Object> skipped = BatchRuns.execute(BatchRuns.parse(file, sandbox), "b-excl", home,
+                    (directory, argv, stdout, stderr) -> { throw new AssertionError("nothing should start"); });
+            check.eq("the entry is skipped", false, skipped.get("ok"));
+            check.contains("and the batch folder is excluded where the batch started",
+                    Files.readString(home.resolve(".git/info/exclude")), "/.oseer/batches/");
         } finally {
             try (var walk = Files.walk(sandbox)) {
                 walk.sorted(java.util.Comparator.reverseOrder()).forEach(path -> path.toFile().delete());

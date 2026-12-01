@@ -179,6 +179,9 @@ public final class BatchRuns {
         }
         Path folder = cwd.resolve(".oseer/batches").resolve(batchId);
         if (Files.exists(folder)) throw new IllegalArgumentException("batch " + batchId + " already exists: " + folder);
+        // The batch folder is runtime output wherever the batch is started from, even when
+        // no entry runs in this repository (or none runs at all).
+        dev.oseer.git.RunsExclusion.ensure(cwd);
         Files.createDirectories(folder);
         Map<String, Object> report = new LinkedHashMap<>();
         report.put("batch_id", batchId);
@@ -353,9 +356,36 @@ public final class BatchRuns {
     static Launcher processLauncher() {
         // Ctrl-C does not interrupt worker threads; it runs shutdown hooks. Stop every run
         // still in flight there too, or it outlives the batch and keeps spending.
-        Set<Process> live = java.util.concurrent.ConcurrentHashMap.newKeySet();
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> live.forEach(BatchRuns::stopTree),
-                "oseer-batch-stop"));
+        // Starting a run and the hook's sweep take the same lock, and the hook first marks the
+        // batch as stopping: a run the main loop queues while the hook is killing the others
+        // is refused instead of started after the sweep and orphaned.
+        Set<Process> live = new java.util.HashSet<>();
+        boolean[] stopping = {false};
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            List<Process> sweep;
+            synchronized (live) {
+                stopping[0] = true;
+                sweep = List.copyOf(live);
+            }
+            // Every tree is signalled first, then waited for together, so N runs take one
+            // grace period, not N of them.
+            List<ProcessHandle> all = new ArrayList<>();
+            for (Process process : sweep) {
+                all.addAll(process.descendants().toList());
+                all.add(process.toHandle());
+            }
+            all.forEach(ProcessHandle::destroy);
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            for (ProcessHandle handle : all) {
+                long left = deadline - System.nanoTime();
+                try {
+                    if (left > 0) handle.onExit().get(left, java.util.concurrent.TimeUnit.NANOSECONDS);
+                } catch (Exception notYet) {
+                    // forced below
+                }
+            }
+            all.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
+        }, "oseer-batch-stop"));
         List<String> command = List.of(
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp",
                 String.join(File.pathSeparator, Stream.of(System.getProperty("java.class.path")
@@ -365,18 +395,26 @@ public final class BatchRuns {
         return (directory, argv, stdout, stderr) -> {
             List<String> full = new ArrayList<>(command);
             full.addAll(argv);
-            Process process = new ProcessBuilder(full).directory(directory.toFile())
-                    .redirectOutput(stdout.toFile()).redirectError(stderr.toFile()).start();
-            live.add(process);
+            Process process;
+            synchronized (live) {
+                if (stopping[0]) throw new IllegalStateException("the batch is stopping; not started");
+                process = new ProcessBuilder(full).directory(directory.toFile())
+                        .redirectOutput(stdout.toFile()).redirectError(stderr.toFile()).start();
+                live.add(process);
+            }
+            boolean finished = false;
             try {
                 process.getOutputStream().close();
-                return process.waitFor();
+                int exit = process.waitFor();
+                finished = true;
+                return exit;
             } catch (InterruptedException interrupted) {
-                stopTree(process);
                 Thread.currentThread().interrupt();
                 throw interrupted;
             } finally {
-                live.remove(process);
+                // Anything but a normal exit (an interrupt, a failed stdin close) stops the run.
+                if (!finished && process.isAlive()) stopTree(process);
+                synchronized (live) { live.remove(process); }
             }
         };
     }
