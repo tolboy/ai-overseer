@@ -80,9 +80,12 @@ final class WorkflowAdmission {
                     + "; nothing was dispatched.");
             return gap;
         }
-        if (task.reviewOnly() && !hasReader) {
+        if ((task.reviewOnly() || task.auditFirst()) && !hasReader) {
+            // Caught here, in preview and preflight, rather than after the baseline gates
+            // have run and the audit finds no reader (audit_reader_unavailable).
             return Map.of("role", "reviewer", "blocked_at", "preflight",
-                    "message", "mode: review requires an active review stage. Configure a reviewer in "
+                    "message", "mode: " + (task.reviewOnly() ? "review" : "review-fix")
+                            + " requires an active review stage. Configure a reviewer in "
                             + "policy.yaml and a workflow stage whose conditions match this task.");
         }
         return null;

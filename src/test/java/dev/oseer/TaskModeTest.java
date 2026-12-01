@@ -214,6 +214,9 @@ public final class TaskModeTest implements Suite {
                         TaskSpec.parse(task("prior_writers: [codex]"), "t.yaml").resolve(lowNoBaseline, "t.yaml").acceptanceFingerprint()));
         check.rejects("review-fix needs to know who wrote the branch", "review-fix needs prior_writers",
                 () -> TaskSpec.parse(task("mode: review-fix"), "rf.yaml"));
+        check.eq("review-fix raises a low project default so a reviewer runs", "medium", reviewFix.risk());
+        check.rejects("review-fix is reviewed work", "mode: review-fix is reviewed work",
+                () -> TaskSpec.parse(task("mode: review-fix\nprior_writers: [codex]\nrisk: low"), "rf.yaml"));
         check.rejects("review-fix fixes in one dispatch", "cannot have subtasks",
                 () -> TaskSpec.parse(task("mode: review-fix\nprior_writers: [codex]\nsubtasks:\n  - id: a\n    goal: x"), "rf.yaml"));
     }

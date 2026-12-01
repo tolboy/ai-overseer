@@ -265,8 +265,8 @@ public record TaskSpec(
         if (baseRef != null && (baseRef.isBlank() || !RepoPath.isSafeRef(baseRef))) {
             root.collector().add("base_ref is not a safe git revision name: " + baseRef);
         }
-        if ("refactor".equals(mode) && "low".equals(risk)) {
-            root.collector().add("mode: refactor is reviewed work; risk must be medium or high, got low");
+        if (("refactor".equals(mode) || "review-fix".equals(mode)) && "low".equals(risk)) {
+            root.collector().add("mode: " + mode + " is reviewed work; risk must be medium or high, got low");
         }
 
         Values.Selector scope = root.selector("scope");
@@ -551,7 +551,8 @@ public record TaskSpec(
                 goal,
                 nonGoals,
                 risk != null ? risk
-                        : "refactor".equals(mode) && "low".equals(project.defaultRisk()) ? "medium"
+                        : ("refactor".equals(mode) || "review-fix".equals(mode))
+                                && "low".equals(project.defaultRisk()) ? "medium"
                         : project.defaultRisk(),
                 baseRef != null ? baseRef : project.baseRef(),
                 List.copyOf(paths),
