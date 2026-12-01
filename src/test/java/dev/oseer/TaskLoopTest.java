@@ -6964,6 +6964,18 @@ public final class TaskLoopTest implements Suite {
         TaskLoop.Outcome nothing = loop(clean, home, "rf2");
         check.eq("an audit with nothing to repair stops", "audit_found_nothing", nothing.reason());
         check.that("before a writer is paid", !Files.exists(sandbox.resolve("review-fix-clean-impl.count")));
+
+        // A branch already committed onto the diff base still has authors (major 3).
+        Path own = newProject(sandbox, "review-fix-own");
+        Path ownTask = own.resolve(".oseer/tasks/hello.yaml");
+        Files.writeString(ownTask, Files.readString(ownTask) + "mode: review-fix\nprior_writers: [reviewvendor]\n");
+        writeProfiles(home, sandbox, "review-fix-own", 1, 1);
+        TaskLoop.Outcome refused = loop(own, home, "rf3");
+        check.that("a declared author never audits its own branch, even with no diff",
+                !Files.exists(sandbox.resolve("review-fix-own-review.count")));
+        check.that("so the run does not report a clean audit", !"audit_found_nothing".equals(refused.reason())
+                && !refused.ok());
+        check.eq("and nobody wrote", false, Files.exists(sandbox.resolve("review-fix-own-impl.count")));
     }
 
     private TaskLoop.Outcome loop(Path project, Path home, String runId) throws Exception {
