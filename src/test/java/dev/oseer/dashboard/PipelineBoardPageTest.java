@@ -37,6 +37,11 @@ public final class PipelineBoardPageTest implements Suite {
             check.that("the board script has no unrendered message keys", !PipelineBoardUi.SCRIPT.contains("{{"));
             check.contains("drag rules live in one function", PipelineBoardUi.SCRIPT, "function canDrop(src,dst)");
             check.contains("preview sends a model per stage", PipelineBoardUi.SCRIPT, "p.model[stage.stage]=m");
+            check.contains("a run that offers it gets the keep-code button", PipelineBoardUi.SCRIPT,
+                    "if(j.advance_to_gates)row.append(gatesButton(j))");
+            check.contains("which answers exactly advance-to-gates against the decision it saw",
+                    PipelineBoardUi.SCRIPT, "decision:'advance-to-gates',note:'',confirm:true,expected_updated_at:j.advance_to_gates.updated_at");
+            check.contains("after asking first", PipelineBoardUi.SCRIPT, "window.confirm(");
 
             HttpResponse<String> pipeline = get(client, server.url() + "api/pipeline");
             check.eq("GET /api/pipeline", 200, pipeline.statusCode());

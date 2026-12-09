@@ -274,7 +274,12 @@ final class LaunchJobStore {
         row.put("started_at", job.started.toString());
         row.put("ended_at", job.ended == null ? null : job.ended.toString());
         row.put("elapsed_ms", Duration.between(job.started, end).toMillis());
-        row.put("waiting", !job.live() && job.runId != null && pending(worktree, job.runId) != null);
+        HumanDecision pending = !job.live() && job.runId != null ? pending(worktree, job.runId) : null;
+        row.put("waiting", pending != null);
+        // The run board offers its one-click answer only where the decision itself offers it.
+        if (pending != null && pending.options().contains(HumanDecision.ADVANCE_TO_GATES)) {
+            row.put("advance_to_gates", Map.of("updated_at", pending.updatedAt().toString()));
+        }
         return row;
     }
 

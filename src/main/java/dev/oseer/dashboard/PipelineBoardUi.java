@@ -51,6 +51,8 @@ final class PipelineBoardUi {
             #board .b-fallbacks{display:flex;flex-direction:column;gap:6px}
             #board .b-fallbacks .b-slot{padding:7px 9px}
             #board .b-fallbacks .b-who{font-weight:500;font-size:13px}
+            #board .b-gates{border:1px solid var(--b-accent);background:none;color:var(--b-accent);border-radius:999px;font:inherit;font-size:12px;padding:2px 10px;cursor:pointer}
+            #board .b-gates:disabled{opacity:.5;cursor:default}
             #board .b-link{border:0;background:none;color:var(--b-accent);font:inherit;font-size:12px;cursor:pointer;padding:0}
             #board .b-arrow{align-self:center;color:var(--b-muted);font-size:18px}
             #board .b-bar{position:sticky;bottom:0;z-index:5;display:flex;flex-wrap:wrap;gap:12px;align-items:center;background:var(--b-card);border:1px solid var(--b-line);border-radius:var(--b-radius);padding:12px 16px;box-shadow:0 -6px 24px rgba(0,0,0,.06)}
@@ -212,7 +214,14 @@ final class PipelineBoardUi {
             function drawJobs(d){const box=$('board-jobs');box.replaceChildren();const jobs=(d&&d.jobs)||[];if(!jobs.length){box.append(el('p','b-cap','No runs yet.'));return}
             for(const j of jobs.slice(0,8)){const row=el('div','b-job');const st=pill(j);row.append(el('span','b-pill '+st.cls,st.text));
             row.append(el('b',null,j.label||j.id));if(j.elapsed_ms!=null)row.append(el('span','b-cap',Math.round(j.elapsed_ms/60000)+' min'));
-            const o=el('button','b-link','Open');o.type='button';o.addEventListener('click',()=>{if(window.overseerOpenRun&&j.run_id)window.overseerOpenRun(j.run_id,j.id)});row.append(o);box.append(row)}}
+            const o=el('button','b-link','Open');o.type='button';o.addEventListener('click',()=>{if(window.overseerOpenRun&&j.run_id)window.overseerOpenRun(j.run_id,j.id)});row.append(o);
+            if(j.advance_to_gates)row.append(gatesButton(j));box.append(row)}}
+            function gatesButton(j){const b=el('button','b-gates','Keep code, run gates');b.type='button';
+            b.title='The writer stopped only on tests that need the host desktop (screen capture), which the baseline passed. Keep its code and go straight to the machine gates and reviews, without running the writer again.';
+            b.addEventListener('click',async()=>{if(!window.confirm('Keep the code the writer left and run the gates and reviews for '+j.run_id+'? Reviews can pay vendors.'))return;
+            b.disabled=true;status('Sending advance-to-gates for '+j.run_id+'…');
+            try{await api('/api/launch/answer',{project:j.project,run_id:j.run_id,decision:'advance-to-gates',note:'',confirm:true,expected_updated_at:j.advance_to_gates.updated_at,params:{}});status('Gates and reviews started for '+j.run_id+'.');jobs()}
+            catch(e){status(e.message,true);b.disabled=false}});return b}
             async function jobs(pushed){try{drawJobs(pushed||await (await fetch('/api/launch/jobs',{cache:'no-store'})).json())}catch(e){}
             const wait=window.oseerEvents?window.oseerEvents.wait('jobs',3000,30000):new Promise(r=>setTimeout(r,3000));wait.then(jobs)}
             load();jobs();window.oseerBoardReload=load})();
