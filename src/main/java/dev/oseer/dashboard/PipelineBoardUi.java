@@ -51,7 +51,7 @@ final class PipelineBoardUi {
             #board .b-fallbacks{display:flex;flex-direction:column;gap:6px}
             #board .b-fallbacks .b-slot{padding:7px 9px}
             #board .b-fallbacks .b-who{font-weight:500;font-size:13px}
-            #board .b-gates{border:1px solid var(--b-accent);background:none;color:var(--b-accent);border-radius:999px;font:inherit;font-size:12px;padding:2px 10px;cursor:pointer}
+            #board .b-gates{flex-basis:100%;border:1px solid var(--b-accent);background:none;color:var(--b-accent);border-radius:999px;font:inherit;font-size:12px;padding:2px 10px;cursor:pointer}
             #board .b-gates:disabled{opacity:.5;cursor:default}
             #board .b-link{border:0;background:none;color:var(--b-accent);font:inherit;font-size:12px;cursor:pointer;padding:0}
             #board .b-arrow{align-self:center;color:var(--b-muted);font-size:18px}
@@ -66,7 +66,7 @@ final class PipelineBoardUi {
             #board .b-result code{display:block;white-space:pre-wrap;word-break:break-all;background:var(--b-bg);padding:10px;border-radius:8px;font-size:12px}
             #board .b-yes{color:var(--b-ok);font-weight:700}#board .b-no{color:var(--b-bad);font-weight:700}
             #board .b-side{display:flex;flex-direction:column;gap:12px}
-            #board .b-job{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--b-line);font-size:13px}
+            #board .b-job{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--b-line);font-size:13px}
             #board .b-job b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
             #board .b-pill{font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;color:#fff;background:var(--b-muted)}
             #board .b-pill.running{background:var(--b-run)}#board .b-pill.waiting{background:var(--b-wait)}
