@@ -25,6 +25,7 @@ public final class TestMain {
                 new dev.oseer.config.ProfileWarningsTest(),
                 new dev.oseer.gate.ServerReadinessTest(),
                 new dev.oseer.cli.DoctorLiveTest(),
+                new dev.oseer.cli.ReportWorktreeTest(),
                 new dev.oseer.ledger.ScreenshotCountTest(),
                 new dev.oseer.cli.BatchLauncherTest(),
                 new dev.oseer.git.RunsExclusionTest(),

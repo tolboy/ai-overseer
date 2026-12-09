@@ -425,6 +425,26 @@ public final class ProcessRunner {
 
     private record Wait(boolean finished, boolean stalled) {}
 
+    /**
+     * An activity probe that also wants the vendor tree's CPU time. A CLI that prints one JSON
+     * envelope when it is done ({@code agy}/{@code claude --output-format json}) is silent on
+     * both pipes for the whole call; its CPU time is the only sign it is working. Sampled every
+     * {@link #CPU_SAMPLE} from the handles this loop already tracks: no extra process.
+     */
+    public interface ProcessCpu extends LongSupplier {
+        void cpu(Duration total);
+    }
+
+    static final Duration CPU_SAMPLE = Duration.ofSeconds(10);
+
+    static Duration treeCpu(Process process, Map<Long, ProcessHandle> descendants) {
+        Duration total = process.toHandle().info().totalCpuDuration().orElse(Duration.ZERO);
+        for (ProcessHandle handle : descendants.values()) {
+            total = total.plus(handle.info().totalCpuDuration().orElse(Duration.ZERO));
+        }
+        return total;
+    }
+
     private static Wait await(Process process, Duration timeout, Map<Long, ProcessHandle> descendants,
                               boolean vendor, java.util.function.BooleanSupplier stop, Duration idle,
                               LimitedBuffer stdout, LimitedBuffer stderr, LongSupplier extraActivity)
@@ -432,6 +452,7 @@ public final class ProcessRunner {
         long started = System.nanoTime();
         long budget = Math.max(0, timeout.toNanos());
         long idleNanos = idle == null || idle.isZero() || idle.isNegative() ? Long.MAX_VALUE : idle.toNanos();
+        long cpuSampled = started;
         while (process.isAlive()) {
             // Windows enumerates the system process table here. Git and short gate
             // commands need a census only when they must be terminated, not every call.
@@ -440,6 +461,14 @@ public final class ProcessRunner {
             long remaining = budget - (now - started);
             if (remaining <= 0 || stop.getAsBoolean()) return new Wait(false, false);
             long last = Math.max(stdout.activity(), stderr.activity());
+            if (vendor && extraActivity instanceof ProcessCpu cpu && now - cpuSampled >= CPU_SAMPLE.toNanos()) {
+                cpuSampled = now;
+                try {
+                    cpu.cpu(treeCpu(process, descendants));
+                } catch (RuntimeException ignored) {
+                    // Narration only; it never decides whether the call is healthy.
+                }
+            }
             if (extraActivity != null) {
                 try {
                     last = Math.max(last, extraActivity.getAsLong());
