@@ -39,6 +39,8 @@ public final class Dashboard implements AutoCloseable {
     private final HttpServer server;
     private volatile RunLauncher launcher;
     private final ExecutorService requests;
+    private final DashboardWatch watch;
+    private volatile boolean stopped;
 
     public Dashboard(Path project, int port) throws IOException {
         this(project, port, null);
@@ -86,11 +88,10 @@ public final class Dashboard implements AutoCloseable {
                 .replace("{{ACTIONS}}", decisions == null ? "false" : "true");
 
         this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
-        this.requests = Executors.newFixedThreadPool(8, task -> {
-            Thread thread = new Thread(task, "oseer-dashboard-request");
-            thread.setDaemon(true);
-            return thread;
-        });
+        // Virtual threads: an open page holds one long event stream; ordinary requests are
+        // still limited to eight at a time inside the router.
+        this.requests = Executors.newThreadPerTaskExecutor(
+                Thread.ofVirtual().name("oseer-dashboard-request-", 0).factory());
         this.server.setExecutor(requests);
 
         DashboardRouter router = new DashboardRouter(
@@ -99,6 +100,8 @@ public final class Dashboard implements AutoCloseable {
                 () -> this.launcher,
                 () -> this.server.getAddress().getPort(),
                 new CredentialWarnings(new CredentialResolver(environment, vault)));
+        this.watch = new DashboardWatch(project, home);
+        router.live(watch, () -> !stopped);
         this.server.createContext("/", router::handle);
     }
 
@@ -112,6 +115,8 @@ public final class Dashboard implements AutoCloseable {
 
     @Override
     public void close() {
+        stopped = true;
+        watch.close();
         server.stop(0);
         requests.shutdownNow();
         RunLauncher runs = launcher;

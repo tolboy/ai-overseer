@@ -201,11 +201,12 @@ final class RunLauncherUi {
             try{const started=await api('start',{preview_id:approved.preview_id,confirm:true});if(plan===approved)discard();openJob(started.id)}
             catch(e){if(plan===approved){s.className='bad';s.textContent=e.message;if(e.code==='preview_stale'||e.code==='preview_unknown'){plan=null;g('launch-confirm').disabled=true}}}
             finally{starting=false;g('launch-start').disabled=!canStart()}});
-            async function jobs(){try{const r=await fetch('/api/launch/jobs',{cache:'no-store'});const d=await r.json();g('launch-disabled').hidden=d.enabled!==false;g('launch-form').hidden=d.enabled===false;
+            async function jobs(pushed){try{const d=pushed||await (await fetch('/api/launch/jobs',{cache:'no-store'})).json();g('launch-disabled').hidden=d.enabled!==false;g('launch-form').hidden=d.enabled===false;
             const body=g('launch-jobs');body.replaceChildren();for(const j of d.jobs||[]){const tr=mk('tr');for(const v of [j.label,stateText[j.state]??j.state,j.run_id??'—',dur(j.elapsed_ms)])tr.append(mk('td',v));
             const td=mk('td');const b=mk('button','{{t:launch.open}}');b.type='button';b.addEventListener('click',()=>openJob(j.id));td.append(b);tr.append(td);body.append(tr)}
-            g('launch-jobs-empty').hidden=(d.jobs||[]).length>0||!!job;announce(d.jobs||[])}catch(e){}finally{setTimeout(()=>whenVisible().then(jobs),3000)}}
+            g('launch-jobs-empty').hidden=(d.jobs||[]).length>0||!!job;announce(d.jobs||[])}catch(e){}finally{waitFor('jobs',3000,30000).then(jobs)}}
             const whenVisible=()=>typeof oseerWhenVisible==='function'?oseerWhenVisible():Promise.resolve();
+            const waitFor=(kind,pollMs,liveMs)=>typeof oseerEvents==='object'?oseerEvents.wait(kind,pollMs,liveMs):whenVisible().then(()=>new Promise(r=>setTimeout(r,pollMs)));
             const baseTitle=document.title,announced=new Set();let primed=false;
             function announce(list){const waiting=list.filter(j=>j.waiting);document.title=(waiting.length?'('+waiting.length+') {{t:launch.waiting_for_you}} · ':'')+baseTitle;
             for(const j of waiting){if(announced.has(j.id))continue;announced.add(j.id);if(primed&&'Notification'in window&&Notification.permission==='granted'){const n=new Notification('{{t:launch.waiting_for_you}}',{body:j.label+(j.run_id?' · '+j.run_id:''),tag:j.id});n.onclick=()=>{focus();openJob(j.id)}}}
@@ -241,7 +242,7 @@ final class RunLauncherUi {
             if(generation!==jobGeneration)return;
             let timeline=null;if(v.run_id){try{const r=await fetch('/api/runs/'+encodeURIComponent(v.run_id)+'?job='+encodeURIComponent(id),{cache:'no-store'});if(r.ok)timeline=await r.json()}catch(e){}}
             if(generation!==jobGeneration)return;jobView=v;
-            drawJob(v,timeline);if(v.state==='running'||timeline?.state==='running')jobTimer=setTimeout(()=>whenVisible().then(pollJob),2000)}
+            drawJob(v,timeline);if(v.state==='running'||timeline?.state==='running'){const mine=jobGeneration;waitFor('changed',2000,5000).then(()=>{if(mine===jobGeneration)pollJob()})}}
             function drawJob(v,t){g('launch-job-title').textContent=v.label+' · '+v.id;const now=g('launch-now');now.replaceChildren();
             const steps=(t&&t.steps)||[];const current=steps.find(s=>s.status==='running')??steps[steps.length-1];
             const fact=(k,val)=>{const s=mk('span',k);s.append(mk('b',val));now.append(s)};

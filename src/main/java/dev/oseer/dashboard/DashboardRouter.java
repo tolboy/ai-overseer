@@ -46,6 +46,13 @@ final class DashboardRouter {
     private final Supplier<Integer> portSupplier;
 
     private final CredentialWarnings credentialWarnings;
+    /** Null for an embedded router: then the snapshot cache ages out like the old poll. */
+    private volatile DashboardWatch watch;
+    private final SnapshotCache<String> stateCache = new SnapshotCache<>(
+            () -> watch == null ? 0 : watch.version(), () -> watch != null && watch.live(), System::nanoTime);
+    private volatile DashboardEvents events;
+    /** Ordinary requests share the old pool size; event streams are counted separately. */
+    private final java.util.concurrent.Semaphore requestSlots = new java.util.concurrent.Semaphore(8);
 
     DashboardRouter(
             Path project,
@@ -97,21 +104,68 @@ final class DashboardRouter {
         this.portSupplier = portSupplier;
     }
 
+    /** Turns on the file watcher and GET /api/events. {@code open} goes false when the server stops. */
+    DashboardRouter live(DashboardWatch watcher, java.util.function.BooleanSupplier open) {
+        this.watch = watcher;
+        this.events = new DashboardEvents(this::stateJson, this::jobsJson,
+                () -> watcher == null ? 0 : watcher.version(), open);
+        return this;
+    }
+
     void handle(HttpExchange exchange) throws IOException {
         String authority = "127.0.0.1:" + portSupplier.get();
         Response response;
         if (!HttpResponses.validLocalRequest(exchange, authority)) {
             response = Response.jsonRaw(403, "{}");
+        } else if ("GET".equals(exchange.getRequestMethod()) && "/api/events".equals(exchange.getRequestURI().getPath())) {
+            DashboardEvents stream = events;
+            if (stream != null && stream.serve(exchange)) return;
+            response = Response.json(503, Map.of("error", "events_unavailable"));
         } else {
-            response = dispatch(exchange);
+            requestSlots.acquireUninterruptibly();
+            try {
+                response = dispatch(exchange);
+            } finally {
+                requestSlots.release();
+            }
         }
         HttpResponses.sendDashboard(exchange, response);
+    }
+
+    /** The overview snapshot as JSON, shared by GET /api/state and the event stream; null when unavailable. */
+    String stateJson() {
+        try {
+            return stateCache.get(() -> Json.write(
+                    DashboardState.snapshot(project, UserConfig.load(home), credentialWarnings::get)));
+        } catch (Exception failed) {
+            LOG.debug("Dashboard state snapshot failed", failed);
+            return null;
+        }
+    }
+
+    String jobsJson() {
+        RunLauncher runs = launcherSupplier.get();
+        try {
+            return Json.write(Map.of("enabled", runs != null, "jobs", runs == null ? List.of() : runs.jobs()));
+        } catch (RuntimeException failed) {
+            LOG.debug("Launch job list failed", failed);
+            return null;
+        }
+    }
+
+    int stateBuilds() { return stateCache.builds(); }
+
+    private void changedHere() {
+        stateCache.invalidate();
+        DashboardWatch watcher = watch;
+        if (watcher != null) watcher.touch();
     }
 
     private Response dispatch(HttpExchange exchange) throws IOException {
         String method = exchange.getRequestMethod();
         String path = exchange.getRequestURI().getPath();
         if ("POST".equals(method)) {
+            changedHere();
             if (path.startsWith("/api/connections/") || path.startsWith("/api/models/")
                     || path.startsWith("/api/launch/")) {
                 return handleProtectedJsonPost(exchange, path);
@@ -368,12 +422,10 @@ final class DashboardRouter {
     }
 
     private Response getState() {
-        try {
-            return Response.json(200, DashboardState.snapshot(project, UserConfig.load(home), credentialWarnings::get));
-        } catch (Exception failed) {
-            LOG.debug("Dashboard state snapshot failed", failed);
-            return Response.json(503, Map.of("error", "State unavailable; inspect Overseer configuration"));
-        }
+        String json = stateJson();
+        return json == null
+                ? Response.json(503, Map.of("error", "State unavailable; inspect Overseer configuration"))
+                : Response.jsonRaw(200, json);
     }
 
     private Response getSettings(HttpExchange exchange) {

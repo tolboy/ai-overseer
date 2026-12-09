@@ -146,6 +146,18 @@ nav{display:flex;flex-wrap:wrap;gap:16px;margin:20px 0}a{color:#9ee9c6}.editor d
 <script>
 // Polls wait while the tab is hidden: a backgrounded dashboard costs the server nothing.
 const oseerWhenVisible=()=>typeof document==='undefined'||!document.hidden?Promise.resolve():new Promise(resolve=>{const wake=()=>{if(!document.hidden){document.removeEventListener('visibilitychange',wake);resolve()}};document.addEventListener('visibilitychange',wake)});window.oseerWhenVisible=oseerWhenVisible;
+// One server-sent event stream replaces the poll timers. wait(kind) resolves with the pushed
+// payload, or with undefined after pollMs (no stream) / liveMs (stream open, safety refresh).
+// The stream closes while the tab is hidden and reopens when it is shown.
+const oseerEvents=(()=>{let source=null,live=false,retry=null;const waiters={state:[],jobs:[],changed:[]};
+const settle=(kind,payload)=>{const list=waiters[kind];waiters[kind]=[];for(const w of list)w(payload)};
+function open(){if(source||typeof EventSource==='undefined'||typeof document==='undefined'||document.hidden)return;clearTimeout(retry);source=new EventSource('/api/events');
+source.onopen=()=>{live=true};source.onerror=()=>{live=false;if(source&&source.readyState===2){source=null;retry=setTimeout(open,5000)}};
+for(const kind of Object.keys(waiters))source.addEventListener(kind,e=>{let d;try{d=JSON.parse(e.data)}catch(x){return}live=true;settle(kind,d)})}
+function close(){if(source){source.close();source=null}live=false}
+if(typeof document!=='undefined'&&document.addEventListener){document.addEventListener('visibilitychange',()=>document.hidden?close():open());open()}
+function wait(kind,pollMs,liveMs){return oseerWhenVisible().then(()=>new Promise(resolve=>{let done=false,timer;const finish=v=>{if(done)return;done=true;clearTimeout(timer);waiters[kind]=waiters[kind].filter(f=>f!==finish);resolve(v)};timer=setTimeout(()=>finish(undefined),live?(liveMs||30000):pollMs);waiters[kind].push(finish)}))}
+return {wait,live:()=>live}})();window.oseerEvents=oseerEvents;
 const $=id=>document.getElementById(id); let data;
 function costText(usd,unpriced){const n=Number(unpriced||0);const missing=usd==null||usd==='';const amount=missing?null:Number(usd);if(n>0&&(missing||amount===0))return '{{t:dash.cost_is_unknown}} ('+n+' {{t:dash.unpriced}})';const shown=missing?'—':'$'+amount.toFixed(amount<1?4:2);return n>0?shown+' (+'+n+' {{t:dash.unpriced}})':shown}
 function cell(tr,value){const td=document.createElement('td');td.textContent=value??'—';tr.append(td)}
@@ -234,7 +246,7 @@ table('attempts',rows.map(r=>{const l=r.launch,e=l?.effective;return [r.workflow
 $('path').textContent=data.project+' · '+data.config_home;$('problems').textContent=Object.entries(data.problems).map(([k,v])=>k+': '+v).join('; ')}
 $('filter').addEventListener('input',draw);
 let stateFailures=0;
-async function refresh(){try{const response=await fetch('/api/state',{cache:'no-store'});if(!response.ok)throw Error('unavailable');data=await response.json();stateFailures=0;draw();$('connection').textContent='{{t:dash.data_updated}} '+new Date(data.observed_at).toLocaleTimeString();$('connection').className=''}catch(e){$('connection').textContent='{{t:dash.disconnected_showing_last_received_data}}';$('connection').className='bad';stateFailures++}finally{setTimeout(()=>oseerWhenVisible().then(refresh),Math.min(30000,2000*2**Math.min(stateFailures,4)))}}refresh();
+async function refresh(pushed){try{if(pushed)data=pushed;else{const response=await fetch('/api/state',{cache:'no-store'});if(!response.ok)throw Error('unavailable');data=await response.json()}stateFailures=0;draw();$('connection').textContent='{{t:dash.data_updated}} '+new Date(data.observed_at).toLocaleTimeString();$('connection').className=''}catch(e){$('connection').textContent='{{t:dash.disconnected_showing_last_received_data}}';$('connection').className='bad';stateFailures++}finally{oseerEvents.wait('state',Math.min(30000,2000*2**Math.min(stateFailures,4)),30000).then(refresh)}}refresh();
 (()=>{
   const panel=$('panel-planreview'), runList=$('planreview-runs'), detail=$('planreview-detail');
   const labels={
@@ -411,7 +423,7 @@ async function refresh(){try{const response=await fetch('/api/state',{cache:'no-
   }
   new MutationObserver(refreshPlanReview).observe(panel,{attributes:true,attributeFilter:['hidden']});
   document.addEventListener('DOMContentLoaded',refreshPlanReview);
-  setInterval(refreshPlanReview,4000);
+  (async()=>{for(;;){await oseerEvents.wait('changed',4000,30000);await refreshPlanReview()}})();
 })();
 {{SETTINGS_SCRIPT}}
 {{SHELL_SCRIPT}}
