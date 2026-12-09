@@ -1,0 +1,163 @@
+package dev.oseer.dashboard;
+
+import dev.oseer.config.Profile;
+import dev.oseer.config.RunOverride;
+import dev.oseer.config.UserConfig;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+/**
+ * GET /api/pipeline: what the run board draws, built from the two views the old tabs used
+ * ({@code /api/config} stages and {@code /api/models} vendors), so it cannot disagree with them.
+ *
+ * Per stage, {@code slots[0]} is the profile the run would dispatch and the rest are the
+ * role's failover candidates in roster order. Each slot carries the vendor's model list as
+ * last discovered, and two flags the board must honour:
+ * <ul>
+ *   <li>{@code model_stale}: the profile's saved model is not in a live list the vendor gave;
+ *       the board blocks Preview until the person picks a listed one;</li>
+ *   <li>{@code can_set_model}: a model chosen on the board would reach the vendor
+ *       ({@code {{model}}} in a CLI profile's args, or an API/Orca/OpenCode runner).</li>
+ * </ul>
+ * Nothing here writes; the board's choices go to one run as {@code --use/--model/--effort}.
+ */
+final class PipelineView {
+    private PipelineView() {}
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> of(Map<String, Object> config, Map<String, Object> models, UserConfig user) {
+        Map<String, Map<String, Object>> vendors = new LinkedHashMap<>();
+        for (Object raw : list(models.get("vendors"))) {
+            if (raw instanceof Map<?, ?> vendor) vendors.put(String.valueOf(vendor.get("id")), (Map<String, Object>) vendor);
+        }
+        Map<String, Map<String, Object>> profiles = new LinkedHashMap<>();
+        for (Object raw : list(models.get("profiles"))) {
+            if (raw instanceof Map<?, ?> profile) profiles.put(String.valueOf(profile.get("name")), (Map<String, Object>) profile);
+        }
+        List<Map<String, Object>> stages = new ArrayList<>();
+        Map<String, Object> planner = planStage(user, "prepare", "planner", "Plan", vendors, profiles);
+        if (planner != null) stages.add(planner);
+        for (Object raw : list(config.get("stages"))) {
+            if (!(raw instanceof Map<?, ?> source)) continue;
+            Map<String, Object> stage = new LinkedHashMap<>();
+            String name = String.valueOf(source.get("stage"));
+            String kind = String.valueOf(source.get("kind"));
+            stage.put("stage", name);
+            stage.put("kind", kind);
+            stage.put("label", label(name));
+            stage.put("when", source.get("when") == null ? List.of() : source.get("when"));
+            if ("role".equals(kind)) {
+                stage.put("role", source.get("role"));
+                stage.put("strategy", source.get("strategy"));
+                stage.put("require_independent_vendor", source.get("require_independent_vendor"));
+                String wouldRun = source.get("would_run") == null ? null : String.valueOf(source.get("would_run"));
+                List<Map<String, Object>> candidates = new ArrayList<>();
+                for (Object candidate : list(source.get("candidates"))) {
+                    if (candidate instanceof Map<?, ?> row) candidates.add((Map<String, Object>) row);
+                }
+                List<Map<String, Object>> slots = new ArrayList<>();
+                candidates.stream().filter(row -> Objects.equals(wouldRun, row.get("profile"))).findFirst()
+                        .ifPresent(row -> slots.add(slot(String.valueOf(row.get("profile")), row, vendors, profiles, user)));
+                for (Map<String, Object> row : candidates) {
+                    if (!Objects.equals(wouldRun, row.get("profile"))) {
+                        slots.add(slot(String.valueOf(row.get("profile")), row, vendors, profiles, user));
+                    }
+                }
+                stage.put("slots", slots);
+                if (wouldRun == null) stage.put("unfilled", true);
+            }
+            stages.add(stage);
+        }
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("project", config.get("project"));
+        view.put("stages", stages);
+        return view;
+    }
+
+    private static Map<String, Object> planStage(UserConfig user, String stage, String role, String label,
+                                                 Map<String, Map<String, Object>> vendors,
+                                                 Map<String, Map<String, Object>> profiles) {
+        if (user == null || user.policy() == null || !user.policy().roles().containsKey(role)) return null;
+        List<Map<String, Object>> slots = new ArrayList<>();
+        for (String name : user.policy().roles().get(role).profiles()) {
+            Profile profile = user.profiles().get(name);
+            if (profile == null) continue;
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("verified", profile.verified());
+            row.put("eligible", profile.verified());
+            row.put("rejected", profile.verified() ? null : "profile_unverified");
+            Map<String, Object> slot = slot(name, row, vendors, profiles, user);
+            if (profile.verified() && slots.stream().noneMatch(s -> Boolean.TRUE.equals(s.get("eligible")))) slots.add(0, slot);
+            else slots.add(slot);
+        }
+        if (slots.isEmpty()) return null;
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("stage", stage);
+        view.put("kind", "role");
+        view.put("label", label);
+        view.put("when", List.of());
+        view.put("role", role);
+        view.put("strategy", user.policy().roles().get(role).strategy());
+        view.put("slots", slots);
+        return view;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> slot(String name, Map<String, Object> candidate,
+                                            Map<String, Map<String, Object>> vendors,
+                                            Map<String, Map<String, Object>> profiles, UserConfig user) {
+        Map<String, Object> settings = profiles.getOrDefault(name, Map.of());
+        Profile profile = user == null ? null : user.profiles().get(name);
+        String vendorId = settings.get("vendor_id") == null ? null : String.valueOf(settings.get("vendor_id"));
+        Map<String, Object> vendor = vendorId == null ? Map.of() : vendors.getOrDefault(vendorId, Map.of());
+        Map<String, Object> catalog = vendor.get("catalog") instanceof Map<?, ?> map ? (Map<String, Object>) map : Map.of();
+        String model = profile != null ? profile.model() : (String) settings.get("model");
+        List<Map<String, Object>> listed = new ArrayList<>();
+        Set<String> ids = new LinkedHashSet<>();
+        for (Object raw : list(catalog.get("models"))) {
+            if (raw instanceof Map<?, ?> row && row.get("id") != null && ids.add(String.valueOf(row.get("id")))) {
+                listed.add(Map.of("id", String.valueOf(row.get("id")),
+                        "label", String.valueOf(row.get("label") == null ? row.get("id") : row.get("label"))));
+            }
+        }
+        boolean live = "available".equals(catalog.get("status"));
+        boolean staleCatalog = Boolean.TRUE.equals(catalog.get("stale"));
+        Map<String, Object> slot = new LinkedHashMap<>();
+        slot.put("profile", name);
+        slot.put("vendor_id", vendorId);
+        slot.put("vendor_label", vendor.get("label") != null ? vendor.get("label") : settings.get("vendor"));
+        slot.put("runner", profile != null ? profile.runner() : settings.get("runner"));
+        slot.put("model", model);
+        slot.put("effort", profile != null ? profile.effort() : settings.get("effort"));
+        slot.put("models", listed);
+        slot.put("efforts", settings.get("efforts") instanceof List<?> efforts ? efforts : List.of());
+        slot.put("catalog", !live ? "unavailable" : staleCatalog ? "cached" : "live");
+        slot.put("model_stale", live && model != null && !ids.isEmpty() && !ids.contains(model));
+        boolean carries = profile != null && RunOverride.modelReaches(profile, model == null ? "probe" : model);
+        slot.put("can_set_model", carries);
+        if (!carries) {
+            slot.put("model_note", profile == null ? "profile not loaded"
+                    : "this profile does not pass {{model}} to its CLI, so the model cannot be changed per run");
+        }
+        slot.put("verified", candidate.get("verified") != null ? candidate.get("verified") : profile != null && profile.verified());
+        slot.put("eligible", candidate.get("eligible"));
+        slot.put("rejected", candidate.get("rejected"));
+        return slot;
+    }
+
+    static String label(String stage) {
+        if (stage == null || stage.isBlank()) return "";
+        String spaced = stage.replace('-', ' ').replace('_', ' ');
+        return Character.toUpperCase(spaced.charAt(0)) + spaced.substring(1);
+    }
+
+    private static List<?> list(Object value) {
+        return value instanceof List<?> list ? list : List.of();
+    }
+}

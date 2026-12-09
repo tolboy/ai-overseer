@@ -269,7 +269,7 @@ public final class RunOverride {
      * the report would name a model that never ran. API, Orca and OpenCode dispatch send the
      * profile's model in the request.
      */
-    static boolean modelReaches(Profile profile, String model) {
+    public static boolean modelReaches(Profile profile, String model) {
         if (model == null || !MODEL_ID.matcher(model).matches()) return false;
         return switch (profile.runner()) {
             case "api", "orca", "local" -> true;

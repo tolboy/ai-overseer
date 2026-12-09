@@ -296,6 +296,7 @@ final class DashboardRouter {
             case "/api/connections" -> getConnections();
             case "/api/next-run" -> getNextRun(exchange);
             case "/api/config" -> getConfig();
+            case "/api/pipeline" -> getPipeline();
             case "/api/launch/jobs" -> getLaunchJobs();
             case "/api/state" -> getState();
             case "/api/settings" -> getSettings(exchange);
@@ -391,6 +392,19 @@ final class DashboardRouter {
         } catch (Exception failed) {
             LOG.debug("Config view failed", failed);
             return Response.json(503, Map.of("error", "Settings unavailable; inspect Overseer configuration"));
+        }
+    }
+
+    private Response getPipeline() {
+        try {
+            ProcessRunner processes = new ProcessRunner();
+            UserConfig user = UserConfig.load(home);
+            Map<String, Object> config = ConfigView.of(project, user,
+                    profile -> RoleRunner.executableFound(processes, profile), environment);
+            return Response.json(200, PipelineView.of(config, models.list(), user));
+        } catch (Exception failed) {
+            LOG.debug("Pipeline view failed", failed);
+            return Response.json(503, Map.of("error", "pipeline_unavailable"));
         }
     }
 
