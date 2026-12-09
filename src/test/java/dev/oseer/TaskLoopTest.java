@@ -7290,6 +7290,8 @@ public final class TaskLoopTest implements Suite {
                         false, carried.failover(), carried.continuation());
         check.eq("the kept tree reaches the human gate (" + after.reason() + ")",
                 "human_gate", after.nextAction());
+        check.eq("because the machine gates passed on the kept tree", "ready_for_human",
+                after.reason());
         check.eq("the writer was not dispatched again", 1, counted(implCount));
         List<Map<String, Object>> rows = steps(after);
         check.that("the writer stage records the kept tree", rows.stream().anyMatch(row ->
@@ -7478,6 +7480,115 @@ public final class TaskLoopTest implements Suite {
                 contractStop.reason());
         check.that("the desktop reason was not used",
                 !"writer_blocked_by_host_desktop".equals(contractStop.reason()));
+
+        // No machine-gates stage means advance-to-gates has nothing to verify the tree with.
+        Path noGates = baselineProject(sandbox, "desk-no-gates", true);
+        writeProfiles(home, sandbox, "desk-no-gates", 1, 1);
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-desktop-blocked", sandbox.resolve("desk-no-gates-impl.count"), 1);
+        workflowPolicy(home, """
+                    - { stage: implement, run: role, role: implementer, on_fail: stop }
+                    - { stage: review, run: role, role: reviewer, when: [review_required], on_fail: stop, on_findings: fix }
+                """);
+        TaskLoop.Outcome noGatesStop = loop(noGates, home, "dng-1");
+        check.eq("a desktop-only stop with no machine-gates stage stays a writer failure",
+                "implementer_failed", noGatesStop.reason());
+        check.that("and does not offer advance-to-gates",
+                !new dev.oseer.approval.ApprovalStore(noGates).read("dng-1").options()
+                        .contains("advance-to-gates"));
+        check.that("and records no environment block",
+                noGatesStop.summaryReport().get("environment_block") == null);
+
+        // A gates stage whose condition does not hold is not active, so it does not count.
+        Path skippedGates = baselineProject(sandbox, "desk-gates-inactive", true);
+        writeProfiles(home, sandbox, "desk-gates-inactive", 1, 1);
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-desktop-blocked", sandbox.resolve("desk-gates-inactive-impl.count"), 1);
+        workflowPolicy(home, """
+                    - { stage: implement, run: role, role: implementer, on_fail: stop }
+                    - { stage: gates, run: machine_gates, when: [risk_high], on_fail: fix }
+                    - { stage: review, run: role, role: reviewer, when: [review_required], on_fail: stop, on_findings: fix }
+                """);
+        TaskLoop.Outcome inactiveStop = loop(skippedGates, home, "dgi-1");
+        check.eq("a machine-gates stage that will not run leaves the stop a writer failure",
+                "implementer_failed", inactiveStop.reason());
+        check.that("and still does not offer advance-to-gates",
+                !new dev.oseer.approval.ApprovalStore(skippedGates).read("dgi-1").options()
+                        .contains("advance-to-gates"));
+
+        // The decision was recorded while gates would run. Dropping them on the continuation
+        // must not offer the kept tree as ready, even when a reader passes it.
+        Path dropped = baselineProject(sandbox, "desk-gates-dropped", true);
+        writeProfiles(home, sandbox, "desk-gates-dropped", 1, 1);
+        Path droppedCount = sandbox.resolve("desk-gates-dropped-impl.count");
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-desktop-blocked", droppedCount, 1);
+        TaskLoop.Outcome droppedStop = loop(dropped, home, "dgd-1");
+        check.eq("the same desktop stop is the environment while gates are in the chain",
+                "writer_blocked_by_host_desktop", droppedStop.reason());
+        dev.oseer.approval.ApprovalStore droppedStore = new dev.oseer.approval.ApprovalStore(dropped);
+        droppedStore.resolve("dgd-1", droppedStore.read("dgd-1").updatedAt().toString(),
+                "advance-to-gates", "operator", "");
+        workflowPolicy(home, """
+                    - { stage: implement, run: role, role: implementer, on_fail: stop }
+                    - { stage: review, run: role, role: reviewer, when: [review_required], on_fail: stop, on_findings: fix }
+                """);
+        Continuation.Carried droppedCarried = Continuation.continuation(dropped, "dgd-1");
+        TaskLoop.Outcome droppedAfter = new TaskLoop(new ProcessRunner())
+                .run(new ConfigLoader().load(dropped, "hello"), UserConfig.load(home), "dgd-2",
+                        false, droppedCarried.failover(), droppedCarried.continuation());
+        check.eq("a kept tree whose chain no longer has machine gates is not offered",
+                "kept_writer_tree_ungated", droppedAfter.reason());
+        check.that("and does not reach ready_for_human",
+                !droppedAfter.ok() && !"ready_for_human".equals(droppedAfter.reason())
+                        && !"human_gate".equals(droppedAfter.nextAction()));
+        check.eq("the decision stays a failure", "failure",
+                droppedAfter.summaryReport().get("decision_kind"));
+        check.eq("the writer is still not dispatched", 1, counted(droppedCount));
+        check.that("a reader can pass and it is still not a success",
+                steps(droppedAfter).stream().anyMatch(row ->
+                        "reviewer".equals(row.get("step")) && Boolean.TRUE.equals(row.get("ok"))));
+        check.that("no machine-gates receipt was written",
+                steps(droppedAfter).stream().noneMatch(row -> "gates".equals(row.get("step"))));
+        check.contains("the next step says the host gates did not pass it",
+                String.valueOf(droppedAfter.summaryReport().get("safe_next_step")), "machine-gates");
+
+        // Same backstop when the stage is still declared but skipped.
+        Path conditional = baselineProject(sandbox, "desk-gates-skipped", true);
+        writeProfiles(home, sandbox, "desk-gates-skipped", 1, 1);
+        Path conditionalCount = sandbox.resolve("desk-gates-skipped-impl.count");
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-desktop-blocked", conditionalCount, 1);
+        TaskLoop.Outcome conditionalStop = loop(conditional, home, "dgs-1");
+        check.eq("gates still in the chain, so the first stop is the host desktop",
+                "writer_blocked_by_host_desktop", conditionalStop.reason());
+        dev.oseer.approval.ApprovalStore conditionalStore = new dev.oseer.approval.ApprovalStore(conditional);
+        conditionalStore.resolve("dgs-1", conditionalStore.read("dgs-1").updatedAt().toString(),
+                "advance-to-gates", "operator", "");
+        workflowPolicy(home, """
+                    - { stage: implement, run: role, role: implementer, on_fail: stop }
+                    - { stage: gates, run: machine_gates, when: [risk_high], on_fail: fix }
+                    - { stage: review, run: role, role: reviewer, when: [review_required], on_fail: stop, on_findings: fix }
+                """);
+        Continuation.Carried conditionalCarried = Continuation.continuation(conditional, "dgs-1");
+        TaskLoop.Outcome conditionalAfter = new TaskLoop(new ProcessRunner())
+                .run(new ConfigLoader().load(conditional, "hello"), UserConfig.load(home), "dgs-2",
+                        false, conditionalCarried.failover(), conditionalCarried.continuation());
+        check.eq("a kept tree whose machine-gates stage is skipped is not offered",
+                "kept_writer_tree_ungated", conditionalAfter.reason());
+        check.that("and is not ready for a person",
+                !"ready_for_human".equals(conditionalAfter.reason())
+                        && !"human_gate".equals(conditionalAfter.nextAction()));
+        check.eq("the skipped gates stage is named",
+                List.of(Map.of("stage", "gates", "reason", "condition_not_met:risk_high")),
+                conditionalAfter.summaryReport().get("skipped_stages"));
+        check.that("and it did not run", steps(conditionalAfter).stream().noneMatch(row ->
+                "gates".equals(row.get("step")) || "gates".equals(row.get("stage"))));
+        check.eq("the writer is still not paid", 1, counted(conditionalCount));
     }
 
     private static RoleRunner.Outcome blocked(String summary) {

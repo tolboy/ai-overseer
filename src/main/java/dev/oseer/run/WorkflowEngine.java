@@ -144,6 +144,10 @@ final class WorkflowEngine {
             runStage(stage, index);
         }
         if (deferredFindingsStop != null) throw new StopException(deferredFindingsStop);
+        // The chain is otherwise finished, which is what becomes ready_for_human. A kept
+        // writer tree still needs a machine-gates receipt from this run; checked here, after
+        // the stages have had their chance to produce one, not when the writer is skipped.
+        refuseUngatedKeptTree();
     }
 
     private void runStage(Workflow.Stage stage, int index) throws Exception {
@@ -218,6 +222,10 @@ final class WorkflowEngine {
         // An earlier subtask, or a stage that still has a later implementer after it, is
         // not "only the desktop": writer work remains, and advance-to-gates would skip it.
         if (writerWorkRemains(stage)) return;
+        // advance-to-gates keeps the tree so a later machine-gates stage can verify it on
+        // the host. With none active after this writer, that answer would offer a success
+        // the gates never ran, so the stop stays an ordinary writer failure.
+        if (!activeMachineGatesFollow(stage)) return;
         boolean candidatePresent;
         try {
             // changedSourcePaths throws when git cannot be read. hasSourceChanges returns
@@ -256,6 +264,29 @@ final class WorkflowEngine {
         // A stage we cannot place fails closed: do not offer advance-to-gates.
         if (lastAt < 0 || stageAt < 0) return true;
         return stageAt < lastAt;
+    }
+
+    /**
+     * An active machine-gates stage later than the writer that just stopped.
+     * A stage whose {@code when} does not hold will not run, so it is not active.
+     * A writer this chain cannot place fails closed and does not offer advance-to-gates.
+     */
+    private boolean activeMachineGatesFollow(Workflow.Stage stage) {
+        Workflow.Stage writer = stage;
+        if (stage.kind() != Workflow.Kind.ROLE || !"implementer".equals(stage.role())) {
+            writer = writerStageOf(stage.fixWith());
+        }
+        if (writer == null) return false;
+        List<Workflow.Stage> stages = workflow.stages();
+        int writerAt = stages.indexOf(writer);
+        if (writerAt < 0) return false;
+        for (int index = writerAt + 1; index < stages.size(); index++) {
+            Workflow.Stage later = stages.get(index);
+            if (later.kind() == Workflow.Kind.MACHINE_GATES && plan.skipReason(later) == null) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -323,6 +354,48 @@ final class WorkflowEngine {
             return "the prior run cannot prove the same diff base and contract";
         }
         return null;
+    }
+
+    /**
+     * advance-to-gates may be offered to a person only after a machine-gates stage has
+     * passed the kept tree in this run. The project baseline is not that receipt: it ran
+     * before the writer. A chain that skipped the stage, or never declared one, must not
+     * become ready_for_human. Ordinary runs, and a dry run, are not this path.
+     */
+    private void refuseUngatedKeptTree() {
+        if (dryRun || carried == null || !carried.writerKept()) return;
+        if (machineGatesPassedThisRun()) return;
+        Map<String, Object> refused = new LinkedHashMap<>();
+        if (carried.fromRunId() != null) refused.put("from_run", carried.fromRunId());
+        refused.put("refused", "no machine-gates stage passed on the kept tree in this run");
+        summary.put("kept_writer_tree", refused);
+        progress.line("      kept writer tree has no passing machine-gates receipt in this run; "
+                + "not offering it as ready");
+        throw new StopException("kept_writer_tree_ungated");
+    }
+
+    /** A machine-gates stage that finished in this run and left a passing receipt. */
+    private boolean machineGatesPassedThisRun() {
+        Set<String> passed = new LinkedHashSet<>();
+        for (Workflow.Stage stage : workflow.stages()) {
+            if (stage.kind() == Workflow.Kind.MACHINE_GATES && completed.contains(stage.name())) {
+                passed.add(stage.name());
+            }
+        }
+        if (passed.isEmpty()) return false;
+        for (Map<String, Object> step : steps) {
+            if (!Boolean.TRUE.equals(step.get("ok"))) continue;
+            if (Boolean.TRUE.equals(step.get("dry_run")) || Boolean.TRUE.equals(step.get("reused"))) {
+                continue;
+            }
+            // GateStage labels every machine-gates dispatch "gates", whatever the stage
+            // was named, and stampStage records that name on the same row.
+            if ("gates".equals(step.get("step"))) return true;
+            if (step.get("stage") != null && passed.contains(String.valueOf(step.get("stage")))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void finished(Workflow.Stage stage) {
