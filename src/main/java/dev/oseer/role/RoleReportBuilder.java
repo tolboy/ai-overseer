@@ -204,6 +204,31 @@ final class RoleReportBuilder {
         report.put("artifact_sha256", GitRepository.sha256(artifactFile));
     }
 
+    /**
+     * The writer's own account of an attempt it reported as blocked, small enough to keep in
+     * its report. Nothing else keeps it: the artifact file is written only for a passing role,
+     * and the engine reads this to tell a sandbox without a desktop from a stuck change.
+     */
+    static Map<String, Object> blockedAccount(Map<String, Object> artifact) {
+        Map<String, Object> account = new java.util.LinkedHashMap<>();
+        if (artifact == null) return account;
+        for (String key : List.of("summary", "remaining_risks", "files_changed", "commands_run")) {
+            Object value = artifact.get(key);
+            if (value instanceof String text) {
+                account.put(key, text.length() > 4000 ? text.substring(0, 4000) : text);
+            } else if (value instanceof List<?> list) {
+                List<String> kept = new java.util.ArrayList<>();
+                for (Object item : list) {
+                    if (kept.size() == 40) break;
+                    String text = String.valueOf(item);
+                    kept.add(text.length() > 400 ? text.substring(0, 400) : text);
+                }
+                account.put(key, kept);
+            }
+        }
+        return account;
+    }
+
     static RoleRunner.Outcome persistRoleOutcome(EvidenceLedger ledger, String reportStem,
                                                  boolean ok, String code, String role,
                                                  Profile profile, RoleResolver.Resolution resolution,

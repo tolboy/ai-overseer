@@ -37,7 +37,8 @@ public final class RunLauncher implements AutoCloseable {
 
     static final Set<String> RISKS = Set.of("low", "medium", "high");
     static final Set<String> PREPARE = Set.of("off", "auto", "always");
-    static final Set<String> CONTINUING = Set.of("retry", "switch", "advance", "apply", "replan", "proceed");
+    static final Set<String> CONTINUING = Set.of("retry", "switch", "advance", "apply", "replan", "proceed",
+            "advance-to-gates");
     static final Pattern NAME = Pattern.compile("[a-z0-9][a-z0-9._-]{0,79}");
     static final Pattern SCOPE = Pattern.compile("[A-Za-z0-9_./*-][A-Za-z0-9_./*, -]{0,399}");
     static final Pattern STAGE = Pattern.compile("[a-z][a-z0-9-]{0,40}");

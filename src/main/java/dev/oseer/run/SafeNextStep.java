@@ -41,11 +41,21 @@ final class SafeNextStep {
             case "reproduction_passed_before_change" -> reproductionPassedEarly();
             case "reproduction_inconclusive" -> reproductionInconclusive();
             case "gate_environment_error" -> gateEnvironment(facts);
+            case HostDesktopBlock.REASON -> hostDesktop(facts);
             case "baseline_failed" -> baselineFailed();
             case "preflight_outside_scope" -> preflightOutsideScope();
             case "contract_mutated" -> contractMutated();
             default -> readTheReport(facts);
         };
+    }
+
+    /** The writer's sandbox had no desktop; the host does. Not a verdict on the work. */
+    private static String hostDesktop(StopFacts facts) {
+        return "The writer stopped only on tests that need the host desktop (screen capture, a "
+                + "Win32 handle, a display), and the baseline gate passed them outside the sandbox. "
+                + "This is the environment, not the work. Answer 'oseer approve <run> --decision "
+                + "advance-to-gates' to keep its tree and run the machine gates and reviews on the "
+                + "host without paying the writer again, or 'retry' to dispatch it again.";
     }
 
     /**

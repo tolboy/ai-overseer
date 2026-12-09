@@ -593,6 +593,8 @@ public final class RoleRunner {
 
             if (result.ok() && result.artifact() != null) {
                 RoleReportBuilder.writeArtifact(ledger, root, role, result.artifact(), report);
+            } else if ("role_reported_blocked".equals(result.code()) && result.artifact() != null) {
+                report.put("blocked_account", RoleReportBuilder.blockedAccount(result.artifact()));
             }
             recordFailoverChain(report, attempts);
             return RoleReportBuilder.persistRoleOutcome(ledger, reportStem, result.ok(), result.code(),

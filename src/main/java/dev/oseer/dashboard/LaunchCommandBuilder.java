@@ -123,7 +123,8 @@ final class LaunchCommandBuilder {
 
         List<List<String>> chain = new ArrayList<>();
         chain.add(approve);
-        boolean startsInApprove = Set.of("advance", "apply", "replan", "proceed").contains(decision);
+        boolean startsInApprove = Set.of("advance", "apply", "replan", "proceed", "advance-to-gates")
+                .contains(decision);
         if (!startsInApprove) approve.add("--no-start");
         boolean requiresUnsupervised = false;
         if (continues) {

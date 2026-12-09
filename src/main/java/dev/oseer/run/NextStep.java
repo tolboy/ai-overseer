@@ -126,6 +126,7 @@ public final class NextStep {
             case "escalation_unavailable", "independent_review_unavailable" -> "wait_or_add_vendor";
             case "baseline_failed" -> "fix_baseline";
             case "gate_environment_error" -> "fix_environment";
+            case HostDesktopBlock.REASON -> "advance_to_gates";
             case "preflight_outside_scope" -> "fix_scope";
             case "contract_mutated" -> "restore_contract";
             case "ledger_unavailable" -> "restore_ledger";

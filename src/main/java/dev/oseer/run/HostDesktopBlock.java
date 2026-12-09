@@ -1,0 +1,104 @@
+package dev.oseer.run;
+
+import dev.oseer.approval.HumanDecision;
+import dev.oseer.role.RoleRunner;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+/**
+ * A writer that stopped itself as blocked when the only thing it could not get past was a
+ * test that needs the host's desktop: a screen capture (BitBlt, CopyFromScreen, a Robot
+ * screenshot), a Win32 handle the sandbox does not hand out (error 6, invalid handle), or
+ * a display that is not there. The sandbox it writes in has no interactive desktop; the
+ * baseline gate ran the same suite on the host and passed. That is an environment stop,
+ * not a verdict on the work, and another writer call would hit the same wall.
+ *
+ * <p>Deliberately narrow. Every sentence of the writer's own account that names a failure
+ * must also name a host-desktop cause, at least one must, the baseline gate must have
+ * passed in this run (or been reused from a green receipt), and the tree must hold a
+ * change. Anything else stays a writer failure and is handled as before.</p>
+ */
+final class HostDesktopBlock {
+    private HostDesktopBlock() {}
+
+    static final String REASON = HumanDecision.WRITER_BLOCKED_BY_HOST_DESKTOP;
+
+    private static final Pattern DESKTOP = Pattern.compile(
+            "screen[ -]?capture|screen[ -]?shot|bitblt|copyfromscreen|createscreencapture"
+                    + "|win32 error 6\\b|\\berror[ _]?(code )?6\\b|invalid[ _]handle|error_invalid_handle"
+                    + "|\\bgetdc\\b|\\bgdi\\b|headless|awtexception|java\\.awt\\.robot|interactive desktop"
+                    + "|no desktop|desktop session|session 0|no display|cannot open display"
+                    + "|display (is )?not set|\\$display|xvfb|window station",
+            Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern FAILURE = Pattern.compile(
+            "fail|error|exception|cannot|can't|can not|unable|broken|does not pass|doesn't pass",
+            Pattern.CASE_INSENSITIVE);
+
+    /** "0 failed", "no other failures": a count of nothing is not a failure. */
+    private static final Pattern NOTHING_FAILED = Pattern.compile(
+            "\\b0 (tests? )?(failures?|failed|errors?)\\b|\\bno (other )?(failures?|errors?)\\b"
+                    + "|\\bwithout (failures?|errors?)\\b|\\b(failures?|errors?): 0\\b",
+            Pattern.CASE_INSENSITIVE);
+
+    private static final int MAX_QUOTED = 6;
+
+    /**
+     * The evidence that the stop was the sandbox's missing desktop, or null when it was not.
+     *
+     * @param outcome          the implementer's failed outcome
+     * @param summary          this run's summary, which carries the baseline receipt
+     * @param candidatePresent whether the tree differs from the diff base
+     */
+    static Map<String, Object> classify(RoleRunner.Outcome outcome, Map<String, Object> summary,
+                                        boolean candidatePresent) {
+        if (outcome == null || outcome.ok() || !"role_reported_blocked".equals(outcome.code())) return null;
+        if (!"implementer".equals(outcome.role())) return null;
+        if (summary == null || !Boolean.TRUE.equals(summary.get("baseline_ok"))) return null;
+        if (!candidatePresent) return null;
+        if (outcome.details() == null || !(outcome.details().get("blocked_account") instanceof Map<?, ?> account)) {
+            return null;
+        }
+        List<String> clauses = new ArrayList<>();
+        addClauses(clauses, account.get("summary"));
+        if (account.get("remaining_risks") instanceof List<?> risks) {
+            for (Object risk : risks) addClauses(clauses, risk);
+        }
+        List<String> desktop = new ArrayList<>();
+        for (String clause : clauses) {
+            boolean names = DESKTOP.matcher(clause).find();
+            String withoutNothing = NOTHING_FAILED.matcher(clause).replaceAll(" ");
+            boolean fails = FAILURE.matcher(withoutNothing).find();
+            if (fails && !names) return null;
+            if (names) desktop.add(clause.length() > 240 ? clause.substring(0, 240) + "…" : clause);
+        }
+        if (desktop.isEmpty()) return null;
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        evidence.put("cause", "host_desktop");
+        evidence.put("stage_role", "implementer");
+        evidence.put("profile", outcome.profile());
+        evidence.put("vendor", outcome.vendor());
+        evidence.put("writer_said", desktop.size() > MAX_QUOTED ? desktop.subList(0, MAX_QUOTED) : desktop);
+        Object receipt = summary.get("baseline_receipt_run");
+        if (receipt != null) evidence.put("baseline_green_on", receipt);
+        if (account.get("files_changed") instanceof List<?> files) evidence.put("files_changed", files.size());
+        evidence.put("verdict_on_the_work", false);
+        evidence.put("options", "advance-to-gates keeps this tree and runs the machine gates and the "
+                + "readers on the host without paying the writer again; retry dispatches the writer again");
+        return evidence;
+    }
+
+    private static void addClauses(List<String> into, Object text) {
+        if (!(text instanceof String value) || value.isBlank()) return;
+        for (String line : value.split("\\r?\\n")) {
+            for (String clause : line.split("(?<=[.;!?])\\s+")) {
+                String trimmed = clause.strip();
+                if (!trimmed.isEmpty()) into.add(trimmed);
+            }
+        }
+    }
+}

@@ -149,11 +149,13 @@ final class WorkflowEngine {
             return;
         }
 
+        stopIfOnlyTheDesktopFailed(stage, outcome);
         while (outcome.failed() && "fix".equals(stage.onFail())
                 && RunFailurePolicy.canRepair(stage, outcome)
                 && fixRoundsUsed() < task.maxFixAttempts()) {
             fixRound(stage, index, failureContext(stage, outcome));
             outcome = execute(stage);
+            stopIfOnlyTheDesktopFailed(stage, outcome);
         }
         if (outcome.failed()) throw new StopException(terminalReason(stage, outcome));
         if (!judgesCandidate(stage, task)) {
@@ -194,6 +196,63 @@ final class WorkflowEngine {
             throw new StopException(stage.findingsReason());
         }
         finished(stage);
+    }
+
+    /**
+     * A writer whose only failures were host-desktop tests the baseline passed outside its
+     * sandbox stops as an environment problem, before a fix round pays another writer to hit
+     * the same wall. The person can keep the tree with {@code advance-to-gates}.
+     */
+    private void stopIfOnlyTheDesktopFailed(Workflow.Stage stage, StageOutcome outcome) {
+        if (outcome instanceof StageOutcome.Role role && outcome.failed()) {
+            stopIfOnlyTheDesktopFailed(stage, role.outcome());
+        }
+    }
+
+    private void stopIfOnlyTheDesktopFailed(Workflow.Stage stage, RoleRunner.Outcome outcome) {
+        Map<String, Object> evidence = HostDesktopBlock.classify(outcome, summary,
+                outcome != null && !outcome.ok() && baseline.hasSourceChanges());
+        if (evidence == null) return;
+        evidence.put("stage", stage.name());
+        summary.put("environment_block", evidence);
+        progress.line("      " + RunNarration.pad(stage.name(), 10) + "the writer's only failures need "
+                + "the host desktop, which the baseline passed; stopping as environment, not work");
+        throw new StopException(HostDesktopBlock.REASON);
+    }
+
+    /**
+     * {@code advance-to-gates}: the writer's tree from the run this continues is kept as the
+     * person saw it, and the first pass does not dispatch any writer stage. Refused when the
+     * tree moved since that decision, or holds no change at all.
+     */
+    private Map<String, Object> keptWriterTree(Workflow.Stage stage, String role) throws Exception {
+        if (!"implementer".equals(role) || attempt != 0 || carried == null || !carried.writerKept()) {
+            return null;
+        }
+        if (!baseline.hasSourceChanges()) throw new StopException("kept_writer_tree_empty");
+        String expected;
+        try {
+            expected = new dev.oseer.approval.ApprovalStore(loaded.root()).read(carried.fromRunId())
+                    .candidateFingerprint();
+        } catch (Exception unreadable) {
+            expected = null;
+        }
+        String current = baseline.fingerprint();
+        if (expected == null || current == null || !expected.equals(current)) {
+            summary.put("kept_writer_tree", Map.of("from_run", carried.fromRunId(),
+                    "refused", "the worktree changed since the advance-to-gates decision"));
+            throw new StopException("kept_writer_tree_changed");
+        }
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("step", role);
+        row.put("stage", stage.name());
+        row.put("attempt", 0L);
+        row.put("ok", true);
+        row.put("code", "writer_tree_kept");
+        row.put("kept_from_run", carried.fromRunId());
+        row.put("decision", dev.oseer.approval.HumanDecision.ADVANCE_TO_GATES);
+        row.put("candidate_fingerprint", current);
+        return row;
     }
 
     private void finished(Workflow.Stage stage) {
@@ -239,6 +298,7 @@ final class WorkflowEngine {
         candidateWriters.recordWriterOutcome(fix);
         if (!fix.ok()) {
             requireDeadlineNotTheCause(fix);
+            stopIfOnlyTheDesktopFailed(stage, fix);
             throw new StopException(RunFailurePolicy.reasonFor(fix, "fix_attempt_failed"));
         }
         reviews.recordRepairReceipt(fix, attempt, beforeRepair);
@@ -333,6 +393,16 @@ final class WorkflowEngine {
 
     private StageOutcome runRoleBody(Workflow.Stage stage) throws Exception {
         String role = stage.role();
+        Map<String, Object> kept = dryRun ? null : keptWriterTree(stage, role);
+        if (kept != null) {
+            budget.forgo(stage.name());
+            forgoSubtasks(stage);
+            steps.add(kept);
+            summary.put("writer_kept_from", carried.fromRunId());
+            progress.line("      " + RunNarration.pad(stage.name(), 10) + "kept the writer's tree from "
+                    + carried.fromRunId() + " (advance-to-gates); not dispatched");
+            return StageOutcome.Reused.INSTANCE;
+        }
         Map<String, Object> standing = takeReusableVerdict(stage, role);
         if (standing != null) {
             // A reused verdict is not a dispatch: neither the stage's own bound nor its later

@@ -284,6 +284,7 @@ final class DecisionPageRenderer {
             case "apply" -> "{{t:decision.apply_change}}";
             case "replan" -> "{{t:decision.replan}}";
             case "proceed" -> "{{t:decision.continue_with_this_plan}}";
+            case "advance-to-gates" -> "{{t:decision.advance_to_gates}}";
             default -> option;
         };
     }
@@ -295,6 +296,7 @@ final class DecisionPageRenderer {
             case "retry" -> "{{t:decision.run_again_verdicts_for_the}}";
             case "abort" -> "{{t:decision.close_the_task_without_continuing}}";
             case "advance" -> "{{t:decision.cause_resolved_start_the_next}}";
+            case "advance-to-gates" -> "{{t:decision.advance_to_gates_hint}}";
             case "waive" -> "{{t:decision.clear_a_stop_where_only}}";
             case "switch" -> "{{t:decision.switch_to_the_suggested_vendor}}";
             case "apply" -> "{{t:decision.apply_the_suggested_contract_change}}";
@@ -415,7 +417,7 @@ final class DecisionPageRenderer {
             return "{{t:decision.overseer_returns_work_to_the}}";
         }
         return switch (choice) {
-            case "retry", "advance", "switch", "apply", "replan", "proceed" ->
+            case "retry", "advance", "switch", "apply", "replan", "proceed", "advance-to-gates" ->
                     "{{t:decision.overseer_continues_the_loop_progress}}";
             case "accept" -> "{{t:decision.next_check_the_diff_and}} `oseer land`.";
             case "waive" -> "{{t:decision.contract_gap_accepted_nothing_has}}";

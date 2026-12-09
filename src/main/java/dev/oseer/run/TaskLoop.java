@@ -141,8 +141,22 @@ public final class TaskLoop {
      * What a previous run's recorded decision carries into this one.
      */
     public record Continuation(String fromRunId, String rejectionNote, boolean reuseJudgements,
-                               boolean rejection) {
+                               boolean rejection, boolean writerKept) {
         public static final Continuation NONE = new Continuation(null, null, false, false);
+
+        /** Every continuation except {@code advance-to-gates}: the writer is dispatched as usual. */
+        public Continuation(String fromRunId, String rejectionNote, boolean reuseJudgements,
+                            boolean rejection) {
+            this(fromRunId, rejectionNote, reuseJudgements, rejection, false);
+        }
+
+        /**
+         * {@code advance-to-gates}: the writer's tree from {@code fromRunId} is kept as written
+         * and the first pass goes straight to the machine gates and the readers.
+         */
+        public static Continuation keepingWriter(String fromRunId, String note) {
+            return new Continuation(fromRunId, note, false, false, true);
+        }
 
         /** A continuation that is not a rejection. Advance carries a note this way. */
         public Continuation(String fromRunId, String rejectionNote, boolean reuseJudgements) {

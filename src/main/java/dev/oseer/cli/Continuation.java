@@ -63,6 +63,14 @@ public final class Continuation {
             return new Carried(priorSubstitutions,
                     new TaskLoop.Continuation(priorRunId, decision.note(), false));
         }
+        // The writer stopped only on host-desktop tests the baseline had passed outside its
+        // sandbox, and the person chose to keep its tree: the next run skips the writer and
+        // goes to the machine gates and the readers. No verdicts carry; there were none.
+        if (decision.kind() == HumanDecision.Kind.FAILURE
+                && HumanDecision.ADVANCE_TO_GATES.equals(decision.decision())) {
+            return new Carried(priorSubstitutions,
+                    TaskLoop.Continuation.keepingWriter(priorRunId, decision.note()));
+        }
         // A preparation stop: replan re-runs the planner; proceed accepts the objected
         // contract and runs writers. Neither reuses verdicts — there were none.
         if (decision.kind() == HumanDecision.Kind.PREPARATION
