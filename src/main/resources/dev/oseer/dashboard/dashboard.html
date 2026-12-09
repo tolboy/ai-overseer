@@ -53,12 +53,13 @@ nav{display:flex;flex-wrap:wrap;gap:16px;margin:20px 0}a{color:#9ee9c6}.editor d
 .pr-diff-line[data-diff=context]{color:#b7cede}
 @media(max-width:720px){.pr-layout{grid-template-columns:minmax(0,1fr);gap:14px}.pr-runs{max-height:180px}.pr-stage,.pr-summary{padding:12px}}
 @media(max-width:700px){.next-fields{grid-template-columns:1fr}#next-run{padding:10px}#next-run fieldset{padding:8px}}
-{{SHELL_CSS}}{{LAUNCH_CSS}}</style>
+{{SHELL_CSS}}{{LAUNCH_CSS}}{{BOARD_CSS}}</style>
 <meta name="oseer-token" content="{{TOKEN}}"><meta name="oseer-actions" content="{{ACTIONS}}">
 <meta name="oseer-settings-token" content="{{SETTINGS_TOKEN}}">
 {{SHELL_HEADER}}
 <main>
-<div class="panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview">{{SHELL_OVERVIEW}}
+<div class="panel" id="panel-board" role="tabpanel" aria-labelledby="tab-board">{{BOARD_HTML}}</div>
+<div class="panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" hidden>{{SHELL_OVERVIEW}}
 <h2>{{t:dash.awaiting_your_decision}}</h2><p class="muted">{{t:dash.the_button_opens_the_decision}}</p>
 <div class="scroll" tabindex="0"><table><thead><tr><th>{{t:dash.run_task}}</th><th>{{t:dash.question}}</th><th>{{t:dash.options}}</th><th>{{t:dash.asked}}</th><th>{{t:dash.page}}</th><th></th></tr></thead><tbody id="pending"></tbody></table><div id="pending-empty" class="empty" hidden>{{t:dash.no_open_decisions}}</div></div>
 </div>
@@ -71,7 +72,7 @@ nav{display:flex;flex-wrap:wrap;gap:16px;margin:20px 0}a{color:#9ee9c6}.editor d
 <p class="muted">{{t:dash.refreshes_every_2_seconds_the}}</p>
 <div class="scroll" tabindex="0"><table><thead><tr><th>{{t:dash.run_stage}}</th><th>{{t:dash.role_profile}}</th><th>Runner</th><th>{{t:dash.requested}}</th><th>{{t:dash.confirmed_by_orca}}</th><th>{{t:dash.status_dispatch}}</th></tr></thead><tbody id="attempts"></tbody></table><div id="empty" class="empty" hidden>{{t:dash.no_attempts_yet_this_dashboard}}</div></div>
 </div>
-<div class="panel" id="panel-next" role="tabpanel" aria-labelledby="tab-next">
+<div class="panel" id="panel-next" hidden>
 <section id="next-run" aria-labelledby="next-title">
 <h2 id="next-title">{{t:dash.next_run}}</h2>
 <p class="muted">{{t:dash.choose_a_task_and_run}}</p>
@@ -155,7 +156,7 @@ function open(){if(source||typeof EventSource==='undefined'||typeof document==='
 source.onopen=()=>{live=true};source.onerror=()=>{live=false;if(source&&source.readyState===2){source=null;retry=setTimeout(open,5000)}};
 for(const kind of Object.keys(waiters))source.addEventListener(kind,e=>{let d;try{d=JSON.parse(e.data)}catch(x){return}live=true;settle(kind,d)})}
 function close(){if(source){source.close();source=null}live=false}
-if(typeof document!=='undefined'&&document.addEventListener){document.addEventListener('visibilitychange',()=>document.hidden?close():open());open()}
+if(typeof document!=='undefined'&&document.addEventListener){document.addEventListener('visibilitychange',()=>document.hidden?close():open());if(document.readyState==='complete')open();else addEventListener('load',()=>setTimeout(open,0))}
 function wait(kind,pollMs,liveMs){return oseerWhenVisible().then(()=>new Promise(resolve=>{let done=false,timer;const finish=v=>{if(done)return;done=true;clearTimeout(timer);waiters[kind]=waiters[kind].filter(f=>f!==finish);resolve(v)};timer=setTimeout(()=>finish(undefined),live?(liveMs||30000):pollMs);waiters[kind].push(finish)}))}
 return {wait,live:()=>live}})();window.oseerEvents=oseerEvents;
 const $=id=>document.getElementById(id); let data;
@@ -428,4 +429,5 @@ async function refresh(pushed){try{if(pushed)data=pushed;else{const response=awa
 {{SETTINGS_SCRIPT}}
 {{SHELL_SCRIPT}}
 {{LAUNCH_SCRIPT}}
+{{BOARD_SCRIPT}}
 </script></html>

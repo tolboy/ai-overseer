@@ -22,6 +22,11 @@ final class DashboardShell {
             .brand h1 span{color:var(--muted);font-weight:400}.brand #path{margin:0;font-size:12px}.brand #connection{margin-left:auto;font-size:12px}
             .tabs{display:flex;gap:4px;overflow-x:auto;margin-top:14px}.tabs button{background:none;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--muted);padding:9px 14px;font:inherit;white-space:nowrap;cursor:pointer}
             .tabs button[aria-selected=true]{color:var(--ink);border-bottom-color:var(--accent)}.tabs button:hover{color:var(--ink)}.tabs button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+            .tabs .more{position:relative}.tabs .more summary{list-style:none;cursor:pointer;color:var(--muted);padding:9px 14px;border-bottom:2px solid transparent}.tabs .more summary::-webkit-details-marker{display:none}
+            .tabs .more summary::after{content:" ▾"}.tabs .more.has-current summary{color:var(--ink);border-bottom-color:var(--accent)}
+            .tabs .more-menu{position:absolute;z-index:20;top:100%;left:0;min-width:220px;display:flex;flex-direction:column;background:var(--panel,#fff);border:1px solid var(--line,#ddd);border-radius:10px;padding:6px;box-shadow:0 12px 32px rgba(0,0,0,.18)}
+            .tabs .more-menu button{text-align:left;border-bottom:0;border-radius:6px}.tabs .more-menu button[aria-selected=true]{background:rgba(127,127,127,.12)}
+            .tabs{overflow:visible}
             .tabs .count{display:inline-block;min-width:18px;margin-left:6px;padding:0 6px;border-radius:9px;background:#3b2a20;color:var(--warn);font-size:12px;text-align:center}
             .panel>h2:first-child,.panel>section:first-child>h2:first-of-type{margin-top:18px}
             .js .panel[hidden]{display:none}
@@ -61,17 +66,19 @@ final class DashboardShell {
 
     static final String HEADER = """
             <header class="topbar"><div class="brand"><h1>AI Overseer <span>{{t:shell.dashboard}}</span></h1><p id="path" class="muted"></p>
-            <div class="topbar-side"><label class="lang">{{t:lang.label}} <select id="lang-switch"><option value="en">{{t:lang.en}}</option><option value="ru">{{t:lang.ru}}</option></select></label>
+            <div class="topbar-side">
             <div id="connection" role="status">{{t:shell.connecting}}</div></div></div>
             <nav class="tabs" role="tablist" aria-label="{{t:shell.dashboard_sections}}">
-            <button role="tab" id="tab-overview" aria-controls="panel-overview" aria-selected="true">{{t:shell.overview}}</button>
-            <button role="tab" id="tab-launch" aria-controls="panel-launch" aria-selected="false" tabindex="-1">{{t:launch.tab}}</button>
+            <button role="tab" id="tab-board" aria-controls="panel-board" aria-selected="true">Run</button>
             <button role="tab" id="tab-runs" aria-controls="panel-runs" aria-selected="false" tabindex="-1">{{t:dash.runs}}</button>
-            <button role="tab" id="tab-next" aria-controls="panel-next" aria-selected="false" tabindex="-1">{{t:dash.next_run}}</button>
+            <details class="more" id="tabs-more"><summary>More</summary><div class="more-menu">
+            <button role="tab" id="tab-overview" aria-controls="panel-overview" aria-selected="false" tabindex="-1">{{t:shell.overview}}</button>
+            <button role="tab" id="tab-launch" aria-controls="panel-launch" aria-selected="false" tabindex="-1">{{t:launch.tab}}</button>
             <button role="tab" id="tab-roles" aria-controls="panel-roles" aria-selected="false" tabindex="-1">{{t:shell.roles_and_vendors}}</button>
             <button role="tab" id="tab-analytics" aria-controls="panel-analytics" aria-selected="false" tabindex="-1">{{t:shell.analytics}}</button>
             <button role="tab" id="tab-connections" aria-controls="panel-connections" aria-selected="false" tabindex="-1">{{t:shell.connections}}</button>
             <button role="tab" id="tab-planreview" aria-controls="panel-planreview" aria-selected="false" tabindex="-1">{{t:planreview.tab}}</button>
+            </div></details>
             </nav></header>
             <div id="credential-warning" class="banner-warning" role="alert" hidden><b>{{t:cred.title}}</b> <span id="credential-warning-list"></span><p>{{t:cred.fix}}</p></div>
             """;
@@ -108,13 +115,15 @@ final class DashboardShell {
             (()=>{'use strict';document.documentElement.classList.add('js');
             const el=id=>document.getElementById(id),pageToken=document.querySelector('meta[name=oseer-token]').content;
             const make=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n};
-            const panels=['overview','launch','runs','next','roles','analytics','connections','planreview'];
-            const legacy={'next-run':'next','personal-settings':'roles','analytics':'analytics','runs':'runs','model-settings':'roles','api-auth-settings':'connections'};
-            function show(name,focus){if(!panels.includes(name))name='overview';for(const p of panels){const on=p===name;el('panel-'+p).hidden=!on;const tab=el('tab-'+p);tab.setAttribute('aria-selected',on);tab.tabIndex=on?0:-1;if(on&&focus)tab.focus()}
+            const panels=['board','runs','overview','launch','roles','analytics','connections','planreview'];
+            const more=['overview','launch','roles','analytics','connections','planreview'];
+            const legacy={'next-run':'board','tab-next':'board','personal-settings':'roles','analytics':'analytics','runs':'runs','model-settings':'roles','api-auth-settings':'connections'};
+            function show(name,focus){if(!panels.includes(name))name='board';for(const p of panels){const on=p===name;el('panel-'+p).hidden=!on;const tab=el('tab-'+p);tab.setAttribute('aria-selected',on);tab.tabIndex=on?0:-1;if(on&&focus)tab.focus()}
+            const menu=el('tabs-more');if(menu){menu.classList.toggle('has-current',more.includes(name));if(!focus)menu.open=false}
             if(name==='connections'){const d=el('api-auth-settings');if(d)d.open=true}}
-            function route(){let hash;try{hash=decodeURIComponent(location.hash.slice(1))}catch(e){show('overview');return}if(hash.startsWith('run/')){show('runs');const [rid,jid]=hash.slice(4).split('@');openRun(rid,jid);return}
-            if(hash.startsWith('tab-')){show(hash.slice(4));return}const target=hash&&document.getElementById(hash);
-            if(legacy[hash]){show(legacy[hash]);if(target)target.scrollIntoView()}else if(target){const panel=target.closest('.panel');show(panel?panel.id.slice(6):'overview');target.scrollIntoView()}else show('overview')}
+            function route(){let hash;try{hash=decodeURIComponent(location.hash.slice(1))}catch(e){show('board');return}if(hash.startsWith('run/')){show('runs');const [rid,jid]=hash.slice(4).split('@');openRun(rid,jid);return}
+            if(legacy[hash]==='board'){show('board');return}if(hash.startsWith('tab-')){show(hash.slice(4));return}const target=hash&&document.getElementById(hash);
+            if(legacy[hash]){show(legacy[hash]);if(target)target.scrollIntoView()}else if(target){const panel=target.closest('.panel');show(panel?panel.id.slice(6):'board');target.scrollIntoView()}else show('board')}
             for(const p of panels)el('tab-'+p).addEventListener('click',()=>{history.replaceState(null,'','#tab-'+p);show(p)});
             document.querySelector('.tabs').addEventListener('keydown',e=>{const i=panels.findIndex(p=>el('tab-'+p).getAttribute('aria-selected')==='true');
             let next=null;if(e.key==='ArrowRight')next=(i+1)%panels.length;else if(e.key==='ArrowLeft')next=(i-1+panels.length)%panels.length;else if(e.key==='Home')next=0;else if(e.key==='End')next=panels.length-1;

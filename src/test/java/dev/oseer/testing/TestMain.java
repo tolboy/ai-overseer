@@ -73,6 +73,7 @@ public final class TestMain {
                 new dev.oseer.dashboard.DashboardPollCostTest(),
                 new dev.oseer.dashboard.DashboardEventsTest(),
                 new dev.oseer.dashboard.ModelDriftTest(),
+                new dev.oseer.dashboard.PipelineBoardPageTest(),
                 new dev.oseer.run.InterruptionGuardTest(),
                 new dev.oseer.ShutdownResumeTest(),
                 new dev.oseer.run.VendorCallFailedWordingTest(),

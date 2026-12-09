@@ -159,5 +159,8 @@ public final class Dashboard implements AutoCloseable {
             .replace("{{SHELL_SCRIPT}}", DashboardShell.SCRIPT)
             .replace("{{LAUNCH_CSS}}", RunLauncherUi.CSS)
             .replace("{{LAUNCH_HTML}}", RunLauncherUi.HTML)
-            .replace("{{LAUNCH_SCRIPT}}", RunLauncherUi.SCRIPT);
+            .replace("{{LAUNCH_SCRIPT}}", RunLauncherUi.SCRIPT)
+            .replace("{{BOARD_CSS}}", PipelineBoardUi.CSS)
+            .replace("{{BOARD_HTML}}", PipelineBoardUi.HTML)
+            .replace("{{BOARD_SCRIPT}}", PipelineBoardUi.SCRIPT);
 }
