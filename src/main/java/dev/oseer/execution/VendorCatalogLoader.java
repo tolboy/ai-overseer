@@ -381,7 +381,8 @@ final class VendorCatalogLoader {
             case "openai" -> "OpenAI";
             case "x-ai" -> "xAI";
             case "deepseek" -> "DeepSeek";
-            case "antigravity", "google" -> "Google Antigravity";
+            case "antigravity" -> "Google Antigravity";
+            case "google" -> "Google (Gemini CLI)";
             case "anthropic" -> "Anthropic";
             case "openrouter" -> "OpenRouter";
             case "gonkarouter" -> "GonkaRouter";

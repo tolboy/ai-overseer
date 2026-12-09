@@ -14,6 +14,7 @@ public final class TestMain {
                 new dev.oseer.JsonTest(),
                 new dev.oseer.JsonFileTest(),
                 new dev.oseer.execution.EffortCapabilitiesTest(),
+                new dev.oseer.execution.VendorCardGroupingTest(),
                 new dev.oseer.FindingsTest(),
                 new dev.oseer.CitationCheckTest(),
                 new dev.oseer.SchemaTest(),

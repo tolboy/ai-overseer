@@ -83,7 +83,8 @@ public record ServiceBinding(String service, String account, String source, Stri
         }
         if ("local".equals(profile.runner())) return new ServiceBinding("local", "default", ENDPOINT, null, null);
         if (profile.cliService() != null) {
-            return new ServiceBinding(profile.cliService().service(), profile.cliService().account(), EXPLICIT, null, null);
+            return new ServiceBinding(canonicalService(client(profile.command()), profile.cliService().service()),
+                    profile.cliService().account(), EXPLICIT, null, null);
         }
         String client = client(profile.command());
         String nativeService = NATIVE.get(client);
@@ -98,6 +99,17 @@ public record ServiceBinding(String service, String account, String source, Stri
             return new ServiceBinding(null, null, NEEDS_MAPPING, "provider_selector_in_args", nativeService);
         }
         return new ServiceBinding(nativeService, "default", INFERRED, null, null);
+    }
+
+    /**
+     * The service a client's login belongs to. The Antigravity CLI signs in to Antigravity whether
+     * a profile names that service {@code google} or {@code antigravity}; keeping both spellings
+     * apart put two "Google Antigravity" cards side by side, each with part of the profiles.
+     */
+    public static String canonicalService(String client, String service) {
+        if (service == null) return null;
+        if ("agy".equals(client) && "google".equals(service)) return NATIVE.get("agy");
+        return service;
     }
 
     /** Executable base name without directory or Windows launcher extension. */
