@@ -146,7 +146,6 @@ public final class Dashboard implements AutoCloseable {
 
     private static final String HTML = BundledResources.readText(
             "/dev/oseer/dashboard/dashboard.html")
-            .replace("{{BUDGET_HTML}}", DashboardControls.BUDGET_HTML)
             .replace("{{PERSONAL_HTML}}", DashboardControls.HTML.substring(
                     0, DashboardControls.HTML.indexOf("<section id=\"analytics\"")))
             .replace("{{ANALYTICS_HTML}}", DashboardControls.HTML.substring(

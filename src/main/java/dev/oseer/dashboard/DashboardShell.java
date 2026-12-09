@@ -120,7 +120,8 @@ final class DashboardShell {
             const legacy={'next-run':'board','tab-next':'board','personal-settings':'roles','analytics':'analytics','runs':'runs','model-settings':'roles','api-auth-settings':'connections'};
             function show(name,focus){if(!panels.includes(name))name='board';for(const p of panels){const on=p===name;el('panel-'+p).hidden=!on;const tab=el('tab-'+p);tab.setAttribute('aria-selected',on);tab.tabIndex=on?0:-1;if(on&&focus)tab.focus()}
             const menu=el('tabs-more');if(menu){menu.classList.toggle('has-current',more.includes(name));if(!focus)menu.open=false}
-            if(name==='connections'){const d=el('api-auth-settings');if(d)d.open=true}}
+            if(name==='connections'){const d=el('api-auth-settings');if(d)d.open=true}
+            document.dispatchEvent(new CustomEvent('oseer:panel-shown',{detail:name}))}
             function route(){let hash;try{hash=decodeURIComponent(location.hash.slice(1))}catch(e){show('board');return}if(hash.startsWith('run/')){show('runs');const [rid,jid]=hash.slice(4).split('@');openRun(rid,jid);return}
             if(legacy[hash]==='board'){show('board');return}if(hash.startsWith('tab-')){show(hash.slice(4));return}const target=hash&&document.getElementById(hash);
             if(legacy[hash]){show(legacy[hash]);if(target)target.scrollIntoView()}else if(target){const panel=target.closest('.panel');show(panel?panel.id.slice(6):'board');target.scrollIntoView()}else show('board')}
