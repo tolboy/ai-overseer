@@ -3,6 +3,7 @@ package dev.oseer.config;
 import dev.oseer.role.RoleRunner;
 
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -265,25 +266,96 @@ public final class RunOverride {
 
     /**
      * Whether a model chosen for this run would reach the vendor. A direct CLI receives one
-     * only through {@code {{model}}} in its args; otherwise the CLI runs its own default and
-     * the report would name a model that never ran. API, Orca and OpenCode dispatch send the
-     * profile's model in the request.
+     * only through {@code {{model}}} in its args, and only when that model is the profile's
+     * own developer. API and OpenCode pin the model inside the verification fingerprint, so
+     * a per-run model fails dispatch and can change the developer on a gateway. Orca and
+     * local still carry the model they were given.
      */
     public static boolean modelReaches(Profile profile, String model) {
-        if (model == null || !MODEL_ID.matcher(model).matches()) return false;
-        return switch (profile.runner()) {
-            case "api", "orca", "local" -> true;
-            default -> "opencode".equals(profile.harness())
-                    || profile.args().stream().anyMatch(argument -> argument.contains("{{model}}"));
-        };
+        if (profile == null || model == null || !MODEL_ID.matcher(model).matches()) return false;
+        if (!modelChannelOpen(profile)) return false;
+        if ("orca".equals(profile.runner()) || "local".equals(profile.runner())) return true;
+        return !developerConflicts(profile, model);
+    }
+
+    /**
+     * Whether the board may offer a per-run model for this profile. Independent of which
+     * model is currently saved: a developer mismatch refuses that one model, it does not
+     * freeze the slot.
+     */
+    public static boolean modelChannelOpen(Profile profile) {
+        if (profile == null) return false;
+        if ("api".equals(profile.runner()) || "opencode".equals(profile.harness())) return false;
+        if ("local".equals(profile.runner()) || "orca".equals(profile.runner())) return true;
+        return profile.args().stream().anyMatch(argument -> argument.contains("{{model}}"));
+    }
+
+    /**
+     * Why {@link #modelReaches} is false, or null when this profile can carry {@code model}.
+     * Shared by the preflight refusal and the board's model note.
+     */
+    public static String whyModelMisses(Profile profile, String model) {
+        if (profile == null) return null;
+        if ("api".equals(profile.runner()) || "opencode".equals(profile.harness())) {
+            return "this profile pins its model in the verification fingerprint, so a per-run model "
+                    + "fails dispatch and can change the model developer on a gateway";
+        }
+        if (model != null && MODEL_ID.matcher(model).matches() && developerConflicts(profile, model)) {
+            return "model " + model + " is developed by " + modelDeveloper(model)
+                    + " but profile " + profile.name() + " belongs to " + profileDeveloper(profile)
+                    + ", so a per-run model would change the model developer";
+        }
+        if (!modelChannelOpen(profile)) {
+            return "profile " + profile.name() + " has no {{model}} in its args, so the CLI would run its own default";
+        }
+        if (model == null || !MODEL_ID.matcher(model).matches()) {
+            return (model == null ? "the model" : model) + " is not a model id";
+        }
+        return null;
     }
 
     private static String modelRefusal(String stage, Profile profile, String model) {
-        String why = !MODEL_ID.matcher(model).matches()
-                ? "'" + model + "' is not a model id"
-                : "profile '" + profile.name() + "' has no {{model}} in its args, so the CLI would run its own default";
-        return "--model " + stage + "=" + model + " cannot reach the vendor: " + why
-                + ". Add \"--model\", \"{{model}}\" to the profile's args, or pick a profile that carries a model.";
+        String why = whyModelMisses(profile, model);
+        if (why == null) why = model + " is not a model id";
+        return "--model " + stage + "=" + model + " cannot reach the vendor: " + why;
+    }
+
+    /** Known model developer, or null when the id does not name one. Leaf after the last slash. */
+    static String modelDeveloper(String model) {
+        if (model == null || model.isBlank()) return null;
+        String leaf = model;
+        int slash = leaf.lastIndexOf('/');
+        if (slash >= 0 && slash < leaf.length() - 1) leaf = leaf.substring(slash + 1);
+        String id = leaf.toLowerCase(Locale.ROOT);
+        // Open weights: not OpenAI, so a gateway profile may carry them without a developer change.
+        if (id.startsWith("gpt-oss")) return null;
+        if (id.startsWith("claude") || id.startsWith("opus") || id.startsWith("sonnet") || id.startsWith("haiku")) {
+            return "anthropic";
+        }
+        if (id.startsWith("gpt-") || id.matches("o\\d.*")) return "openai";
+        if (id.startsWith("gemini")) return "google";
+        if (id.startsWith("grok")) return "x-ai";
+        if (id.startsWith("deepseek")) return "deepseek";
+        if (id.startsWith("glm")) return "z-ai";
+        return null;
+    }
+
+    /** Profile developer when it is one this check knows, otherwise null (unknown is not a conflict). */
+    static String profileDeveloper(Profile profile) {
+        if (profile == null || profile.modelVendor() == null) return null;
+        String raw = profile.modelVendor().trim().toLowerCase(Locale.ROOT);
+        if ("antigravity".equals(raw) || "agy".equals(raw)) return "google";
+        String canonical = Profile.canonicalVendor(raw);
+        return switch (canonical == null ? "" : canonical) {
+            case "openai", "anthropic", "x-ai", "google", "deepseek", "z-ai" -> canonical;
+            default -> null;
+        };
+    }
+
+    private static boolean developerConflicts(Profile profile, String model) {
+        String modelDeveloper = modelDeveloper(model);
+        String profileDeveloper = profileDeveloper(profile);
+        return modelDeveloper != null && profileDeveloper != null && !modelDeveloper.equals(profileDeveloper);
     }
 
     private static String effortRefusal(String stage, Profile profile, String effort) {

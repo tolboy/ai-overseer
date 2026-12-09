@@ -210,22 +210,37 @@ final class RoleReportBuilder {
      * and the engine reads this to tell a sandbox without a desktop from a stuck change.
      */
     static Map<String, Object> blockedAccount(Map<String, Object> artifact) {
-        Map<String, Object> account = new java.util.LinkedHashMap<>();
+        Map<String, Object> account = new LinkedHashMap<>();
         if (artifact == null) return account;
+        // A cut field can hide a failure that was not a desktop problem. The classifier
+        // refuses an account marked truncated rather than guess from what was kept.
+        boolean truncated = false;
         for (String key : List.of("summary", "remaining_risks", "files_changed", "commands_run")) {
             Object value = artifact.get(key);
             if (value instanceof String text) {
-                account.put(key, text.length() > 4000 ? text.substring(0, 4000) : text);
+                if (text.length() > 4000) {
+                    account.put(key, text.substring(0, 4000));
+                    truncated = true;
+                } else {
+                    account.put(key, text);
+                }
             } else if (value instanceof List<?> list) {
-                List<String> kept = new java.util.ArrayList<>();
+                if (list.size() > 40) truncated = true;
+                List<String> kept = new ArrayList<>();
                 for (Object item : list) {
                     if (kept.size() == 40) break;
                     String text = String.valueOf(item);
-                    kept.add(text.length() > 400 ? text.substring(0, 400) : text);
+                    if (text.length() > 400) {
+                        kept.add(text.substring(0, 400));
+                        truncated = true;
+                    } else {
+                        kept.add(text);
+                    }
                 }
                 account.put(key, kept);
             }
         }
+        if (truncated) account.put("truncated", true);
         return account;
     }
 

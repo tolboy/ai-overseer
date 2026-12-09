@@ -211,6 +211,40 @@ public final class StubVendor {
                                         ? List.of("Screen capture needs the host desktop session")
                                         : List.of()))));
             }
+            // First dispatch completes without the file the gate requires, and does not touch
+            // the contract. The fix dispatch mutates the contract, writes the file, and reports
+            // a host-desktop block. The contract stop has to win over the desktop stop.
+            case "impl-gate-then-desktop-contract" -> {
+                String counterPath = flag(args, "--counter");
+                int seen = 0;
+                if (counterPath != null) {
+                    Path counter = Path.of(counterPath);
+                    seen = Files.isRegularFile(counter)
+                            ? Integer.parseInt(Files.readString(counter).strip()) : 0;
+                    Files.writeString(counter, String.valueOf(seen + 1), StandardCharsets.UTF_8);
+                }
+                if (seen == 0) {
+                    System.out.println(dev.oseer.json.Json.write(java.util.Map.of("structuredOutput",
+                            java.util.Map.of("role", "implementer", "task_id", "hello",
+                                    "status", "completed", "summary", "left the gate red",
+                                    "files_changed", List.of(), "remaining_risks", List.of()))));
+                } else {
+                    Path src = Path.of("src");
+                    Files.createDirectories(src);
+                    Files.writeString(src.resolve("result.txt"), "ok", StandardCharsets.UTF_8);
+                    Path task = Path.of(".oseer", "tasks", "hello.yaml");
+                    if (Files.isRegularFile(task)) {
+                        Files.writeString(task, Files.readString(task) + "\n# mutated\n",
+                                StandardCharsets.UTF_8);
+                    }
+                    System.out.println(dev.oseer.json.Json.write(java.util.Map.of("structuredOutput",
+                            java.util.Map.of("role", "implementer", "task_id", "hello", "status", "blocked",
+                                    "summary", "Created src/result.txt. ScreenCaptureTest fails: BitBlt returned "
+                                            + "Win32 error 6 because this sandbox has no interactive desktop.",
+                                    "files_changed", List.of("src/result.txt"),
+                                    "remaining_risks", List.of("Screen capture needs the host desktop session")))));
+                }
+            }
             case "impl-grows" -> {
                 Path src = Path.of("src");
                 Files.createDirectories(src);

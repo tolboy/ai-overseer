@@ -17,10 +17,12 @@ import java.util.regex.Pattern;
  * baseline gate ran the same suite on the host and passed. That is an environment stop,
  * not a verdict on the work, and another writer call would hit the same wall.
  *
- * <p>Deliberately narrow. Every sentence of the writer's own account that names a failure
- * must also name a host-desktop cause, at least one must, the baseline gate must have
- * passed in this run (or been reused from a green receipt), and the tree must hold a
- * change. Anything else stays a writer failure and is handled as before.</p>
+ * <p>Deliberately narrow. At least one clause must name both a host-desktop cause and a
+ * failure, and every clause that names a failure must also name that cause. The baseline
+ * gate must have passed, and the tree must hold a change. A green reused baseline counts:
+ * that receipt is a checksum-verified host run on the same fingerprint and contract, the
+ * same proof as running the suite again. Anything else, including an account that was
+ * truncated before it was stored, stays a writer failure and is handled as before.</p>
  */
 final class HostDesktopBlock {
     private HostDesktopBlock() {}
@@ -36,8 +38,15 @@ final class HostDesktopBlock {
             Pattern.CASE_INSENSITIVE);
 
     private static final Pattern FAILURE = Pattern.compile(
-            "fail|error|exception|cannot|can't|can not|unable|broken|does not pass|doesn't pass",
+            "fail|error|exception|cannot|can't|can not|could not|couldn't|unable|broken"
+                    + "|does not pass|doesn't pass|\\bblocked\\b|\\baborted\\b|timed out|timeout"
+                    + "|\\bcrash|\\bincomplete\\b|\\bunfinished\\b|\\bmissing\\b|\\bcompile"
+                    + "|\\bunresolved\\b|\\bmismatch\\b|not implemented",
             Pattern.CASE_INSENSITIVE);
+
+    /** Commas and the words and/but start a new claim, so one sentence can carry two failures. */
+    private static final Pattern CLAUSE = Pattern.compile(
+            "\\s*,\\s*|\\s+\\band\\b\\s+|\\s+\\bbut\\b\\s+", Pattern.CASE_INSENSITIVE);
 
     /** "0 failed", "no other failures": a count of nothing is not a failure. */
     private static final Pattern NOTHING_FAILED = Pattern.compile(
@@ -63,6 +72,8 @@ final class HostDesktopBlock {
         if (outcome.details() == null || !(outcome.details().get("blocked_account") instanceof Map<?, ?> account)) {
             return null;
         }
+        // A cut account can hide the failure that was not a desktop problem. Fail closed.
+        if (Boolean.TRUE.equals(account.get("truncated"))) return null;
         List<String> clauses = new ArrayList<>();
         addClauses(clauses, account.get("summary"));
         if (account.get("remaining_risks") instanceof List<?> risks) {
@@ -74,7 +85,8 @@ final class HostDesktopBlock {
             String withoutNothing = NOTHING_FAILED.matcher(clause).replaceAll(" ");
             boolean fails = FAILURE.matcher(withoutNothing).find();
             if (fails && !names) return null;
-            if (names) desktop.add(clause.length() > 240 ? clause.substring(0, 240) + "…" : clause);
+            // A desktop mention on its own is not evidence. The clause has to name the failure too.
+            if (names && fails) desktop.add(clause.length() > 240 ? clause.substring(0, 240) + "…" : clause);
         }
         if (desktop.isEmpty()) return null;
         Map<String, Object> evidence = new LinkedHashMap<>();
@@ -95,9 +107,11 @@ final class HostDesktopBlock {
     private static void addClauses(List<String> into, Object text) {
         if (!(text instanceof String value) || value.isBlank()) return;
         for (String line : value.split("\\r?\\n")) {
-            for (String clause : line.split("(?<=[.;!?])\\s+")) {
-                String trimmed = clause.strip();
-                if (!trimmed.isEmpty()) into.add(trimmed);
+            for (String sentence : line.split("(?<=[.;!?])\\s+")) {
+                for (String clause : CLAUSE.split(sentence)) {
+                    String trimmed = clause.strip();
+                    if (!trimmed.isEmpty()) into.add(trimmed);
+                }
             }
         }
     }

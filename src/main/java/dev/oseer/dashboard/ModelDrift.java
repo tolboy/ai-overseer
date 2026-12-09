@@ -2,17 +2,20 @@ package dev.oseer.dashboard;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * The board launches exactly what it showed, or not at all.
  *
- * The board sends a model for every stage it shows. The dry run reports the cast it would
- * dispatch; any stage whose model there differs from the one the person saw (a routing rule,
- * a profile that cannot carry the model, an edited profile) is {@code model_drift}, and the
- * preview is refused instead of starting a run on models nobody chose.
+ * The dry run reports the cast it would dispatch. Any stage the person changed — a profile
+ * pin, a model, or an effort — that the cast does not honour, and any cast row the dry run
+ * refused, is {@code model_drift}. The preview is refused instead of starting a run on a
+ * cast nobody chose. {@code prepare} and {@code plan} stay unverified when the cast has no
+ * row for them: the planner runs before a cast exists.
  */
 final class ModelDrift {
     private ModelDrift() {}
@@ -36,30 +39,76 @@ final class ModelDrift {
         List<Map<String, Object>> cast = cast(result);
         List<Map<String, Object>> drift = new ArrayList<>();
         List<String> unverified = new ArrayList<>();
-        Map<String, String> expected = strings(params == null ? null : params.get("model"));
+        Map<String, String> models = strings(params == null ? null : params.get("model"));
         Map<String, String> pins = strings(params == null ? null : params.get("use"));
-        for (Map.Entry<String, String> want : expected.entrySet()) {
-            Map<String, Object> row = cast.stream()
-                    .filter(candidate -> want.getKey().equals(candidate.get("stage"))).findFirst().orElse(null);
+        Map<String, String> efforts = strings(params == null ? null : params.get("effort"));
+        Set<String> stages = new LinkedHashSet<>();
+        stages.addAll(pins.keySet());
+        stages.addAll(models.keySet());
+        stages.addAll(efforts.keySet());
+        Set<String> drifted = new LinkedHashSet<>();
+        for (String stage : stages) {
+            Map<String, Object> row = rowFor(cast, stage);
+            String expectedModel = models.get(stage);
+            String pinned = pins.get(stage);
+            String expectedEffort = efforts.get(stage);
             if (row == null) {
-                unverified.add(want.getKey());
+                // The planner runs before a cast exists, so a missing prepare or plan row
+                // is not evidence the dry run ignored the person.
+                if ("prepare".equals(stage) || "plan".equals(stage)) {
+                    unverified.add(stage);
+                } else {
+                    drift.add(item(stage, expectedModel, null, pinned, null, expectedEffort, null,
+                            "the dry run has no cast row for this stage"));
+                    drifted.add(stage);
+                }
                 continue;
             }
-            String actual = row.get("model") == null ? null : String.valueOf(row.get("model"));
-            String pinned = pins.get(want.getKey());
-            boolean profileMoved = pinned != null && !pinned.equals(row.get("profile"));
-            if (!want.getValue().equals(actual) || profileMoved || row.get("refused") != null) {
-                Map<String, Object> item = new LinkedHashMap<>();
-                item.put("stage", want.getKey());
-                item.put("expected_model", want.getValue());
-                item.put("actual_model", actual);
-                if (pinned != null) item.put("expected_profile", pinned);
-                item.put("actual_profile", row.get("profile"));
-                if (row.get("message") != null) item.put("message", row.get("message"));
-                drift.add(item);
+            String actualModel = text(row.get("model"));
+            String actualEffort = text(row.get("effort"));
+            boolean profileMoved = pinned != null && !pinned.equals(text(row.get("profile")));
+            boolean modelMismatch = expectedModel != null && !expectedModel.equals(actualModel == null ? "" : actualModel);
+            boolean effortDropped = expectedEffort != null && !expectedEffort.equals(actualEffort == null ? "" : actualEffort);
+            if (modelMismatch || profileMoved || effortDropped || row.get("refused") != null) {
+                drift.add(item(stage, expectedModel, actualModel, pinned, row.get("profile"),
+                        expectedEffort, actualEffort, text(row.get("message"))));
+                drifted.add(stage);
             }
         }
+        for (Map<String, Object> row : cast) {
+            if (row.get("refused") == null) continue;
+            String stage = String.valueOf(row.get("stage"));
+            if (drifted.contains(stage)) continue;
+            drift.add(item(stage, models.get(stage), text(row.get("model")), pins.get(stage), row.get("profile"),
+                    efforts.get(stage), text(row.get("effort")), text(row.get("message"))));
+        }
         return new Result(drift, unverified, cast);
+    }
+
+    private static Map<String, Object> rowFor(List<Map<String, Object>> cast, String stage) {
+        for (Map<String, Object> candidate : cast) {
+            if (stage.equals(candidate.get("stage"))) return candidate;
+        }
+        return null;
+    }
+
+    private static String text(Object value) {
+        return value == null ? null : String.valueOf(value);
+    }
+
+    private static Map<String, Object> item(String stage, String expectedModel, String actualModel,
+                                            String expectedProfile, Object actualProfile,
+                                            String expectedEffort, String actualEffort, String message) {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("stage", stage);
+        if (expectedModel != null) item.put("expected_model", expectedModel);
+        if (actualModel != null) item.put("actual_model", actualModel);
+        if (expectedProfile != null) item.put("expected_profile", expectedProfile);
+        if (actualProfile != null) item.put("actual_profile", actualProfile);
+        if (expectedEffort != null) item.put("expected_effort", expectedEffort);
+        if (actualEffort != null) item.put("actual_effort", actualEffort);
+        if (message != null && !message.isBlank()) item.put("message", message);
+        return item;
     }
 
     private static Map<String, String> strings(Object raw) {
@@ -76,9 +125,20 @@ final class ModelDrift {
     static String describe(List<Map<String, Object>> drift) {
         List<String> parts = new ArrayList<>();
         for (Map<String, Object> item : drift) {
-            parts.add(item.get("stage") + ": chose " + item.get("expected_model") + ", the run would use "
-                    + Objects.requireNonNullElse(item.get("actual_model"), "the CLI default")
-                    + (item.get("message") != null ? " (" + item.get("message") + ")" : ""));
+            String stage = String.valueOf(item.get("stage"));
+            String message = item.get("message") == null ? "" : " (" + item.get("message") + ")";
+            if (item.get("expected_model") != null) {
+                parts.add(stage + ": chose " + item.get("expected_model") + ", the run would use "
+                        + Objects.requireNonNullElse(item.get("actual_model"), "the CLI default") + message);
+            } else if (item.get("expected_profile") != null) {
+                parts.add(stage + ": chose profile " + item.get("expected_profile") + ", the run would use "
+                        + Objects.requireNonNullElse(item.get("actual_profile"), "another profile") + message);
+            } else if (item.get("expected_effort") != null) {
+                parts.add(stage + ": chose effort " + item.get("expected_effort") + ", the run would use "
+                        + Objects.requireNonNullElse(item.get("actual_effort"), "none") + message);
+            } else {
+                parts.add(stage + ": the dry run refused this stage" + message);
+            }
         }
         return String.join("; ", parts);
     }

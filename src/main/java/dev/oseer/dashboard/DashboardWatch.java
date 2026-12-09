@@ -14,6 +14,7 @@ import java.nio.file.WatchService;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
@@ -35,6 +36,8 @@ final class DashboardWatch implements AutoCloseable {
     private static final OseerLog LOG = OseerLog.of(DashboardWatch.class);
     /** inotify's default per-user limit is 8192 watches; stay far below it. */
     static final int MAX_DIRECTORIES = 1500;
+    /** Tests lower this so a tree can be only partly registered. Production leaves it at the cap. */
+    static int directoryLimit = MAX_DIRECTORIES;
 
     private record Root(Path path, int depth) {}
 
@@ -42,6 +45,8 @@ final class DashboardWatch implements AutoCloseable {
     private final AtomicLong version = new AtomicLong();
     private final Map<WatchKey, Integer> depthLeft = new ConcurrentHashMap<>();
     private final Map<Path, WatchKey> registered = new ConcurrentHashMap<>();
+    /** Roots whose whole tree is registered. A partial walk is retried, not treated as done. */
+    private final Set<Path> completeRoots = ConcurrentHashMap.newKeySet();
     private final WatchService service;
     private final Thread thread;
     private volatile boolean closed;
@@ -91,39 +96,65 @@ final class DashboardWatch implements AutoCloseable {
         boolean all = true;
         for (Root root : roots) {
             if (!Files.isDirectory(root.path(), LinkOption.NOFOLLOW_LINKS)) {
-                all = false;
+                // home/connections is optional: UserSetup does not create it, and a missing
+                // one must not keep live() false forever.
+                if (!optionalRoot(root.path())) all = false;
+                completeRoots.remove(root.path());
                 continue;
             }
-            if (!registered.containsKey(root.path())) {
-                if (!registerTree(root.path(), root.depth())) all = false;
+            if (completeRoots.contains(root.path())) continue;
+            if (!registerTree(root.path(), root.depth())) {
+                all = false;
+                completeRoots.remove(root.path());
+            } else {
+                completeRoots.add(root.path());
                 version.incrementAndGet();
             }
         }
         complete = all;
     }
 
+    private static boolean optionalRoot(Path path) {
+        Path name = path.getFileName();
+        return name != null && "connections".equals(name.toString());
+    }
+
+    /**
+     * Register {@code directory} and, when {@code depth} allows, its children. Already
+     * registered directories are not registered again; missing children are still walked,
+     * so a root that only partly fit last time can finish on the retry.
+     */
     private boolean registerTree(Path directory, int depth) {
-        if (registered.size() >= MAX_DIRECTORIES) return false;
-        try {
-            WatchKey key = directory.register(service, StandardWatchEventKinds.ENTRY_CREATE,
-                    StandardWatchEventKinds.ENTRY_DELETE, StandardWatchEventKinds.ENTRY_MODIFY);
-            registered.put(directory, key);
-            depthLeft.put(key, depth);
-        } catch (IOException | ClosedWatchServiceException failed) {
-            return false;
+        if (!registered.containsKey(directory)) {
+            if (registered.size() >= directoryLimit) return false;
+            try {
+                WatchKey key = directory.register(service, StandardWatchEventKinds.ENTRY_CREATE,
+                        StandardWatchEventKinds.ENTRY_DELETE, StandardWatchEventKinds.ENTRY_MODIFY);
+                registered.put(directory, key);
+                depthLeft.put(key, depth);
+            } catch (IOException | ClosedWatchServiceException failed) {
+                return false;
+            }
         }
         if (depth <= 0) return true;
         boolean all = true;
         try (Stream<Path> children = Files.list(directory)) {
             for (Path child : (Iterable<Path>) children::iterator) {
-                if (Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS) && !registered.containsKey(child)) {
-                    if (!registerTree(child, depth - 1)) all = false;
+                if (Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)
+                        && !registerTree(child, depth - 1)) {
+                    all = false;
                 }
             }
         } catch (IOException failed) {
             return false;
         }
         return all;
+    }
+
+    /** A failed key belongs to a root that must be walked again, including its ancestors. */
+    private void forgetComplete(Path directory) {
+        Path normalized = directory.toAbsolutePath().normalize();
+        completeRoots.removeIf(root -> normalized.startsWith(root));
     }
 
     private void loop() {
@@ -138,18 +169,33 @@ final class DashboardWatch implements AutoCloseable {
             if (key == null) continue;
             Path directory = (Path) key.watchable();
             int depth = depthLeft.getOrDefault(key, 0);
+            boolean overflow = false;
             for (var event : key.pollEvents()) {
+                if (event.kind() == StandardWatchEventKinds.OVERFLOW) {
+                    overflow = true;
+                    continue;
+                }
                 if (event.kind() == StandardWatchEventKinds.ENTRY_CREATE && depth > 0
                         && event.context() instanceof Path name) {
                     Path child = directory.resolve(name);
-                    if (Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)) registerTree(child, depth - 1);
+                    if (Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)
+                            && !registerTree(child, depth - 1)) {
+                        complete = false;
+                        forgetComplete(directory);
+                    }
                 }
+            }
+            if (overflow) {
+                // The queue lost events. Rewalk on the next pass, but keep the keys already held.
+                complete = false;
+                completeRoots.clear();
             }
             version.incrementAndGet();
             if (!key.reset()) {
                 depthLeft.remove(key);
                 registered.values().remove(key);
-                if (roots.stream().anyMatch(root -> root.path().equals(directory))) complete = false;
+                forgetComplete(directory);
+                complete = false;
             }
         }
     }

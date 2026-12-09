@@ -53,7 +53,9 @@ public final class RunLauncherTest implements Suite {
                 exit 0
             fi
             echo "home $OSEER_CONFIG_HOME" >&2
-            echo '{"ok":true,"reason":"done","run_id":"'$rid'"}'
+            # The preview refuses a selected stage the dry run does not account for.
+            # This stub honours the use and effort the launcher test sends.
+            echo '{"ok":true,"reason":"done","run_id":"'$rid'","cast":[{"stage":"review","profile":"codex-review"},{"stage":"implement","effort":"high"}]}'
             """;
 
     public void run(Check check) throws Exception {
@@ -143,6 +145,7 @@ public final class RunLauncherTest implements Suite {
         check.contains("the effort override is passed", argv, "--effort implement=high");
         check.contains("draft-only is passed", argv, "--draft-only");
         check.contains("the job never waits on a terminal gate", argv, "--no-wait-for-gate");
+        check.that("the dry run accounts for the pinned stages", !preview.containsKey("model_drift"));
         check.that("the preview has an id to start", preview.get("preview_id") instanceof String);
         try (var left = Files.list(worktree.resolve(".oseer/runs"))) {
             check.eq("the isolated dry run leaves no run or step directories behind", List.of(), left.map(p -> p.getFileName().toString()).toList());

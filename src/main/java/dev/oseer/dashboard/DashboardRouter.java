@@ -161,11 +161,20 @@ final class DashboardRouter {
         if (watcher != null) watcher.touch();
     }
 
+    /**
+     * A write that succeeded. Credential warnings are dropped before the version moves, so a
+     * concurrent {@code /api/state} cannot cache the old warnings under the new version.
+     * Read-only previews and refused requests do not call this.
+     */
+    private void noteMutation() {
+        credentialWarnings.invalidate();
+        changedHere();
+    }
+
     private Response dispatch(HttpExchange exchange) throws IOException {
         String method = exchange.getRequestMethod();
         String path = exchange.getRequestURI().getPath();
         if ("POST".equals(method)) {
-            changedHere();
             if (path.startsWith("/api/connections/") || path.startsWith("/api/models/")
                     || path.startsWith("/api/launch/")) {
                 return handleProtectedJsonPost(exchange, path);
@@ -207,12 +216,12 @@ final class DashboardRouter {
             return handleLaunchPost(path, payload);
         }
         if (path.startsWith("/api/models/")) {
-            credentialWarnings.invalidate();
             var outcome = models.apply(path.substring("/api/models/".length()), payload);
+            if (outcome.status() >= 200 && outcome.status() < 300) noteMutation();
             return Response.json(outcome.status(), outcome.report());
         }
-        credentialWarnings.invalidate();
         ConnectionService.Outcome outcome = connections.apply(path.substring("/api/connections/".length()), payload);
+        if (outcome.status() >= 200 && outcome.status() < 300) noteMutation();
         return Response.json(outcome.status(), outcome.report());
     }
 
@@ -232,6 +241,11 @@ final class DashboardRouter {
                 case "/api/launch/attach" -> runs.attach(payload);
                 default -> throw new RunLauncher.Refused(404, "launch_unknown", "no such action");
             };
+            // inspect, preview and attach only read. A refused launch throws before this.
+            if ("/api/launch/start".equals(path) || "/api/launch/answer".equals(path)
+                    || "/api/launch/land".equals(path) || "/api/launch/cancel".equals(path)) {
+                noteMutation();
+            }
             return Response.json(200, result);
         } catch (RunLauncher.Refused refused) {
             return Response.json(refused.status(), refused.toMap());
@@ -252,7 +266,9 @@ final class DashboardRouter {
             return Response.html(404, notice("{{t:dash.no_such_run}}"));
         }
         try {
-            return Response.redirect(decisions.open(runId));
+            String url = decisions.open(runId);
+            noteMutation();
+            return Response.redirect(url);
         } catch (Exception refused) {
             LOG.debug("Decision page open refused for run " + runId, refused);
             return Response.html(409, notice(
@@ -275,6 +291,7 @@ final class DashboardRouter {
                 case "/api/settings/apply" -> settings.apply(request);
                 default -> nextRun.preview(request);
             };
+            if ("/api/settings/apply".equals(path)) noteMutation();
             return Response.json(200, result);
         } catch (NextRun.Conflict changed) {
             return Response.json(409, Map.of("error", "config_conflict", "message", changed.getMessage()));

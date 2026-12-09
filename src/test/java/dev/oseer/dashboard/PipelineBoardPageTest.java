@@ -36,7 +36,26 @@ public final class PipelineBoardPageTest implements Suite {
             check.that("the board carries no Cyrillic", boardHtml.codePoints().noneMatch(c -> Character.UnicodeBlock.of(c) == Character.UnicodeBlock.CYRILLIC));
             check.that("the board script has no unrendered message keys", !PipelineBoardUi.SCRIPT.contains("{{"));
             check.contains("drag rules live in one function", PipelineBoardUi.SCRIPT, "function canDrop(src,dst)");
-            check.contains("preview sends a model per stage", PipelineBoardUi.SCRIPT, "p.model[stage.stage]=m");
+            check.contains("preview sends a model only when one was picked", PipelineBoardUi.SCRIPT,
+                    "if(picked&&s.can_set_model)p.model[stage.stage]=picked");
+            check.contains("and a profile only when it is not the default primary", PipelineBoardUi.SCRIPT,
+                    "if(s.profile!==base.order[0])p.use[stage.stage]=s.profile");
+            check.contains("and an effort only when one was picked", PipelineBoardUi.SCRIPT,
+                    "if(effort)p.effort[stage.stage]=effort");
+            check.contains("slot lookup stays inside the stage", PipelineBoardUi.SCRIPT,
+                    "function slotOf(stage,profile){for(const x of stage.slots||[])");
+            check.contains("load drops profiles the pipeline no longer offers", PipelineBoardUi.SCRIPT,
+                    "const order=(prior.order||[]).filter(p=>known.has(p))");
+            check.contains("the default effort stays while the slot has none saved", PipelineBoardUi.SCRIPT,
+                    "if(!slot.effort)es.append(new Option('default',''))");
+            check.contains("connections and saved config reload the board", PipelineBoardUi.SCRIPT,
+                    "window.addEventListener('oseer:connections-changed',load)");
+            check.contains("and a saved config does too", PipelineBoardUi.SCRIPT,
+                    "window.addEventListener('oseer:config-saved',load)");
+            check.contains("the gates button fetches jobs once", PipelineBoardUi.SCRIPT, "fetchJobsOnce()");
+            check.contains("and the poll loop is separate", PipelineBoardUi.SCRIPT, "function pollJobs()");
+            check.that("the gates button does not schedule the poll",
+                    !PipelineBoardUi.SCRIPT.contains("wait.then(jobs)"));
             check.contains("a run that offers it gets the keep-code button", PipelineBoardUi.SCRIPT,
                     "if(j.advance_to_gates)row.append(gatesButton(j))");
             check.contains("which answers exactly advance-to-gates against the decision it saw",
@@ -54,7 +73,89 @@ public final class PipelineBoardPageTest implements Suite {
             check.that("the Claude review starter is offered", claude != null);
             check.eq("and its model can be changed per run", true, claude == null ? null : claude.get("can_set_model"));
             check.that("check stages carry no slots", stages.stream().filter(s -> "gates".equals(s.get("stage"))).allMatch(s -> !s.containsKey("slots")));
+
+            Files.createDirectories(home.resolve("connections"));
+            Files.writeString(home.resolve("connections/gateway.yaml"), """
+                    version: 1
+                    connection: gateway
+                    provider: openrouter
+                    protocol: openai_chat
+                    base_url: 'https://openrouter.ai/api/v1'
+                    auth:
+                      type: api_key
+                      credential_ref: env:BOARD_TEST_GATEWAY_KEY
+                    enabled: true
+                    """);
+            Files.writeString(home.resolve("profiles/gateway-review.yaml"), """
+                    version: 1
+                    profile: gateway-review
+                    role: reviewer
+                    runner: api
+                    connection: gateway
+                    model_vendor: anthropic
+                    model: claude-sonnet
+                    read_only: true
+                    prompt_template: prompts/reviewer.md
+                    json_schema: schemas/reviewer.json
+                    enforce_schema: true
+                    limits:
+                      wall_clock_minutes: 5
+                      max_output_tokens: 2048
+                    """);
+            dev.oseer.config.UserConfig reloaded = dev.oseer.config.UserConfig.load(home);
+            check.that("the API profile loaded", reloaded.profiles().containsKey("gateway-review"));
+            List<Map<String, Object>> aliasModels = List.of(Map.of("id", "sonnet",
+                    "label", "sonnet (Claude Code alias for the latest model)"));
+            Map<String, Object> shown = PipelineView.of(Map.of("stages", List.of(Map.of(
+                            "stage", "review", "kind", "role", "would_run", "claude-review",
+                            "candidates", List.of(Map.of("profile", "claude-review", "verified", true, "eligible", true)),
+                            "strategy", "first"))),
+                    Map.of("vendors", List.of(Map.of("id", "claude", "label", "Claude", "catalog", Map.of(
+                            "status", "available", "source", "Claude Code --help model aliases",
+                            "warning", "Claude Code has no model list; these are the aliases its --help names",
+                            "models", aliasModels))),
+                            "profiles", List.of(Map.of("name", "claude-review", "vendor_id", "claude"))),
+                    dev.oseer.config.UserConfig.load(home));
+            Map<String, Object> aliasSlot = slot(shown, "review", "claude-review");
+            check.eq("an alias-only catalog does not mark the saved model stale", false, aliasSlot.get("model_stale"));
+            Map<String, Object> live = PipelineView.of(Map.of("stages", List.of(Map.of(
+                            "stage", "review", "kind", "role", "would_run", "claude-review",
+                            "candidates", List.of(Map.of("profile", "claude-review", "verified", true, "eligible", true))))),
+                    Map.of("vendors", List.of(Map.of("id", "claude", "catalog", Map.of(
+                            "status", "available", "freshness", "current", "stale", false,
+                            "models", List.of(Map.of("id", "sonnet", "label", "Sonnet"))))),
+                            "profiles", List.of(Map.of("name", "claude-review", "vendor_id", "claude"))),
+                    reloaded);
+            check.eq("an authoritative live list that lacks the saved model is stale", true,
+                    slot(live, "review", "claude-review").get("model_stale"));
+            Map<String, Object> cached = PipelineView.of(Map.of("stages", List.of(Map.of(
+                            "stage", "review", "kind", "role", "would_run", "claude-review",
+                            "candidates", List.of(Map.of("profile", "claude-review", "verified", true, "eligible", true))))),
+                    Map.of("vendors", List.of(Map.of("id", "claude", "catalog", Map.of(
+                            "status", "available", "stale", true, "freshness", "stale",
+                            "models", List.of(Map.of("id", "sonnet", "label", "Sonnet"))))),
+                            "profiles", List.of(Map.of("name", "claude-review", "vendor_id", "claude"))),
+                    reloaded);
+            check.eq("a stale catalog does not mark the model stale", false,
+                    slot(cached, "review", "claude-review").get("model_stale"));
+            Map<String, Object> apiView = PipelineView.of(Map.of("stages", List.of(Map.of(
+                            "stage", "review", "kind", "role", "would_run", "gateway-review",
+                            "candidates", List.of(Map.of("profile", "gateway-review", "verified", false, "eligible", false))))),
+                    Map.of("profiles", List.of(Map.of("name", "gateway-review", "vendor_id", "anthropic"))),
+                    reloaded);
+            Map<String, Object> apiSlot = slot(apiView, "review", "gateway-review");
+            check.eq("an API profile cannot set a per-run model", false, apiSlot.get("can_set_model"));
+            check.contains("and the note names the verification fingerprint",
+                    String.valueOf(apiSlot.get("model_note")), "verification fingerprint");
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> slot(Map<String, Object> view, String stage, String profile) {
+        List<Map<String, Object>> stages = (List<Map<String, Object>>) view.get("stages");
+        Map<String, Object> found = stages.stream().filter(s -> stage.equals(s.get("stage"))).findFirst().orElseThrow();
+        List<Map<String, Object>> slots = (List<Map<String, Object>>) found.get("slots");
+        return slots.stream().filter(s -> profile.equals(s.get("profile"))).findFirst().orElseThrow();
     }
 
     private static HttpResponse<String> get(HttpClient client, String url) throws Exception {

@@ -42,17 +42,40 @@ public final class ModelDriftTest implements Suite {
                 "model", Map.of("review", "sonnet", "implement", "gpt-9", "ghost", "x"));
         ModelDrift.Result result = ModelDrift.check(params, Map.of("cast", cast));
         check.that("drift refuses the preview", result.refused());
-        check.eq("exactly the undeliverable stage drifts", List.of("implement"),
+        check.eq("the undeliverable stage and a missing stage both drift", List.of("implement", "ghost"),
                 result.drift().stream().map(d -> d.get("stage")).toList());
         check.contains("the reason is the profile's", ModelDrift.describe(result.drift()), "{{model}}");
-        check.eq("a stage the dry run does not show is unverified, not drift", List.of("ghost"), result.unverified());
+        check.contains("a missing stage says the cast has no row", ModelDrift.describe(result.drift()),
+                "no cast row");
+        check.eq("nothing here is unverified", List.of(), result.unverified());
 
         ModelDrift.Result clean = ModelDrift.check(Map.of("model", Map.of("review", "sonnet")),
-                Map.of("summary", Map.of("cast", cast)));
+                Map.of("summary", Map.of("cast", List.of(review))));
         check.that("a matching cast (from a run summary) passes", !clean.refused());
-        ModelDrift.Result moved = ModelDrift.check(Map.of("use", Map.of("review", "grok-review"), "model", Map.of("review", "sonnet")),
+        ModelDrift.Result refusedRow = ModelDrift.check(Map.of("model", Map.of("review", "sonnet")),
                 Map.of("cast", cast));
+        check.that("a refused cast row drifts even when the selected stage matches", refusedRow.refused());
+        check.that("and names that stage", refusedRow.drift().stream().anyMatch(d -> "implement".equals(d.get("stage"))));
+        ModelDrift.Result moved = ModelDrift.check(Map.of("use", Map.of("review", "grok-review"), "model", Map.of("review", "sonnet")),
+                Map.of("cast", List.of(review)));
         check.that("a stage whose profile moved drifts even on the same model", moved.refused());
+        ModelDrift.Result pinOnly = ModelDrift.check(Map.of("use", Map.of("review", "grok-review")),
+                Map.of("cast", List.of(review)));
+        check.that("a profile pin that moved drifts with no model override", pinOnly.refused());
+        ModelDrift.Result effortOnly = ModelDrift.check(Map.of("effort", Map.of("review", "high")),
+                Map.of("cast", List.of(review)));
+        check.that("a requested effort the cast dropped is drift", effortOnly.refused());
+        ModelDrift.Result prepare = ModelDrift.check(Map.of(
+                        "use", Map.of("prepare", "claude-plan"),
+                        "model", Map.of("plan", "opus", "ghost", "x")),
+                Map.of("cast", List.of(review)));
+        check.that("prepare stays unverified: the planner runs before a cast exists",
+                prepare.unverified().contains("prepare") && prepare.unverified().contains("plan"));
+        check.that("and a missing selected stage is still drift",
+                prepare.drift().stream().anyMatch(d -> "ghost".equals(d.get("stage"))));
+        check.that("prepare itself is not drift",
+                prepare.drift().stream().noneMatch(d -> "prepare".equals(d.get("stage"))
+                        || "plan".equals(d.get("stage"))));
         check.that("no models chosen, nothing to check", !ModelDrift.check(Map.of(), Map.of()).refused());
     }
 }

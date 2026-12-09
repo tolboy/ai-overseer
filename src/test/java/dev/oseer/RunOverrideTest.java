@@ -318,6 +318,62 @@ public final class RunOverrideTest implements Suite {
                     model: sonnet
                 """, "task.yaml");
         check.eq("task YAML use.<stage>.model", "sonnet", spec.use().model("review"));
+
+        Profile api = Profile.parse("""
+                version: 1
+                profile: api-review
+                role: reviewer
+                runner: api
+                connection: example
+                model_vendor: anthropic
+                model: claude-sonnet
+                read_only: true
+                """, "api-review.yaml");
+        Profile opencode = Profile.parse("""
+                version: 1
+                profile: oc-impl
+                role: implementer
+                runner: direct
+                harness: opencode
+                connection: local
+                model_vendor: z-ai
+                model: z-ai/glm-5
+                read_only: false
+                """, "oc-impl.yaml");
+        check.that("an API profile cannot take a per-run model", !RunOverride.modelReaches(api, "claude-opus"));
+        check.that("the board does not offer one either", !RunOverride.modelChannelOpen(api));
+        String apiRefusal = RunOverride.fromArgs(new String[] {"--model", "review=claude-opus"})
+                .problem("review", api, Map.of());
+        check.contains("the refusal names the verification fingerprint", apiRefusal, "verification fingerprint");
+        check.that("an OpenCode harness cannot take a per-run model", !RunOverride.modelReaches(opencode, "glm-6"));
+        String openRefusal = RunOverride.fromArgs(new String[] {"--model", "implement=glm-6"})
+                .problem("implement", opencode, Map.of());
+        check.contains("and says the same for OpenCode", openRefusal, "verification fingerprint");
+
+        String cross = RunOverride.fromArgs(new String[] {"--model", "review=gpt-4o"})
+                .problem("review", carries, Map.of());
+        check.contains("a model from another developer is refused", cross, "openai");
+        check.contains("and names this profile's developer", cross, "anthropic");
+        check.eq("and adapt does not apply it", "opus",
+                RunOverride.fromArgs(new String[] {"--model", "review=gpt-4o"}).adapt("review", carries, Map.of()).model());
+        check.eq("open-weight gpt-oss is not treated as OpenAI", null,
+                RunOverride.fromArgs(new String[] {"--model", "review=gpt-oss-120b"}).problem("review", carries, Map.of()));
+        check.eq("an unknown model id is not assumed to be another developer", null,
+                RunOverride.fromArgs(new String[] {"--model", "review=widget-9000"}).problem("review", carries, Map.of()));
+        Profile agy = Profile.parse("""
+                version: 1
+                profile: agy-review
+                role: reviewer
+                vendor: agy
+                command: agy
+                args: ["--model", "{{model}}"]
+                read_only: true
+                """, "agy-review.yaml");
+        check.eq("agy is google, so a gemini model reaches", null,
+                RunOverride.fromArgs(new String[] {"--model", "review=gemini-2.5-pro"}).problem("review", agy, Map.of()));
+        check.that("and a gpt model does not",
+                RunOverride.fromArgs(new String[] {"--model", "review=gpt-4o"}).problem("review", agy, Map.of())
+                        .contains("openai"));
     }
 
 

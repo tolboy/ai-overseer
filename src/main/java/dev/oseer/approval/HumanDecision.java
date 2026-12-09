@@ -151,10 +151,13 @@ public record HumanDecision(
          * The option lists a file of this kind may carry. A decision written before `retry`
          * was offered to a failover still validates against the list it was written with;
          * it simply cannot be answered with the option it never offered.
+         * {@code advance-to-gates} is accepted only on a host-desktop stop, so a file that
+         * offers it for any other reason is malformed.
          */
-        boolean acceptsOptions(List<String> declared) {
+        boolean acceptsOptions(String reason, List<String> declared) {
             if (options.equals(declared)) return true;
-            if (this == FAILURE && optionsFor(WRITER_BLOCKED_BY_HOST_DESKTOP).equals(declared)) return true;
+            if (this == FAILURE && WRITER_BLOCKED_BY_HOST_DESKTOP.equals(reason)
+                    && optionsFor(WRITER_BLOCKED_BY_HOST_DESKTOP).equals(declared)) return true;
             if (this == FAILOVER && List.of("abort", "switch").equals(declared)) return true;
             return this == FAILURE && (List.of("retry", "abort").equals(declared)
                     || List.of("retry", "abort", "advance").equals(declared));
@@ -198,7 +201,7 @@ public record HumanDecision(
         Kind kind = Kind.parse(value.get("kind"));
         String reason = requiredString(value, "reason");
         List<String> options = stringList(value, "options");
-        if (!kind.acceptsOptions(options)) {
+        if (!kind.acceptsOptions(reason, options)) {
             throw malformed("options do not match kind " + kind.jsonValue());
         }
         Instant createdAt = instant(value, "created_at");

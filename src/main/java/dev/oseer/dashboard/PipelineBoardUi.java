@@ -5,9 +5,10 @@ package dev.oseer.dashboard;
  * reviewer for this run only, preview and start. English only, by decision: it carries no
  * message keys, so the page's language never changes it.
  *
- * Choices are never saved. Preview sends {@code use}, {@code model} and {@code effort} for
- * every role stage, so the run dispatches exactly what the board shows or the preview is
- * refused ({@code model_drift}). Drag rules live in {@code canDrop} so more can be added.
+ * Choices are never saved. Preview sends {@code use}, {@code model} and {@code effort} only
+ * for a stage the person changed, so an untouched board leaves policy defaults — and stages
+ * such as prepare — alone. A cast that does not honour a change is refused
+ * ({@code model_drift}). Drag rules live in {@code canDrop} so more can be added.
  */
 final class PipelineBoardUi {
     private PipelineBoardUi() {}
@@ -110,7 +111,7 @@ final class PipelineBoardUi {
             const state={stages:[],chosen:{},preview:null,generation:0};
             const hue=s=>{let h=0;for(const c of String(s||''))h=(h*31+c.charCodeAt(0))%360;return h};
             function fresh(stage){return {order:(stage.slots||[]).map(s=>s.profile),model:{},effort:{}}}
-            function slotOf(stage,profile){for(const s of state.stages)for(const x of s.slots||[])if(x.profile===profile)return x;return null}
+            function slotOf(stage,profile){for(const x of stage.slots||[])if(x.profile===profile)return x;return null}
             function primary(stage){const c=state.chosen[stage.stage];return c?slotOf(stage,c.order[0]):null}
             function modelFor(stage,slot){const c=state.chosen[stage.stage];return (c&&c.model[slot.profile])||slot.model||''}
             function effortFor(stage,slot){const c=state.chosen[stage.stage];return (c&&c.effort[slot.profile])||slot.effort||''}
@@ -158,7 +159,7 @@ final class PipelineBoardUi {
             ms.addEventListener('change',()=>{const c=state.chosen[stage.stage];if(ms.value===(slot.model||''))delete c.model[slot.profile];else c.model[slot.profile]=ms.value;invalidate();render()});
             ml.append(ms);f.append(ml);
             if((slot.efforts||[]).length){const elab=el('label',null,'Effort');const es=el('select');es.setAttribute('aria-label','Effort for '+stage.label);
-            const ce=effortFor(stage,slot);if(!ce)es.append(new Option('default',''));for(const x of slot.efforts)es.append(new Option(x,x));es.value=ce;
+            const ce=effortFor(stage,slot);if(!slot.effort)es.append(new Option('default',''));for(const x of slot.efforts)es.append(new Option(x,x));es.value=ce;
             es.addEventListener('change',()=>{const c=state.chosen[stage.stage];if(es.value===(slot.effort||''))delete c.effort[slot.profile];else c.effort[slot.profile]=es.value;invalidate();render()});
             elab.append(es);f.append(elab)}box.append(f);
             if(!slot.can_set_model&&slot.model_note)box.append(el('div','b-cap',slot.model_note))}
@@ -182,13 +183,18 @@ final class PipelineBoardUi {
             function status(text,bad){const s=$('board-status');s.textContent=text;s.className='b-status'+(bad?' b-bad':'')}
             function params(){const p={goal:$('board-goal').value,project:$('board-project').value,use:{},model:{},effort:{}};
             if($('board-scope').value.trim())p.scope=$('board-scope').value.trim();if($('board-risk').value)p.risk=$('board-risk').value;if($('board-in-place').checked)p.in_place=true;
-            for(const stage of state.stages){if(stage.kind!=='role')continue;const s=primary(stage);if(!s)continue;p.use[stage.stage]=s.profile;
-            const m=modelFor(stage,s);if(m&&s.can_set_model)p.model[stage.stage]=m;const e=effortFor(stage,s);if(e)p.effort[stage.stage]=e}return p}
+            // Only what the person changed. An empty use/model/effort leaves policy defaults, and prepare, untouched.
+            for(const stage of state.stages){if(stage.kind!=='role')continue;const s=primary(stage);if(!s)continue;const base=fresh(stage);
+            if(s.profile!==base.order[0])p.use[stage.stage]=s.profile;
+            const picked=state.chosen[stage.stage]&&state.chosen[stage.stage].model[s.profile];
+            if(picked&&s.can_set_model)p.model[stage.stage]=picked;
+            const effort=state.chosen[stage.stage]&&state.chosen[stage.stage].effort[s.profile];
+            if(effort)p.effort[stage.stage]=effort}return p}
             function showResult(d){const body=$('board-result-body');body.replaceChildren();$('board-result').hidden=false;
             if((d.command||[]).length)body.append(el('code',null,d.command.join(' ')));
             const want=params();const rows=d.cast||[];
             if(rows.length){const t=el('table');const h=el('tr');for(const x of ['Stage','Profile','Model','Effort',''])h.append(el('th',null,x));t.append(h);
-            for(const r of rows){const tr=el('tr');const ok=(!want.use[r.stage]||want.use[r.stage]===r.profile)&&(!want.model[r.stage]||want.model[r.stage]===r.model)&&!r.refused;
+            for(const r of rows){const tr=el('tr');const ok=(!want.use[r.stage]||want.use[r.stage]===r.profile)&&(!want.model[r.stage]||want.model[r.stage]===r.model)&&(!want.effort[r.stage]||want.effort[r.stage]===r.effort)&&!r.refused;
             for(const x of [r.stage,r.profile||'—',r.model||'CLI default',r.effort||'default'])tr.append(el('td',null,x));tr.append(el('td',ok?'b-yes':'b-no',ok?'✓':'✗'));t.append(tr)}body.append(t)}
             for(const m of d.model_drift||[])body.append(el('p','b-no',m.stage+': chose '+m.expected_model+', would run '+(m.actual_model||'the CLI default')+(m.message?' — '+m.message:'')))}
             $('board-preview').addEventListener('click',async()=>{invalidate();const g=state.generation;
@@ -205,8 +211,15 @@ final class PipelineBoardUi {
             $('board-reset').addEventListener('click',()=>{for(const s of state.stages)state.chosen[s.stage]=fresh(s);invalidate();render()});
             for(const id of ['board-goal','board-project','board-scope','board-risk','board-in-place'])$(id).addEventListener('input',invalidate);
             async function load(){try{const r=await fetch('/api/pipeline',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);const d=await r.json();
-            state.stages=d.stages||[];for(const s of state.stages)if(s.kind==='role'&&!state.chosen[s.stage])state.chosen[s.stage]=fresh(s);
-            if(!$('board-project').value&&d.project)$('board-project').value=d.project;render()}
+            state.stages=d.stages||[];const next={};
+            for(const s of state.stages){if(s.kind!=='role')continue;const known=new Set((s.slots||[]).map(x=>x.profile));
+            const prior=state.chosen[s.stage];if(!prior){next[s.stage]=fresh(s);continue}
+            // Drop profiles the pipeline no longer offers, and append any new slot.
+            const order=(prior.order||[]).filter(p=>known.has(p));
+            for(const slot of s.slots||[])if(!order.includes(slot.profile))order.push(slot.profile);
+            const model={},effort={};for(const p of order){if(prior.model&&prior.model[p]!=null)model[p]=prior.model[p];if(prior.effort&&prior.effort[p]!=null)effort[p]=prior.effort[p]}
+            next[s.stage]=order.length?{order,model,effort}:fresh(s)}
+            state.chosen=next;if(!$('board-project').value&&d.project)$('board-project').value=d.project;render()}
             catch(e){$('board-pipeline').replaceChildren(el('p','b-cap','The pipeline is unavailable: '+e.message))}}
             function pill(j){const s=String(j.state||'');if(j.waiting||s==='waiting'||s==='awaiting_decision')return {cls:'waiting',text:'needs you'};
             if(s==='running'||s==='starting')return {cls:'running',text:'running'};if(['done','landed','finished','completed','succeeded'].includes(s))return {cls:'done',text:s};
@@ -220,10 +233,12 @@ final class PipelineBoardUi {
             b.title='The writer stopped only on tests that need the host desktop (screen capture), which the baseline passed. Keep its code and go straight to the machine gates and reviews, without running the writer again.';
             b.addEventListener('click',async()=>{if(!window.confirm('Keep the code the writer left and run the gates and reviews for '+j.run_id+'? Reviews can pay vendors.'))return;
             b.disabled=true;status('Sending advance-to-gates for '+j.run_id+'…');
-            try{await api('/api/launch/answer',{project:j.project,run_id:j.run_id,decision:'advance-to-gates',note:'',confirm:true,expected_updated_at:j.advance_to_gates.updated_at,params:{}});status('Gates and reviews started for '+j.run_id+'.');jobs()}
+            try{await api('/api/launch/answer',{project:j.project,run_id:j.run_id,decision:'advance-to-gates',note:'',confirm:true,expected_updated_at:j.advance_to_gates.updated_at,params:{}});status('Gates and reviews started for '+j.run_id+'.');fetchJobsOnce()}
             catch(e){status(e.message,true);b.disabled=false}});return b}
-            async function jobs(pushed){try{drawJobs(pushed||await (await fetch('/api/launch/jobs',{cache:'no-store'})).json())}catch(e){}
-            const wait=window.oseerEvents?window.oseerEvents.wait('jobs',3000,30000):new Promise(r=>setTimeout(r,3000));wait.then(jobs)}
-            load();jobs();window.oseerBoardReload=load})();
+            async function fetchJobsOnce(pushed){try{drawJobs(pushed||await (await fetch('/api/launch/jobs',{cache:'no-store'})).json())}catch(e){}}
+            function pollJobs(){const wait=window.oseerEvents?window.oseerEvents.wait('jobs',3000,30000):new Promise(r=>setTimeout(r,3000));wait.then(()=>fetchJobsOnce().then(pollJobs))}
+            window.addEventListener('oseer:connections-changed',load);
+            window.addEventListener('oseer:config-saved',load);
+            load();fetchJobsOnce();pollJobs();window.oseerBoardReload=load})();
             """;
 }

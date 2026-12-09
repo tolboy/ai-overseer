@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -20,10 +21,11 @@ import java.util.Set;
  * role's failover candidates in roster order. Each slot carries the vendor's model list as
  * last discovered, and two flags the board must honour:
  * <ul>
- *   <li>{@code model_stale}: the profile's saved model is not in a live list the vendor gave;
- *       the board blocks Preview until the person picks a listed one;</li>
+ *   <li>{@code model_stale}: the saved model is absent from an authoritative live list.
+ *       A cached or stale catalog, or a list that is only CLI aliases, does not block Preview;</li>
  *   <li>{@code can_set_model}: a model chosen on the board would reach the vendor
- *       ({@code {{model}}} in a CLI profile's args, or an API/Orca/OpenCode runner).</li>
+ *       ({@code {{model}}} in a CLI profile's args, or an Orca or local runner). API and
+ *       OpenCode pin the model in the verification fingerprint, so the slot stays fixed.</li>
  * </ul>
  * Nothing here writes; the board's choices go to one run as {@code --use/--model/--effort}.
  */
@@ -127,7 +129,12 @@ final class PipelineView {
             }
         }
         boolean live = "available".equals(catalog.get("status"));
-        boolean staleCatalog = Boolean.TRUE.equals(catalog.get("stale"));
+        boolean staleCatalog = Boolean.TRUE.equals(catalog.get("stale"))
+                || "stale".equals(catalog.get("freshness"));
+        // Alias-only lists (Claude Code names from `claude --help`) are a live help query,
+        // not an authoritative catalog, so a saved model missing from them is not stale.
+        boolean aliasOnly = catalogAliases(catalog, listed);
+        boolean authoritative = live && !staleCatalog && !aliasOnly;
         Map<String, Object> slot = new LinkedHashMap<>();
         slot.put("profile", name);
         slot.put("vendor_id", vendorId);
@@ -138,17 +145,34 @@ final class PipelineView {
         slot.put("models", listed);
         slot.put("efforts", settings.get("efforts") instanceof List<?> efforts ? efforts : List.of());
         slot.put("catalog", !live ? "unavailable" : staleCatalog ? "cached" : "live");
-        slot.put("model_stale", live && model != null && !ids.isEmpty() && !ids.contains(model));
-        boolean carries = profile != null && RunOverride.modelReaches(profile, model == null ? "probe" : model);
+        slot.put("model_stale", authoritative && model != null && !ids.isEmpty() && !ids.contains(model));
+        boolean carries = profile != null && RunOverride.modelChannelOpen(profile);
         slot.put("can_set_model", carries);
         if (!carries) {
-            slot.put("model_note", profile == null ? "profile not loaded"
-                    : "this profile does not pass {{model}} to its CLI, so the model cannot be changed per run");
+            String note = profile == null ? "profile not loaded"
+                    : RunOverride.whyModelMisses(profile, model == null ? "probe" : model);
+            slot.put("model_note", note == null
+                    ? "this profile does not pass {{model}} to its CLI, so the model cannot be changed per run"
+                    : note);
         }
         slot.put("verified", candidate.get("verified") != null ? candidate.get("verified") : profile != null && profile.verified());
         slot.put("eligible", candidate.get("eligible"));
         slot.put("rejected", candidate.get("rejected"));
         return slot;
+    }
+
+    private static boolean catalogAliases(Map<String, Object> catalog, List<Map<String, Object>> listed) {
+        String source = String.valueOf(catalog.get("source") == null ? "" : catalog.get("source"));
+        String warning = String.valueOf(catalog.get("warning") == null ? "" : catalog.get("warning"));
+        if (source.toLowerCase(Locale.ROOT).contains("alias") || warning.toLowerCase(Locale.ROOT).contains("alias")) {
+            return true;
+        }
+        if (listed.isEmpty()) return false;
+        for (Map<String, Object> row : listed) {
+            String label = String.valueOf(row.get("label") == null ? "" : row.get("label"));
+            if (!label.toLowerCase(Locale.ROOT).contains("alias")) return false;
+        }
+        return true;
     }
 
     static String label(String stage) {

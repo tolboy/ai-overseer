@@ -113,6 +113,11 @@ public final class Dashboard implements AutoCloseable {
         return "http://127.0.0.1:" + server.getAddress().getPort() + "/";
     }
 
+    /** The watcher's version, so tests can see which requests bump it. */
+    long watchedVersion() {
+        return watch.version();
+    }
+
     @Override
     public void close() {
         stopped = true;

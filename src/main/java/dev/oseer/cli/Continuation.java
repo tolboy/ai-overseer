@@ -68,6 +68,14 @@ public final class Continuation {
         // goes to the machine gates and the readers. No verdicts carry; there were none.
         if (decision.kind() == HumanDecision.Kind.FAILURE
                 && HumanDecision.ADVANCE_TO_GATES.equals(decision.decision())) {
+            // The option is meaningful only for the stop that offered it. A file that names
+            // the answer on another reason must not skip the writer.
+            if (!HumanDecision.WRITER_BLOCKED_BY_HOST_DESKTOP.equals(decision.reason())) {
+                throw new IllegalArgumentException("--continue " + priorRunId
+                        + " records advance-to-gates for " + decision.reason()
+                        + ", which is not " + HumanDecision.WRITER_BLOCKED_BY_HOST_DESKTOP
+                        + "; that answer is only valid for a host-desktop stop");
+            }
             return new Carried(priorSubstitutions,
                     TaskLoop.Continuation.keepingWriter(priorRunId, decision.note()));
         }

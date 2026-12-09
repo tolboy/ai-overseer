@@ -1,23 +1,28 @@
 package dev.oseer.run;
 
+import dev.oseer.approval.ApprovalStore;
+import dev.oseer.approval.HumanDecision;
 import dev.oseer.config.ConfigLoader;
 import dev.oseer.config.TaskSpec;
 import dev.oseer.config.UserConfig;
 import dev.oseer.config.Workflow;
 import dev.oseer.core.Maps;
 import dev.oseer.core.Preconditions;
+import dev.oseer.json.Json;
 import dev.oseer.ledger.EvidenceLedger;
 import dev.oseer.role.RoleContract;
 import dev.oseer.role.RoleResolver;
 import dev.oseer.role.RoleRunner;
 import dev.oseer.run.TaskLoop.Continuation;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import static dev.oseer.run.WorkflowAdmission.judgesCandidate;
@@ -210,8 +215,18 @@ final class WorkflowEngine {
     }
 
     private void stopIfOnlyTheDesktopFailed(Workflow.Stage stage, RoleRunner.Outcome outcome) {
-        Map<String, Object> evidence = HostDesktopBlock.classify(outcome, summary,
-                outcome != null && !outcome.ok() && baseline.hasSourceChanges());
+        // An earlier subtask, or a stage that still has a later implementer after it, is
+        // not "only the desktop": writer work remains, and advance-to-gates would skip it.
+        if (writerWorkRemains(stage)) return;
+        boolean candidatePresent;
+        try {
+            // changedSourcePaths throws when git cannot be read. hasSourceChanges returns
+            // true on that error, which would classify a stop whose candidate is unproven.
+            candidatePresent = outcome != null && !outcome.ok() && !baseline.changedSourcePaths().isEmpty();
+        } catch (Exception unreadable) {
+            return;
+        }
+        Map<String, Object> evidence = HostDesktopBlock.classify(outcome, summary, candidatePresent);
         if (evidence == null) return;
         evidence.put("stage", stage.name());
         summary.put("environment_block", evidence);
@@ -221,26 +236,42 @@ final class WorkflowEngine {
     }
 
     /**
+     * Writer work still owed after this stop. A failing subtask that is not the last one,
+     * or any stage that sits before the last implementer when the workflow has more than
+     * one, must stay an ordinary writer failure.
+     */
+    private boolean writerWorkRemains(Workflow.Stage stage) {
+        if (!steps.isEmpty()) {
+            Map<String, Object> last = steps.getLast();
+            if (last.get("subtask_index") instanceof Number index
+                    && last.get("subtasks_total") instanceof Number total
+                    && index.longValue() < total.longValue()) {
+                return true;
+            }
+        }
+        List<Workflow.Stage> writers = workflow.stagesFor("implementer");
+        if (writers.size() <= 1) return false;
+        int lastAt = workflow.stages().indexOf(writers.get(writers.size() - 1));
+        int stageAt = workflow.stages().indexOf(stage);
+        // A stage we cannot place fails closed: do not offer advance-to-gates.
+        if (lastAt < 0 || stageAt < 0) return true;
+        return stageAt < lastAt;
+    }
+
+    /**
      * {@code advance-to-gates}: the writer's tree from the run this continues is kept as the
-     * person saw it, and the first pass does not dispatch any writer stage. Refused when the
-     * tree moved since that decision, or holds no change at all.
+     * person saw it, and the first pass does not dispatch any writer stage. Refused, before
+     * any writer is skipped, when the decision is not that answer on that reason for this
+     * task, or the tree, diff base or contract moved.
      */
     private Map<String, Object> keptWriterTree(Workflow.Stage stage, String role) throws Exception {
         if (!"implementer".equals(role) || attempt != 0 || carried == null || !carried.writerKept()) {
             return null;
         }
         if (!baseline.hasSourceChanges()) throw new StopException("kept_writer_tree_empty");
-        String expected;
-        try {
-            expected = new dev.oseer.approval.ApprovalStore(loaded.root()).read(carried.fromRunId())
-                    .candidateFingerprint();
-        } catch (Exception unreadable) {
-            expected = null;
-        }
-        String current = baseline.fingerprint();
-        if (expected == null || current == null || !expected.equals(current)) {
-            summary.put("kept_writer_tree", Map.of("from_run", carried.fromRunId(),
-                    "refused", "the worktree changed since the advance-to-gates decision"));
+        String refused = keptTreeRefusal();
+        if (refused != null) {
+            summary.put("kept_writer_tree", Map.of("from_run", carried.fromRunId(), "refused", refused));
             throw new StopException("kept_writer_tree_changed");
         }
         Map<String, Object> row = new LinkedHashMap<>();
@@ -250,9 +281,48 @@ final class WorkflowEngine {
         row.put("ok", true);
         row.put("code", "writer_tree_kept");
         row.put("kept_from_run", carried.fromRunId());
-        row.put("decision", dev.oseer.approval.HumanDecision.ADVANCE_TO_GATES);
-        row.put("candidate_fingerprint", current);
+        row.put("decision", HumanDecision.ADVANCE_TO_GATES);
+        row.put("candidate_fingerprint", baseline.fingerprint());
         return row;
+    }
+
+    /** Why this run may not keep the prior writer's tree, or null when the binding holds. */
+    private String keptTreeRefusal() {
+        HumanDecision decision;
+        try {
+            decision = new ApprovalStore(loaded.root()).read(carried.fromRunId());
+        } catch (Exception unreadable) {
+            return "the advance-to-gates decision cannot be read";
+        }
+        if (decision.state() != HumanDecision.State.RESOLVED) {
+            return "the advance-to-gates decision is not resolved";
+        }
+        if (!HumanDecision.ADVANCE_TO_GATES.equals(decision.decision())) {
+            return "the recorded decision is not advance-to-gates";
+        }
+        if (!HumanDecision.WRITER_BLOCKED_BY_HOST_DESKTOP.equals(decision.reason())) {
+            return "advance-to-gates is not bound to a host-desktop stop";
+        }
+        if (!task.id().equals(decision.taskId())) {
+            return "the decision belongs to another task";
+        }
+        String current = baseline.fingerprint();
+        String expected = decision.candidateFingerprint();
+        if (expected == null || current == null || !expected.equals(current)) {
+            return "the worktree changed since the advance-to-gates decision";
+        }
+        try {
+            Path prior = loaded.root().resolve(".oseer/runs").resolve(carried.fromRunId())
+                    .resolve("task-run.json");
+            Map<String, Object> priorSummary = Json.parseObject(Files.readString(prior));
+            if (!Objects.equals(summary.get("diff_base_commit"), priorSummary.get("diff_base_commit"))
+                    || !Objects.equals(summary.get("contract_sha256"), priorSummary.get("contract_sha256"))) {
+                return "the diff base or contract changed since the advance-to-gates decision";
+            }
+        } catch (Exception unreadable) {
+            return "the prior run cannot prove the same diff base and contract";
+        }
+        return null;
     }
 
     private void finished(Workflow.Stage stage) {
@@ -298,6 +368,9 @@ final class WorkflowEngine {
         candidateWriters.recordWriterOutcome(fix);
         if (!fix.ok()) {
             requireDeadlineNotTheCause(fix);
+            // A contract the fix rewrote is the writer's doing, even when the account also
+            // names a host-desktop failure. Checked first so that stop cannot hide it.
+            baseline.requireUnchangedContract(loaded);
             stopIfOnlyTheDesktopFailed(stage, fix);
             throw new StopException(RunFailurePolicy.reasonFor(fix, "fix_attempt_failed"));
         }
