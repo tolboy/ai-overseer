@@ -35,6 +35,11 @@ public final class DashboardCommand {
     private DashboardCommand() {}
 
     static int run(String[] args, RunObservation observation) throws Exception {
+        // Every other flag is an option of a long-running server; help must not start one.
+        if (hasFlag(args, "--help") || hasFlag(args, "-h")) {
+            CliHelp.printDashboard();
+            return 0;
+        }
         Path project = Path.of(option(args, "--project", ".")).toAbsolutePath().normalize();
         int port = Integer.parseInt(option(args, "--port", "0"));
         if (port < 0 || port > 65535) throw new IllegalArgumentException("dashboard port must be 0..65535");

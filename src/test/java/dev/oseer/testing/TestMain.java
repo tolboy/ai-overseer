@@ -121,6 +121,7 @@ public final class TestMain {
                 new dev.oseer.ReviewContextConfigTest(),
                 new dev.oseer.CliTurnLimitTest(),
                 new dev.oseer.RunHelpTest(),
+                new dev.oseer.DashboardHelpTest(),
                 new dev.oseer.ProcessEnvironmentTest(),
                 new dev.oseer.execution.ApiReceiptTest(),
                 new dev.oseer.LedgerTest(),

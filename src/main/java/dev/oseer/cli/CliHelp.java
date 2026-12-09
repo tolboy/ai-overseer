@@ -13,6 +13,10 @@ final class CliHelp {
         printResource("run-help.txt");
     }
 
+    static void printDashboard() {
+        printResource("dashboard-help.txt");
+    }
+
     static void printPlanReview() {
         printResource("plan-review-help.txt");
     }
