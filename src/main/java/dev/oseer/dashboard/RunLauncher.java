@@ -42,6 +42,7 @@ public final class RunLauncher implements AutoCloseable {
     static final Pattern SCOPE = Pattern.compile("[A-Za-z0-9_./*-][A-Za-z0-9_./*, -]{0,399}");
     static final Pattern STAGE = Pattern.compile("[a-z][a-z0-9-]{0,40}");
     static final Pattern EFFORT = Pattern.compile("[a-z]{1,16}");
+    static final Pattern MODEL = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}");
     static final Pattern SECRETISH = Pattern.compile(
             "(?i)(sk-[A-Za-z0-9_-]{8,}|xai-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|bearer\\s+[A-Za-z0-9._-]{8,}"
                     + "|(api[_-]?key|token|secret|password)\\s*[=:]\\s*\\S+)");
@@ -209,8 +210,21 @@ public final class RunLauncher implements AutoCloseable {
                     "the project, the policy or the task changed since the preview; preview again");
         }
 
+        ModelDrift.Result models = ModelDrift.check(params, outcome.result());
+        if (succeeded && models.refused()) {
+            // Exact launch: a preview whose dry run would dispatch other models than the
+            // ones the person chose is not a preview of their run.
+            succeeded = false;
+        }
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("ok", succeeded);
+        if (!models.cast().isEmpty()) view.put("cast", models.cast());
+        if (models.refused()) {
+            view.put("model_drift", models.drift());
+            view.put("dry_run_code", "model_drift");
+            view.put("dry_run_message", ModelDrift.describe(models.drift()));
+        }
+        if (!models.unverified().isEmpty()) view.put("models_unverified", models.unverified());
         if (succeeded) {
             Preview preview = new Preview(token(), project, worktree, List.copyOf(built.argv()),
                     fingerprint(project, worktree, built.argv(), built.goalFile(), Set.of()),
@@ -230,7 +244,7 @@ public final class RunLauncher implements AutoCloseable {
         view.put("dry_run_exit", outcome.exit());
         if (outcome.result() != null) {
             for (String key : List.of("code", "reason", "next_action", "decision_reason", "message")) {
-                if (outcome.result().get(key) != null) {
+                if (outcome.result().get(key) != null && !view.containsKey("dry_run_" + key)) {
                     view.put("dry_run_" + key, redact(List.of(String.valueOf(outcome.result().get(key)))).get(0));
                 }
             }

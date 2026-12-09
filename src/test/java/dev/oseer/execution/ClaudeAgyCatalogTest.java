@@ -22,9 +22,12 @@ public final class ClaudeAgyCatalogTest implements Suite {
                 + "claude-opus-5-5-high\tduplicate\n"
                 + "bad id\tignored\n";
         var agy = CliModelCatalog.parseAgyModels(agyOutput);
-        check.eq("agy rows are parsed once each", List.of("gemini-4-neon-high", "claude-opus-5-5-high"),
-                agy.stream().map(m -> m.get("id")).toList());
-        check.eq("agy labels are kept", "Claude Opus 5.5 (High)", agy.get(1).get("label"));
+        check.eq("agy rows are parsed once each, without Claude (Claude runs through Claude Code)",
+                List.of("gemini-4-neon-high"), agy.stream().map(m -> m.get("id")).toList());
+        check.eq("agy labels are kept", "Gemini 4 Neon (High)", agy.get(0).get("label"));
+        check.that("anthropic ids and Claude labels are recognised",
+                CliModelCatalog.anthropicModel("anthropic/claude-x", "") && CliModelCatalog.anthropicModel("x", "Claude Y")
+                        && !CliModelCatalog.anthropicModel("gemini-4-neon-high", "Gemini 4 Neon (High)"));
 
         String help = """
                   --mcp-config <configs...>             Load MCP servers
@@ -43,7 +46,11 @@ public final class ClaudeAgyCatalogTest implements Suite {
         Path project = Files.createTempDirectory("oseer-claude-agy-project-");
         Path cliHome = Files.createTempDirectory("oseer-claude-agy-cli-");
         VendorSettingsService.CliMetadata metadata = (client, executable, dir, ignored) -> switch (client) {
-            case "agy" -> new VendorSettingsService.CliCatalogResult(agy, "Antigravity CLI agy models", null, "current");
+            // Raw rows, as a cache written before the Claude filter would hold them.
+            case "agy" -> new VendorSettingsService.CliCatalogResult(List.of(
+                    Map.of("id", "gemini-4-neon-high", "label", "Gemini 4 Neon (High)"),
+                    Map.of("id", "claude-opus-5-5-high", "label", "Claude Opus 5.5 (High)")),
+                    "Antigravity CLI agy models", null, "current");
             case "claude" -> new VendorSettingsService.CliCatalogResult(CliModelCatalog.parseClaudeAliases(help),
                     "Claude Code --help model aliases", null, "current");
             default -> null;
@@ -61,13 +68,16 @@ public final class ClaudeAgyCatalogTest implements Suite {
         check.that("the Claude card offers the CLI's aliases", ids.containsAll(List.of("opus", "sonnet")));
         var antigravity = cards.stream().filter(card -> "cli-provider-antigravity".equals(card.get("id"))).findFirst().orElseThrow();
         var agyIds = ((List<Map<String, Object>>) antigravity.get("models")).stream().map(m -> m.get("id")).toList();
-        check.that("the Antigravity card offers Claude models agy lists", agyIds.contains("claude-opus-5-5-high"));
+        check.that("the Antigravity card offers its Gemini models", agyIds.contains("gemini-4-neon-high"));
+        check.that("the Antigravity card never offers Claude (Claude runs through Claude Code)",
+                agyIds.stream().noneMatch(id -> String.valueOf(id).startsWith("claude")));
 
         // A home without Claude profiles still says Claude Code is installed and signed in.
         Path bare = Files.createTempDirectory("oseer-claude-detect-");
         new UserSetup().run(bare);
         Files.delete(bare.resolve("profiles/claude-review.yaml"));
         Files.delete(bare.resolve("profiles/claude-visual-qa-mcp.yaml"));
+        Files.delete(bare.resolve("profiles/claude-implement.yaml"));
         Path bin = Files.createTempDirectory("oseer-claude-bin-");
         Path claude = bin.resolve(System.getProperty("os.name", "").toLowerCase().contains("win") ? "claude.exe" : "claude");
         Files.writeString(claude, "#!/bin/sh\nexit 0\n");

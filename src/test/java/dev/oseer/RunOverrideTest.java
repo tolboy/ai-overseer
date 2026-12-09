@@ -25,6 +25,7 @@ public final class RunOverrideTest implements Suite {
         cliWinsOverTask(check);
         hostOverlayFindsTheDeclaredTwin(check);
         effortMustReachTheVendor(check);
+        modelIsForThisRunOnlyAndMustReach(check);
         survivesTheProcessHop(check);
         agentEvidenceNeedsNoBrowserScenario(check);
         agentEvidenceRewritesTheChain(check);
@@ -81,7 +82,7 @@ public final class RunOverrideTest implements Suite {
                         checks: [compile]
                         use:
                           review-second:
-                            model: opus
+                            colour: red
                         """, "task.yaml"));
     }
 
@@ -247,6 +248,78 @@ public final class RunOverrideTest implements Suite {
         check.that("and the run is stopped with the reason",
                 refusal != null && refusal.contains("{{effort}}"));
     }
+
+    /**
+     * The pipeline board sends a model per stage. It applies to this run only (the profile on
+     * disk is untouched), and a profile that cannot pass {{model}} to its CLI is refused
+     * rather than silently running the CLI default.
+     */
+    private void modelIsForThisRunOnlyAndMustReach(Check check) {
+        Profile carries = Profile.parse("""
+                version: 1
+                profile: claude-review
+                role: reviewer
+                vendor: claude
+                model: opus
+                command: claude
+                runner: direct
+                read_only: true
+                effort: max
+                args: ["-p", "--model", "{{model}}", "--effort", "{{effort}}"]
+                verification:
+                  verified_on: "2026-09-01"
+                """, "claude-review.yaml");
+        Profile silent = Profile.parse("""
+                version: 1
+                profile: claude-old
+                role: reviewer
+                vendor: claude
+                command: claude
+                runner: direct
+                read_only: true
+                args: ["-p"]
+                verification:
+                  verified_on: "2026-09-01"
+                """, "claude-old.yaml");
+        RunOverride overlay = RunOverride.fromArgs(new String[] {
+                "--use", "review=claude-review", "--model", "review=sonnet", "--effort", "review=high"});
+        Profile adapted = overlay.adapt("review", carries, Map.of());
+        check.eq("the run's model reaches a profile that passes {{model}}", "sonnet", adapted.model());
+        check.eq("and effort still lands on top of it", "high", adapted.effort());
+        check.eq("the profile itself is unchanged", "opus", carries.model());
+        check.eq("not refused", null, overlay.problem("review", carries, Map.of()));
+        check.eq("model(stage) reads the overlay", "sonnet", overlay.model("review"));
+        String refusal = overlay.problem("review", silent, Map.of());
+        check.that("a profile without {{model}} is refused with the reason",
+                refusal != null && refusal.contains("{{model}}") && refusal.contains("--model review=sonnet"));
+        check.eq("and is left alone by adapt", null, overlay.adapt("review", silent, Map.of()).model());
+        check.that("an id with shell syntax never reaches", RunOverride.fromArgs(new String[] {
+                "--model", "review=opus;rm"}).problem("review", carries, Map.of()) != null);
+
+        Map<String, Object> saved = overlay.toMap();
+        check.eq("toMap carries the model", "sonnet", nested(saved, "model", "review"));
+        check.eq("fromMap restores it", "sonnet", RunOverride.fromMap(saved).model("review"));
+        check.contains("toYaml writes it", overlay.toYaml(), "    model: sonnet");
+        RunOverride repinned = overlay.merged(RunOverride.fromArgs(new String[] {"--use", "review=codex-review"}));
+        check.eq("re-pinning the stage drops a model chosen for the old profile", null, repinned.model("review"));
+        RunOverride same = RunOverride.fromArgs(new String[] {"--use", "review=claude-review"}).merged(overlay);
+        check.eq("the later overlay's model wins", "sonnet", same.model("review"));
+
+        TaskSpec spec = TaskSpec.parse("""
+                version: 1
+                id: bakery
+                goal: add a level
+                risk: medium
+                scope: [Assets]
+                checks: [compile]
+                use:
+                  review:
+                    profile: claude-review
+                    model: sonnet
+                """, "task.yaml");
+        check.eq("task YAML use.<stage>.model", "sonnet", spec.use().model("review"));
+    }
+
 
     /** The overlay a `--conductor` run leaves behind is the overlay its inner run reads. */
     private void survivesTheProcessHop(Check check) {

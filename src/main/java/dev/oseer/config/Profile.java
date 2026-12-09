@@ -383,6 +383,14 @@ public record Profile(
     }
 
     /** Effort for one dispatch. Does not rewrite the home file or drop {@code verified_on}. */
+    /** The same profile with another model, for one run's overlay; never written back. */
+    public Profile withModel(String next) {
+        return new Profile(name, role, vendor, next, effort, command, args, readOnly, wallClockMinutes,
+                maxCostUsd, promptTemplate, jsonSchema, enforceSchema, requiredArtifactFields,
+                quotaSignatures, promptDelivery, attachmentFlag, vision, runner, endpoint, apiKeyEnv,
+                verificationProbe, verificationChecks, verified, mcpConfig, verificationExpect, harness, apiSettings, cliService, stallSeconds, authMode);
+    }
+
     public Profile withEffort(String next) {
         return new Profile(name, role, vendor, model, next, command, args, readOnly, wallClockMinutes,
                 maxCostUsd, promptTemplate, jsonSchema, enforceSchema, requiredArtifactFields,

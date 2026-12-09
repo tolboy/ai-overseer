@@ -156,7 +156,7 @@ final class LaunchCommandBuilder {
 
     static List<String> overrides(Map<String, Object> params) throws RunLauncher.Refused {
         List<String> argv = new ArrayList<>();
-        for (String[] spec : new String[][] {{"use", "--use"}, {"effort", "--effort"}}) {
+        for (String[] spec : new String[][] {{"use", "--use"}, {"model", "--model"}, {"effort", "--effort"}}) {
             Object raw = params.get(spec[0]);
             if (raw == null) continue;
             if (!(raw instanceof Map<?, ?> map) || map.size() > 12) {
@@ -166,7 +166,11 @@ final class LaunchCommandBuilder {
                 String stage = String.valueOf(entry.getKey());
                 String value = entry.getValue() == null ? "" : String.valueOf(entry.getValue()).trim();
                 if (value.isEmpty()) continue;
-                Pattern allowed = "use".equals(spec[0]) ? RunLauncher.NAME : RunLauncher.EFFORT;
+                Pattern allowed = switch (spec[0]) {
+                    case "use" -> RunLauncher.NAME;
+                    case "model" -> RunLauncher.MODEL;
+                    default -> RunLauncher.EFFORT;
+                };
                 if (!RunLauncher.STAGE.matcher(stage).matches() || !allowed.matcher(value).matches()) {
                     throw new RunLauncher.Refused(400, spec[0] + "_invalid",
                             spec[0] + " " + stage + "=" + value + " is not a stage and a name");

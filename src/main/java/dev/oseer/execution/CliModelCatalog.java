@@ -113,12 +113,21 @@ final class CliModelCatalog {
     private static final java.util.regex.Pattern MODEL_ID=java.util.regex.Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}");
 
     /** {@code agy models}: one {@code id<TAB>label} per model after a progress line. */
+    /** Anthropic models that Antigravity also lists; Overseer offers them only under Claude Code. */
+    static boolean anthropicModel(String id,String label){
+        String lower=id==null?"":id.toLowerCase(java.util.Locale.ROOT);
+        return lower.startsWith("claude")||lower.startsWith("anthropic/")
+                ||(label!=null&&label.toLowerCase(java.util.Locale.ROOT).startsWith("claude"));
+    }
+
     static List<Map<String,Object>> parseAgyModels(String stdout){
         var models=new ArrayList<Map<String,Object>>();var seen=new HashSet<String>();
         for(String line:stdout.split("\r?\n")){
             int tab=line.indexOf('\t');if(tab<=0)continue;
             String id=line.substring(0,tab).strip(),label=line.substring(tab+1).strip();
             if(!MODEL_ID.matcher(id).matches()||!seen.add(id))continue;
+            // Claude runs through Claude Code as its own vendor, never through Antigravity.
+            if(anthropicModel(id,label))continue;
             var row=new LinkedHashMap<String,Object>();row.put("id",id);row.put("label",label.isEmpty()?id:label);models.add(row);
             if(models.size()>=500)break;
         }

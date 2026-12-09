@@ -331,6 +331,11 @@ final class VendorCatalogLoader {
     static Map<String, Object> catalogView(Map<String, Object> catalog, Vendor vendor) {
         Map<String, Object> result = new LinkedHashMap<>(withFreshness(catalog));
         String client = vendor.profiles().isEmpty() ? "" : ServiceBinding.client(vendor.profiles().get(0).command());
+        if ("agy".equals(client) && result.get("models") instanceof List<?> listed) {
+            // A cache written before the filter still holds Claude rows; never offer them here.
+            result.put("models", listed.stream().filter(row -> !(row instanceof Map<?, ?> model
+                    && CliModelCatalog.anthropicModel(String.valueOf(model.get("id")), String.valueOf(model.get("label"))))).toList());
+        }
         if (!result.containsKey("refresh_mode")) {
             result.put("refresh_mode", vendor.connection() != null ? "remote_metadata" : "local_cache");
         }

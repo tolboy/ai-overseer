@@ -82,7 +82,7 @@ final class WorkflowPreview {
                         workflow.rotationPositionOf(stage));
                 row.put("unresolved", why == null ? Map.of() : why);
             } else {
-                projectProfile(row, chosen);
+                projectProfile(row, overlay.adapt(stage.name(), chosen, user.profiles()));
                 putFallbacks(row, user, stage.role(), chosen.name());
                 // Named by the overlay is not the same as changed by it. A refused overlay
                 // is about to stop the run, and a row that still said "this run only" would
@@ -160,7 +160,7 @@ final class WorkflowPreview {
                 row.put("unresolved", why == null ? Map.of() : why);
                 continue;
             }
-            projectProfile(row, chosen);
+            projectProfile(row, overlay.adapt(stage.name(), chosen, user.profiles()));
             putFallbacks(row, user, stage.role(), chosen.name());
             if (judgedBy != RoleResolver.Writers.NONE) {
                 row.put("judged_against", judgedBy.profiles().stream().sorted().toList());
@@ -269,6 +269,53 @@ final class WorkflowPreview {
         row.put("on_vendor_failure", user.policy().vendorFailureModeFor(role));
     }
 
+
+    /**
+     * Each role stage of the policy workflow with the profile, model and effort it would
+     * dispatch before any contract exists: the operator's pin, else the first verified
+     * profile of the role, after this run's overlay. Routing never overrides an operator
+     * choice (the overlay merges last), so for a pinned stage this is what runs unless a
+     * vendor fails over.
+     */
+    public static List<Map<String, Object>> overlayCast(UserConfig user, RunOverride overlay) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        if (user == null || user.policy() == null || user.policy().workflow() == null) return rows;
+        for (Workflow.Stage stage : user.policy().workflow().stages()) {
+            if (stage.kind() != Workflow.Kind.ROLE) continue;
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("stage", stage.name());
+            row.put("role", stage.role());
+            String pinned = overlay.pinnedProfile(stage.name());
+            Profile chosen = pinned == null ? null : user.profiles().get(pinned);
+            var spec = user.policy().roles().get(stage.role());
+            if (chosen == null && pinned == null && spec != null) {
+                for (String name : spec.profiles()) {
+                    Profile candidate = user.profiles().get(name);
+                    if (candidate != null && candidate.verified() && stage.role().equals(candidate.role())) {
+                        chosen = candidate;
+                        break;
+                    }
+                }
+            }
+            if (chosen == null) {
+                row.put("profile", pinned);
+                row.put("unresolved", pinned == null ? "no verified profile" : "unknown profile");
+                rows.add(row);
+                continue;
+            }
+            projectProfile(row, overlay.adapt(stage.name(), chosen, user.profiles()));
+            if (overlay.stages().contains(stage.name())) {
+                String problem = overlay.problem(stage.name(), chosen, user.profiles(), user);
+                row.put("from_overlay", problem == null);
+                if (problem != null) {
+                    row.put("refused", "run_override_undeliverable");
+                    row.put("message", problem);
+                }
+            }
+            rows.add(row);
+        }
+        return rows;
+    }
 
     private static void projectProfile(Map<String, Object> row, Profile chosen) {
         row.put("profile", chosen.name());

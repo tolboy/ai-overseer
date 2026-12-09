@@ -525,6 +525,9 @@ public final class DoCommand {
             if (preparationPlan != null) {
                 report.put("budget_plan", preparationPlan.toMap(preparationCap, user.policy().repairReserve()));
             }
+            // No contract yet, so no task cast: what each stage would dispatch from the policy
+            // and this run's overlay, so a person can check the models before anything is paid.
+            report.put("cast", WorkflowPreview.overlayCast(user, override == null ? dev.oseer.config.RunOverride.NONE : override));
             if (prepared.planReview() != null) report.put("plan_review", prepared.planReview());
             PreparationStopRecorder.attachCorpusVisibility(report, root, runId, user.home());
             return new PreparedPlan(null, null, null, null, null, 0,
@@ -583,7 +586,7 @@ public final class DoCommand {
                 for (String name : spec.profiles()) {
                     Profile profile = user.profiles().get(name);
                     if (profile != null && profile.verified() && profile.role().equals(role)) {
-                        checksByKey.putIfAbsent(profile.name() + "@" + profile.effort(), profile);
+                        checksByKey.putIfAbsent(profile.name() + "@" + profile.model() + "@" + profile.effort(), profile);
                     }
                 }
             }
@@ -630,7 +633,7 @@ public final class DoCommand {
         if (base == null || !base.verified() || !base.role().equals(role)) return;
         Profile effective = override.adapt(stage, base, user.profiles());
         if (effective != null && effective.verified() && effective.role().equals(role)) {
-            checksByKey.putIfAbsent(effective.name() + "@" + effective.effort(), effective);
+            checksByKey.putIfAbsent(effective.name() + "@" + effective.model() + "@" + effective.effort(), effective);
         }
     }
 
