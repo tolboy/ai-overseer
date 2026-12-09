@@ -10,7 +10,8 @@ public final class OsCredentialStores {
         @Override public void write(String target, String secret) { throw closed(); }
         @Override public void delete(String target) { throw closed(); }
     };
-    private static final OsCredentialStore PLATFORM = Platform.isWindows() ? new WindowsOsCredentialStore() : UNAVAILABLE;
+    private static final OsCredentialStore PLATFORM = Platform.isWindows()
+            ? new PresenceCachingStore(new WindowsOsCredentialStore()) : UNAVAILABLE;
 
     private OsCredentialStores() {}
 

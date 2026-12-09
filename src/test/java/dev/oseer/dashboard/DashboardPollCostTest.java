@@ -99,5 +99,39 @@ public final class DashboardPollCostTest implements Suite {
         check.eq("a connection disabled outside the dashboard is recomputed at once, without a vault read", 3, reads.get());
         check.eq("a disabled connection is not audited", 0, warnings.get(UserConfig.load(home)).size());
 
+        // Phase 0: the Connections and Models pages ask CredentialResolver.status for every
+        // connection on each load; on Windows each read is a PowerShell child.
+        Files.writeString(home.resolve("connections/gateway.yaml"),
+                Files.readString(home.resolve("connections/gateway.yaml")).replace("enabled: false", "enabled: true"));
+        var gateway = UserConfig.load(home).connections().get("gateway");
+        AtomicInteger valueReads = new AtomicInteger();
+        java.util.Map<String, String> held = new java.util.concurrent.ConcurrentHashMap<>();
+        OsCredentialStore windows = new OsCredentialStore() {
+            public boolean available() { return true; }
+            public String read(String target) { valueReads.incrementAndGet(); return held.get(target); }
+            public void write(String target, String secret) { held.put(target, secret); }
+            public void delete(String target) { held.remove(target); }
+        };
+        AtomicLong clock = new AtomicLong();
+        var cachedStore = new dev.oseer.execution.PresenceCachingStore(windows, clock::get);
+        CredentialResolver statuses = new CredentialResolver(name -> null, cachedStore);
+        for (int load = 0; load < 20; load++) statuses.status(gateway);
+        check.eq("20 page loads read the vault once for status", 1, valueReads.get());
+        check.eq("an absent entry reports missing", "missing", statuses.status(gateway).get("state"));
+        cachedStore.write("oseer/gateway", "sk-or-v1-" + "a".repeat(40));
+        check.eq("a write through the store is seen at once", "ready", statuses.status(gateway).get("state"));
+        int before = valueReads.get();
+        statuses.status(gateway);
+        check.eq("the next status is served from the cache", before, valueReads.get());
+        cachedStore.delete("oseer/gateway");
+        check.eq("a delete is seen at once", "missing", statuses.status(gateway).get("state"));
+        held.put("oseer/gateway", "sk-or-v1-" + "b".repeat(40));
+        check.eq("an outside change is not seen within the TTL", "missing", statuses.status(gateway).get("state"));
+        clock.addAndGet(dev.oseer.execution.PresenceCachingStore.TTL.toNanos());
+        check.eq("an outside change is seen after the TTL", "ready", statuses.status(gateway).get("state"));
+        int dispatch = valueReads.get();
+        check.that("dispatch still reads the live value", statuses.resolve(gateway) != null);
+        check.eq("dispatch is never served from the presence cache", dispatch + 1, valueReads.get());
+
     }
 }

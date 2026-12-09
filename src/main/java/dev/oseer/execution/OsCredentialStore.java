@@ -15,4 +15,16 @@ public interface OsCredentialStore {
 
     /** Absent targets are already removed. */
     void delete(String target);
+
+    enum Presence { PRESENT, ABSENT, INVALID }
+
+    /**
+     * Whether a usable value is stored, for status pages. The value itself is not returned, so
+     * an implementation may remember this answer where it must never remember the secret.
+     */
+    default Presence presence(String target) {
+        String value = read(target);
+        if (value == null || value.isBlank()) return Presence.ABSENT;
+        return CredentialResolver.acceptable(value) ? Presence.PRESENT : Presence.INVALID;
+    }
 }
