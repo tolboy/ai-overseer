@@ -61,6 +61,11 @@ final class VendorCatalogLoader {
                 && vendor.profiles().stream().allMatch(p -> "codex".equals(ServiceBinding.client(p.command())));
         boolean grok = "x-ai".equals(vendor.provider())
                 && vendor.profiles().stream().allMatch(p -> "grok".equals(ServiceBinding.client(p.command())));
+        boolean agy = "antigravity".equals(vendor.provider())
+                && vendor.profiles().stream().allMatch(p -> "agy".equals(ServiceBinding.client(p.command())));
+        boolean claude = "anthropic".equals(vendor.provider())
+                && vendor.profiles().stream().allMatch(p -> "claude".equals(ServiceBinding.client(p.command())));
+        if (agy || claude) return listedByCli(vendor, agy ? "agy" : "claude");
         if (!codex && !grok) return unavailable("catalog_not_supported");
 
         VendorSettingsService.CliCatalogResult metadata = null;
@@ -168,6 +173,43 @@ final class VendorCatalogLoader {
                 : metadata != null
                         ? "Grok models lists metadata and updates its cache; listing does not prove model access."
                         : "Only the local CLI cache was read. Its date does not prove that newer models are unavailable.");
+        return result;
+    }
+
+    /** A CLI whose only model source is its own live answer: no cache file to fall back on. */
+    private Map<String, Object> listedByCli(Vendor vendor, String client) throws Exception {
+        VendorSettingsService.CliCatalogResult metadata;
+        try {
+            metadata = cliMetadata.query(client, vendor.profiles().get(0).command(), project, cliHome);
+        } catch (Exception unavailable) {
+            if (unavailable instanceof InterruptedException || Thread.currentThread().isInterrupted()) {
+                Thread.currentThread().interrupt();
+                throw new InterruptedException("catalog refresh cancelled");
+            }
+            LOG.debug("CLI metadata query failed for " + vendor.id(), unavailable);
+            Map<String, Object> failed = new LinkedHashMap<>(unavailable("catalog_cli_metadata_failed"));
+            if (unavailable instanceof CliModelCatalog.ProtocolFailure failure) failed.put("refresh_failure_code", failure.code());
+            return failed;
+        }
+        if (metadata == null) return unavailable("catalog_not_supported");
+        List<Map<String, Object>> models = new ArrayList<>();
+        for (Map<String, Object> item : metadata.models()) {
+            String id = safe(item.get("id"));
+            if (id != null) models.add(model(id, safe(item.get("label")), List.of()));
+            if (models.size() >= 2000) break;
+        }
+        if (models.isEmpty()) return unavailable("catalog_response_invalid");
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("status", "available");
+        result.put("source", metadata.source());
+        result.put("models", models);
+        result.put("fetched_at", metadata.fetchedAt() == null ? Instant.now().toString() : metadata.fetchedAt());
+        result.put("timestamp_source", "metadata_query");
+        result.put("refresh_mode", "cli_metadata");
+        result.put("freshness", "unknown");
+        result.put("warning", "claude".equals(client)
+                ? "Claude Code has no model list; these are the aliases its --help names. A full model name also works."
+                : "The installed CLI returned this list. Listing does not prove model access.");
         return result;
     }
 

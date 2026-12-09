@@ -106,6 +106,8 @@ public record ServiceBinding(String service, String account, String source, Stri
      * a profile names that service {@code google} or {@code antigravity}; keeping both spellings
      * apart put two "Google Antigravity" cards side by side, each with part of the profiles.
      */
+    public static String nativeService(String client) { return NATIVE.get(client); }
+
     public static String canonicalService(String client, String service) {
         if (service == null) return null;
         if ("agy".equals(client) && "google".equals(service)) return NATIVE.get("agy");

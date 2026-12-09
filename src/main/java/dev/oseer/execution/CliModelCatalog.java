@@ -29,6 +29,21 @@ final class CliModelCatalog {
             if(!answer.ok())throw new IOException("CLI metadata request failed");
             return new VendorSettingsService.CliCatalogResult(List.of(),"Grok CLI models metadata",null,"current");
         }
+        if("agy".equals(client)) {
+            var answer=new ProcessRunner().run(List.of(command,"models"),project,Duration.ofSeconds(45),256*1024);
+            if(!answer.ok())throw new IOException("CLI metadata request failed");
+            var models=parseAgyModels(answer.stdout());
+            if(models.isEmpty())throw new ProtocolFailure("catalog_response_invalid");
+            return new VendorSettingsService.CliCatalogResult(models,"Antigravity CLI agy models",Instant.now().toString(),"current");
+        }
+        if("claude".equals(client)) {
+            // Claude Code has no model list command; its own --help names the aliases it accepts today.
+            var answer=new ProcessRunner().run(List.of(command,"--help"),project,Duration.ofSeconds(20),256*1024);
+            if(!answer.ok())throw new IOException("CLI metadata request failed");
+            var models=parseClaudeAliases(answer.stdout());
+            if(models.isEmpty())throw new ProtocolFailure("catalog_response_invalid");
+            return new VendorSettingsService.CliCatalogResult(models,"Claude Code --help model aliases",Instant.now().toString(),"current");
+        }
         if(!"codex".equals(client))return null;
         return codex(List.of(command,"app-server","--stdio"),project,Duration.ofSeconds(20));
     }
@@ -95,6 +110,38 @@ final class CliModelCatalog {
             if(!settled)throw new ProtocolFailure("catalog_cleanup_failed");
         }
     }
+    private static final java.util.regex.Pattern MODEL_ID=java.util.regex.Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}");
+
+    /** {@code agy models}: one {@code id<TAB>label} per model after a progress line. */
+    static List<Map<String,Object>> parseAgyModels(String stdout){
+        var models=new ArrayList<Map<String,Object>>();var seen=new HashSet<String>();
+        for(String line:stdout.split("\r?\n")){
+            int tab=line.indexOf('\t');if(tab<=0)continue;
+            String id=line.substring(0,tab).strip(),label=line.substring(tab+1).strip();
+            if(!MODEL_ID.matcher(id).matches()||!seen.add(id))continue;
+            var row=new LinkedHashMap<String,Object>();row.put("id",id);row.put("label",label.isEmpty()?id:label);models.add(row);
+            if(models.size()>=500)break;
+        }
+        return models;
+    }
+
+    /** The quoted names in the help text of {@code --model}, e.g. 'opus' or 'sonnet'. */
+    static List<Map<String,Object>> parseClaudeAliases(String help){
+        String[] lines=help.split("\r?\n");var block=new StringBuilder();boolean inside=false;
+        for(String line:lines){
+            String trimmed=line.strip();
+            if(trimmed.startsWith("--model ")||trimmed.startsWith("--model<")||trimmed.equals("--model")){inside=true;block.append(trimmed).append(' ');continue;}
+            if(inside){if(trimmed.startsWith("-"))break;block.append(trimmed).append(' ');}
+        }
+        var models=new ArrayList<Map<String,Object>>();var seen=new HashSet<String>();
+        var quoted=java.util.regex.Pattern.compile("['\"\u2018\u2019\u201c\u201d]([A-Za-z][A-Za-z0-9._-]{0,63})['\"\u2018\u2019\u201c\u201d]").matcher(block);
+        while(quoted.find()){
+            String id=quoted.group(1);if(!seen.add(id))continue;
+            var row=new LinkedHashMap<String,Object>();row.put("id",id);row.put("label",id+" (Claude Code alias for the latest model)");models.add(row);
+        }
+        return models;
+    }
+
     private static void observe(Process child,ConcurrentMap<Long,ProcessHandle> descendants){
         try(var handles=child.descendants()){handles.forEach(handle->descendants.putIfAbsent(handle.pid(),handle));}
         for(var parent:descendants.values())if(parent.isAlive())try(var handles=parent.descendants()){handles.forEach(handle->descendants.putIfAbsent(handle.pid(),handle));}
