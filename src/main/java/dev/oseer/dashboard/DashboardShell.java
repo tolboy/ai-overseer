@@ -210,8 +210,9 @@ final class DashboardShell {
             const unsettled=d=>d.state==='running'||d.state==='starting'||d.state==='no_summary';
             async function loadRun(){const generation=detailGeneration,id=detailRun;if(!id)return;
             try{const r=await fetch('/api/runs/'+encodeURIComponent(id)+(detailJob?'?job='+encodeURIComponent(detailJob):''),{cache:'no-store'});if(generation!==detailGeneration)return;if(!r.ok){el('run-detail-status').textContent=r.status===404?'{{t:shell.run_not_found}}':'{{t:shell.run_data_unavailable}}';return}
-            const d=await r.json();if(generation!==detailGeneration)return;drawDetail(d);if(unsettled(d))detailTimer=setTimeout(loadRun,2000)}
-            catch(e){if(generation===detailGeneration){el('run-detail-status').textContent='{{t:shell.cannot_reach_the_dashboard}}';detailTimer=setTimeout(loadRun,4000)}}}
+            const d=await r.json();if(generation!==detailGeneration)return;drawDetail(d);if(unsettled(d))detailTimer=setTimeout(()=>whenVisible().then(loadRun),2000)}
+            catch(e){if(generation===detailGeneration){el('run-detail-status').textContent='{{t:shell.cannot_reach_the_dashboard}}';detailTimer=setTimeout(()=>whenVisible().then(loadRun),4000)}}}
+            const whenVisible=()=>typeof oseerWhenVisible==='function'?oseerWhenVisible():Promise.resolve();
             function openRun(id,job){if(!id)return;clearTimeout(detailTimer);detailGeneration++;detailRun=id;detailJob=job||null;const box=el('run-detail');box.hidden=false;el('run-detail-steps').replaceChildren();el('run-detail-status').textContent='{{t:shell.loading}}';loadRun();box.focus({preventScroll:true});box.scrollIntoView({block:'start'})}
             el('run-detail-close').addEventListener('click',()=>{clearTimeout(detailTimer);detailGeneration++;detailRun=null;el('run-detail').hidden=true;history.replaceState(null,'','#tab-runs')});
             window.overseerOpenRun=(id,job)=>{location.hash='run/'+encodeURIComponent(id)+(job?'@'+encodeURIComponent(job):'')};

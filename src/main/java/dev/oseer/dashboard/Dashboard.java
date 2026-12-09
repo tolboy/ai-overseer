@@ -5,6 +5,7 @@ import dev.oseer.BundledResources;
 import dev.oseer.config.ConnectionService;
 import dev.oseer.config.ModelSettingsService;
 import dev.oseer.config.UserConfig;
+import dev.oseer.execution.CredentialResolver;
 import dev.oseer.execution.OsCredentialStore;
 import dev.oseer.execution.OsCredentialStores;
 import dev.oseer.process.ProcessRunner;
@@ -96,7 +97,8 @@ public final class Dashboard implements AutoCloseable {
                 project, home, token, renderedIndex, decisions, nextRun, settings,
                 analytics, connections, models, environment,
                 () -> this.launcher,
-                () -> this.server.getAddress().getPort());
+                () -> this.server.getAddress().getPort(),
+                new CredentialWarnings(new CredentialResolver(environment, vault)));
         this.server.createContext("/", router::handle);
     }
 

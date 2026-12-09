@@ -45,6 +45,8 @@ final class DashboardRouter {
     private final Supplier<RunLauncher> launcherSupplier;
     private final Supplier<Integer> portSupplier;
 
+    private final CredentialWarnings credentialWarnings;
+
     DashboardRouter(
             Path project,
             Path home,
@@ -59,6 +61,27 @@ final class DashboardRouter {
             Function<String, String> environment,
             Supplier<RunLauncher> launcherSupplier,
             Supplier<Integer> portSupplier) {
+        this(project, home, token, renderedIndexHtml, decisions, nextRun, settings, analytics, connections, models,
+                environment, launcherSupplier, portSupplier,
+                new CredentialWarnings(new dev.oseer.execution.CredentialResolver(environment)));
+    }
+
+    DashboardRouter(
+            Path project,
+            Path home,
+            String token,
+            String renderedIndexHtml,
+            Dashboard.DecisionOpener decisions,
+            NextRun nextRun,
+            SettingsEditor settings,
+            RunAnalytics analytics,
+            ConnectionService connections,
+            ModelSettingsService models,
+            Function<String, String> environment,
+            Supplier<RunLauncher> launcherSupplier,
+            Supplier<Integer> portSupplier,
+            CredentialWarnings credentialWarnings) {
+        this.credentialWarnings = credentialWarnings;
         this.project = project;
         this.home = home;
         this.token = token;
@@ -130,9 +153,11 @@ final class DashboardRouter {
             return handleLaunchPost(path, payload);
         }
         if (path.startsWith("/api/models/")) {
+            credentialWarnings.invalidate();
             var outcome = models.apply(path.substring("/api/models/".length()), payload);
             return Response.json(outcome.status(), outcome.report());
         }
+        credentialWarnings.invalidate();
         ConnectionService.Outcome outcome = connections.apply(path.substring("/api/connections/".length()), payload);
         return Response.json(outcome.status(), outcome.report());
     }
@@ -344,7 +369,7 @@ final class DashboardRouter {
 
     private Response getState() {
         try {
-            return Response.json(200, DashboardState.snapshot(project, UserConfig.load(home)));
+            return Response.json(200, DashboardState.snapshot(project, UserConfig.load(home), credentialWarnings::get));
         } catch (Exception failed) {
             LOG.debug("Dashboard state snapshot failed", failed);
             return Response.json(503, Map.of("error", "State unavailable; inspect Overseer configuration"));

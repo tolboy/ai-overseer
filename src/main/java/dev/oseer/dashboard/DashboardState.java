@@ -33,14 +33,19 @@ final class DashboardState {
     private DashboardState() {}
 
     static Map<String, Object> snapshot(Path project, UserConfig user) throws IOException {
+        return snapshot(project, user, config -> CredentialAudit.unresolved(config, new CredentialResolver()));
+    }
+
+    static Map<String, Object> snapshot(Path project, UserConfig user,
+                                        java.util.function.Function<UserConfig, List<Map<String, Object>>> credentialWarnings)
+            throws IOException {
         Map<String, Object> state = new LinkedHashMap<>();
         state.put("project", project.toAbsolutePath().normalize().toString());
         state.put("config_home", user.home().toString());
         state.put("observed_at", Instant.now().toString());
         state.put("problems", user.problems());
         try {
-            state.put("credential_warnings", CredentialAudit.unresolved(
-                    user, new CredentialResolver()));
+            state.put("credential_warnings", credentialWarnings.apply(user));
         } catch (RuntimeException unreadable) {
             state.put("credential_warnings", List.of());
         }

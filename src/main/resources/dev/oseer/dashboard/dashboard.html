@@ -144,6 +144,8 @@ nav{display:flex;flex-wrap:wrap;gap:16px;margin:20px 0}a{color:#9ee9c6}.editor d
 </main>
 <p id="problems" class="bad"></p>
 <script>
+// Polls wait while the tab is hidden: a backgrounded dashboard costs the server nothing.
+const oseerWhenVisible=()=>typeof document==='undefined'||!document.hidden?Promise.resolve():new Promise(resolve=>{const wake=()=>{if(!document.hidden){document.removeEventListener('visibilitychange',wake);resolve()}};document.addEventListener('visibilitychange',wake)});window.oseerWhenVisible=oseerWhenVisible;
 const $=id=>document.getElementById(id); let data;
 function costText(usd,unpriced){const n=Number(unpriced||0);const missing=usd==null||usd==='';const amount=missing?null:Number(usd);if(n>0&&(missing||amount===0))return '{{t:dash.cost_is_unknown}} ('+n+' {{t:dash.unpriced}})';const shown=missing?'—':'$'+amount.toFixed(amount<1?4:2);return n>0?shown+' (+'+n+' {{t:dash.unpriced}})':shown}
 function cell(tr,value){const td=document.createElement('td');td.textContent=value??'—';tr.append(td)}
@@ -231,7 +233,8 @@ function draw(){if(!data)return;drawPending();drawRuns();if(window.overseerShell
 table('attempts',rows.map(r=>{const l=r.launch,e=l?.effective;return [r.workflow_run_id+' / '+r.stage,r.role+' / '+r.profile,r.runner+(r.runner==='orca'&&!r.cost_known?' {{t:dash.cost_unknown}}':''),(r.model??(r.model_note==='agent_default'?'{{t:dash.default_agent_model}}':'{{t:dash.default}}'))+' · '+(r.effort_requested??'{{t:dash.effort_not_set}}'),l?.status==='matched'?(e?.model??'{{t:dash.not_set_2}}')+' · '+(e?.effort??'{{t:dash.effort_unknown}}'):(l?.status??'{{t:dash.unconfirmed}}'),(states[r.view_state]??r.view_state)+' / '+(r.orca_dispatch_id??'—')+(r.agent_blocked_on?' {{t:dash.did_not_start}} '+(r.agent_blocked_on==='folder_trust'?'{{t:dash.folder_trust_prompt}}':r.agent_blocked_on==='cli_update_prompt'?'{{t:dash.cli_update_prompt}}':r.agent_blocked_on)+(r.resolution?' — '+r.resolution:''):'')]}));$('empty').hidden=rows.length>0;
 $('path').textContent=data.project+' · '+data.config_home;$('problems').textContent=Object.entries(data.problems).map(([k,v])=>k+': '+v).join('; ')}
 $('filter').addEventListener('input',draw);
-async function refresh(){try{const response=await fetch('/api/state',{cache:'no-store'});if(!response.ok)throw Error('unavailable');data=await response.json();draw();$('connection').textContent='{{t:dash.data_updated}} '+new Date(data.observed_at).toLocaleTimeString();$('connection').className=''}catch(e){$('connection').textContent='{{t:dash.disconnected_showing_last_received_data}}';$('connection').className='bad'}finally{setTimeout(refresh,2000)}}refresh();
+let stateFailures=0;
+async function refresh(){try{const response=await fetch('/api/state',{cache:'no-store'});if(!response.ok)throw Error('unavailable');data=await response.json();stateFailures=0;draw();$('connection').textContent='{{t:dash.data_updated}} '+new Date(data.observed_at).toLocaleTimeString();$('connection').className=''}catch(e){$('connection').textContent='{{t:dash.disconnected_showing_last_received_data}}';$('connection').className='bad';stateFailures++}finally{setTimeout(()=>oseerWhenVisible().then(refresh),Math.min(30000,2000*2**Math.min(stateFailures,4)))}}refresh();
 (()=>{
   const panel=$('panel-planreview'), runList=$('planreview-runs'), detail=$('planreview-detail');
   const labels={
@@ -392,7 +395,7 @@ async function refresh(){try{const response=await fetch('/api/state',{cache:'no-
     }
   }
   async function refreshPlanReview(){
-    if(panel.hidden||loading)return;
+    if(panel.hidden||document.hidden||loading)return;
     loading=true;
     if(!listKey)notify('{{t:planreview.loading}}');
     try{
