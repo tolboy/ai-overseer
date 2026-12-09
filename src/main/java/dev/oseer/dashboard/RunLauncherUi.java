@@ -44,7 +44,7 @@ final class RunLauncherUi {
             <label class="check"><input type="radio" name="launch-kind" value="run"> {{t:launch.kind_run}}</label>
             </div>
             <div id="launch-do">
-            <label>{{t:launch.goal}}<textarea id="launch-goal" maxlength="8000"></textarea></label>
+            <label>{{t:launch.goal}}<textarea id="launch-goal" maxlength="8000" required aria-required="true"></textarea></label>
             <div class="launch-grid">
             <label>{{t:launch.task_id}}<input id="launch-task-id" autocomplete="off" placeholder="{{t:launch.auto}}"></label>
             <label>{{t:launch.scope}}<input id="launch-scope" autocomplete="off" placeholder="{{t:launch.from_project}}"></label>
@@ -70,6 +70,7 @@ final class RunLauncherUi {
             <div id="launch-stages"></div>
             <label class="check"><input type="checkbox" id="launch-no-orca"> {{t:launch.no_orca_gate}}</label>
             </fieldset>
+            <p class="muted" id="launch-steps-hint">{{t:launch.steps_hint}}</p>
             <button type="button" id="launch-preview">{{t:launch.preview}}</button>
             <p id="launch-status" role="status" aria-live="polite"></p>
             </form>
@@ -140,7 +141,11 @@ final class RunLauncherUi {
             let target=null,inspection=0,stages=[],plan=null,planGeneration=0,starting=false;
             let job=null,jobTimer=null,jobView=null,jobGeneration=0,jobAction=null,decisionKey=null,expiryTimer=null;
             const kind=()=>document.querySelector('input[name=launch-kind]:checked').value;
-            for(const r of document.querySelectorAll('input[name=launch-kind]'))r.addEventListener('change',()=>{g('launch-do').hidden=kind()!=='do';g('launch-run').hidden=kind()!=='run'});
+            // The goal belongs to a new goal (do) only. A browser that restores the radio after a reload
+            // fires no change event, so the panels are synced on load as well as on change.
+            function syncKind(){const k=kind();g('launch-do').hidden=k!=='do';g('launch-run').hidden=k!=='run';g('launch-goal').disabled=k!=='do';g('launch-goal').required=k==='do'}
+            for(const r of document.querySelectorAll('input[name=launch-kind]'))r.addEventListener('change',()=>{syncKind();discard()});
+            syncKind();if(typeof addEventListener==='function')addEventListener('pageshow',syncKind);
             function formChanged(e){discard();if(e.target===g('launch-project')){
             target=null;inspection++;g('launch-target').textContent='';g('launch-task').replaceChildren(new Option('{{t:launch.inspect_first}}',''))}}
             for(const type of ['input','change'])g('launch-form').addEventListener(type,formChanged);
@@ -186,8 +191,8 @@ final class RunLauncherUi {
             g('launch-confirm').disabled=!ready;
             const status=g('launch-plan-status');status.className=ready?'':'bad';
             const diagnostics=[plan.dry_run_code,plan.dry_run_reason,plan.dry_run_message].filter(Boolean);
-            status.textContent=ready?'{{t:launch.expires}} '+new Date(plan.expires_at).toLocaleTimeString():['{{t:launch.preview_failed}}',...diagnostics].join(' · ');
-            g('launch-plan').scrollIntoView({block:'start'})}
+            status.textContent=ready?'{{t:launch.next_confirm}} {{t:launch.expires}} '+new Date(plan.expires_at).toLocaleTimeString():['{{t:launch.preview_failed}}',...diagnostics].join(' · ');
+            g('launch-plan').scrollIntoView({block:'start'});if(ready&&g('launch-confirm').focus)g('launch-confirm').focus({preventScroll:true})}
             catch(e){if(generation===planGeneration){s.className='bad';s.textContent=e.message}}finally{g('launch-preview').disabled=false}});
             function canStart(){return plan?.preview_id&&plan.dry_run_exit===0&&g('launch-confirm').checked&&!starting}
             g('launch-confirm').addEventListener('change',()=>{g('launch-start').disabled=!canStart()});
