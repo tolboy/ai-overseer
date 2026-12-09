@@ -22,6 +22,8 @@ final class PipelineBoardUi {
             #board h2{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--b-muted);margin:0 0 10px;font-weight:600}
             #board .b-goal textarea{width:100%;box-sizing:border-box;min-height:92px;font:inherit;font-size:17px;padding:12px 14px;border:1px solid var(--b-line);border-radius:10px;background:transparent;color:inherit;resize:vertical}
             #board .b-row{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin-top:12px}
+            #board .b-row label{flex:0 1 auto;max-width:100%}#board .b-row input:not([type=checkbox]){width:100%;box-sizing:border-box}
+            #board #board-project{width:min(520px,100%)}
             #board label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--b-muted)}
             #board input,#board select{font:inherit;font-size:14px;color:inherit;background:var(--b-card);border:1px solid var(--b-line);border-radius:8px;padding:6px 8px;min-width:0}
             #board details summary{cursor:pointer;color:var(--b-muted);font-size:13px;margin-top:10px}
@@ -79,7 +81,7 @@ final class PipelineBoardUi {
             <div class="b-card b-goal"><h2>New run</h2>
             <label for="board-goal" class="b-sr">What should be done?</label>
             <textarea id="board-goal" placeholder="What should be done? e.g. Add a settings page with a dark mode switch"></textarea>
-            <div class="b-row"><label>Project<input id="board-project" spellcheck="false" size="40"></label></div>
+            <div class="b-row"><label>Project<input id="board-project" spellcheck="false"></label></div>
             <details><summary>Options</summary><div class="b-row">
             <label>Scope<input id="board-scope" placeholder="src/**, docs/**" size="28"></label>
             <label>Risk<select id="board-risk"><option value="">auto</option><option>low</option><option>medium</option><option>high</option></select></label>
