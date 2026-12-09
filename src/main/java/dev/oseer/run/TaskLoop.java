@@ -359,6 +359,13 @@ public final class TaskLoop {
         return RunFailurePolicy.isAboutTheWork(reason);
     }
 
+    /** {@link HostDesktopBlock#classify}, for tests outside this package. */
+    public static Map<String, Object> hostDesktopBlock(dev.oseer.role.RoleRunner.Outcome outcome,
+                                                       Map<String, Object> summary,
+                                                       boolean candidatePresent) {
+        return HostDesktopBlock.classify(outcome, summary, candidatePresent);
+    }
+
     public static String reasonForContinuation(Map<String, Object> prior) {
         return RunFailurePolicy.reasonForContinuation(prior);
     }

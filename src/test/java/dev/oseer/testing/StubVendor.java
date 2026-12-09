@@ -185,6 +185,32 @@ public final class StubVendor {
             // result the gate looks for, and a `src/rev.txt` carrying the call count, so two
             // dispatches leave two different source fingerprints. It models a resume whose
             // re-dispatched implementer moves the tree out from under a carried review.
+            // A writer whose tree is done but whose sandbox has no desktop: the screen-capture
+            // test it ran fails there, so it reports blocked. The other mode is a writer that
+            // is blocked by its own build, which must stay a writer failure.
+            case "impl-desktop-blocked", "impl-build-blocked" -> {
+                Path src = Path.of("src");
+                Files.createDirectories(src);
+                Files.writeString(src.resolve("result.txt"), "ok", StandardCharsets.UTF_8);
+                String counterPath = flag(args, "--counter");
+                if (counterPath != null) {
+                    Path counter = Path.of(counterPath);
+                    int seen = Files.isRegularFile(counter)
+                            ? Integer.parseInt(Files.readString(counter).strip()) : 0;
+                    Files.writeString(counter, String.valueOf(seen + 1), StandardCharsets.UTF_8);
+                }
+                String summary = "impl-desktop-blocked".equals(mode)
+                        ? "Created src/result.txt. 41 tests passed, 0 failed in the unit suite. "
+                            + "ScreenCaptureTest fails: BitBlt returned Win32 error 6 (invalid handle) "
+                            + "because this sandbox has no interactive desktop."
+                        : "Created src/result.txt. The build fails: cannot find symbol Widget.";
+                System.out.println(dev.oseer.json.Json.write(java.util.Map.of("structuredOutput",
+                        java.util.Map.of("role", "implementer", "task_id", "hello", "status", "blocked",
+                                "summary", summary, "files_changed", List.of("src/result.txt"),
+                                "remaining_risks", "impl-desktop-blocked".equals(mode)
+                                        ? List.of("Screen capture needs the host desktop session")
+                                        : List.of()))));
+            }
             case "impl-grows" -> {
                 Path src = Path.of("src");
                 Files.createDirectories(src);
