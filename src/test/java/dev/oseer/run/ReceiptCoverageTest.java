@@ -10,7 +10,7 @@ import java.util.Map;
 public final class ReceiptCoverageTest implements Suite {
     @Override public String name() { return "receipt-coverage"; }
 
-    @Override public void run(Check check) {
+    @Override public void run(Check check) throws Exception {
         check.that("an earlier failed subtask is not a passing dispatch",
                 !KeptWriterTree.dispatched(List.of(
                         Map.of("step", "implementer", "stage", "implement", "ok", false,
@@ -138,5 +138,55 @@ public final class ReceiptCoverageTest implements Suite {
                 java.util.List.of("anthropic"), reusedSummary.get("writer_vendors"));
         check.that("reused generic writer keeps provenance unknown",
                 !reusedWriters.readersAvoid().known());
+
+        // Writer failover across two attempts records every attempted developer.
+        java.util.Map<String, Object> failoverSummary = new java.util.LinkedHashMap<>();
+        CandidateWriters failoverWriters = new CandidateWriters(java.nio.file.Path.of("."), "r4", null, "base",
+                failoverSummary);
+        failoverWriters.recordWriterOutcome(new dev.oseer.role.RoleRunner.Outcome(true, "ok", "implementer",
+                "anth-impl", "anthropic", java.util.Map.of(), null,
+                java.util.Map.of("read_only", false, "vendor_attempts", java.util.List.of(
+                        java.util.Map.of("profile", "codex-impl", "vendor", "openai", "model_requested", "gpt-6-sol"),
+                        java.util.Map.of("profile", "anth-impl", "vendor", "anthropic", "model_requested", "opus")))));
+        check.eq("failover writer records both attempted developers",
+                java.util.List.of("anthropic", "openai"), failoverSummary.get("writer_vendors"));
+
+        // KeptWriterTree.writerWorkProblem refuses a continuation when a policy edit turned an
+        // earlier stage from reviewer into implementer.
+        java.nio.file.Path tempHome = java.nio.file.Files.createTempDirectory("oseer-rc-policy-");
+        java.nio.file.Files.writeString(tempHome.resolve("policy.yaml"), """
+                version: 1
+                roles:
+                  implementer: { profiles: [impl], strategy: first, require_independent_vendor: false }
+                  reviewer: { profiles: [rev], strategy: first, require_independent_vendor: true }
+                review: { required_for_risk: [medium, high] }
+                workflow:
+                  stages:
+                    - { stage: first, run: role, role: implementer, on_fail: stop }
+                    - { stage: second, run: role, role: implementer, on_fail: stop }
+                    - { stage: gates, run: machine_gates, on_fail: stop }
+                """);
+        dev.oseer.config.UserConfig editedUser = dev.oseer.config.UserConfig.load(tempHome);
+        dev.oseer.config.TaskSpec.ResolvedTask task = dev.oseer.config.TaskSpec.parse("""
+                version: 1
+                id: t
+                goal: g
+                risk: low
+                scope: [src]
+                acceptance: ['echo ok']
+                """, "t.yaml").resolve(dev.oseer.config.ProjectConfig.parse("""
+                version: 1
+                project: p
+                base_ref: HEAD
+                checks: { fast: ['echo ok'] }
+                """, "project.yaml"), "t.yaml");
+        java.util.Map<String, Object> priorWithReviewerAtFirst = java.util.Map.of(
+                "environment_block", java.util.Map.of("stage", "second"),
+                "steps", java.util.List.of(
+                        java.util.Map.of("step", "reviewer", "stage", "first", "ok", true),
+                        java.util.Map.of("step", "implementer", "stage", "second", "ok", false)));
+        check.that("policy edit changing earlier stage from reviewer to implementer refuses kept tree",
+                KeptWriterTree.writerWorkProblem(priorWithReviewerAtFirst,
+                        editedUser.policy().workflow(), editedUser, task) != null);
     }
 }

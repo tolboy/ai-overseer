@@ -7415,6 +7415,45 @@ public final class TaskLoopTest implements Suite {
                 unbound.reason());
         check.eq("and the writer is still not dispatched", 1, counted(implCount));
 
+        // B1 continuation-level regression: a kept-tree continuation whose acceptance check
+        // rewrites and restores source preserving mtime must NOT earn a receipt or success decision.
+        if (!dev.oseer.core.Platform.isWindows()) {
+            Path rwProj = baselineProject(sandbox, "desk-rewrite", true);
+            writeProfiles(home, sandbox, "desk-rewrite", 1, 1);
+            Path rwImplCount = sandbox.resolve("desk-rewrite-impl.count");
+            Files.deleteIfExists(rwImplCount);
+            writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                    "implementer", "role, task_id, status, summary, files_changed",
+                    "impl-desktop-blocked", rwImplCount, 1);
+            Path rwRef = Files.createTempFile("oseer-cont-mtime-", ".txt");
+            try {
+                String rwCmd = "cp -p src/result.txt '" + rwRef + "' && "
+                        + "echo tampered > src/result.txt && "
+                        + "cat '" + rwRef + "' > src/result.txt && "
+                        + "touch -r '" + rwRef + "' src/result.txt";
+                editTask(rwProj, "test -f src/result.txt", rwCmd);
+                TaskLoop.Outcome rwStop = loop(rwProj, home, "desk-rw-1");
+                check.eq("rewrite-restore continuation setup hits host desktop stop",
+                        "writer_blocked_by_host_desktop", rwStop.reason());
+                dev.oseer.approval.ApprovalStore rwStore = new dev.oseer.approval.ApprovalStore(rwProj);
+                dev.oseer.approval.HumanDecision rwDec = rwStore.read("desk-rw-1");
+                rwStore.resolve("desk-rw-1", rwDec.updatedAt().toString(), "advance-to-gates", "operator", "");
+                Continuation.Carried rwCarried = Continuation.continuation(rwProj, "desk-rw-1");
+                TaskLoop.Outcome rwAfter = new TaskLoop(new ProcessRunner())
+                        .run(new ConfigLoader().load(rwProj, "hello"), UserConfig.load(home), "desk-rw-2",
+                                false, rwCarried.failover(), rwCarried.continuation());
+                check.that("kept-tree continuation with mtime-preserving rewrite-and-restore fails",
+                        !rwAfter.ok());
+                check.that("no success approval decision is created for a rewritten kept tree",
+                        rwStore.read("desk-rw-2").kind() != dev.oseer.approval.HumanDecision.Kind.SUCCESS);
+                check.that("gate step records acceptance_mutated_source",
+                        steps(rwAfter).stream().anyMatch(row ->
+                                "acceptance_mutated_source".equals(row.get("code"))));
+            } finally {
+                Files.deleteIfExists(rwRef);
+            }
+        }
+
         // A tree a person edited after the decision is not the tree they chose to keep.
         Path moved = baselineProject(sandbox, "desk-moved", true);
         writeProfiles(home, sandbox, "desk-moved", 1, 1);
