@@ -110,7 +110,7 @@ final class PipelineBoardUi {
             let d={};try{d=await r.json()}catch(e){}if(!r.ok){const e=new Error(d.message||d.error||('HTTP '+r.status));e.code=d.code||d.error;throw e}return d}
             const state={stages:[],chosen:{},preview:null,generation:0};
             const hue=s=>{let h=0;for(const c of String(s||''))h=(h*31+c.charCodeAt(0))%360;return h};
-            function fresh(stage){return {order:(stage.slots||[]).map(s=>s.profile),model:{},effort:{}}}
+            function fresh(stage){return {order:(stage.slots||[]).map(s=>s.profile),model:{},effort:{},orderEdited:false}}
             function slotOf(stage,profile){for(const x of stage.slots||[])if(x.profile===profile)return x;return null}
             function primary(stage){const c=state.chosen[stage.stage];return c?slotOf(stage,c.order[0]):null}
             function modelFor(stage,slot){const c=state.chosen[stage.stage];return (c&&c.model[slot.profile])||slot.model||''}
@@ -124,10 +124,11 @@ final class PipelineBoardUi {
             const a=state.stages.find(s=>s.stage===src.stage),b=state.stages.find(s=>s.stage===dst.stage);
             return !!a&&!!b&&a.role==='reviewer'&&b.role==='reviewer'&&src.index===0&&dst.index===0}
             function drop(src,dst){if(!canDrop(src,dst))return;const a=state.chosen[src.stage],b=state.chosen[dst.stage];
-            if(src.stage===dst.stage){const o=a.order;[o[0],o[src.index]]=[o[src.index],o[0]]}
+            if(src.stage===dst.stage){const o=a.order;[o[0],o[src.index]]=[o[src.index],o[0]];a.orderEdited=true}
             else{const pa=a.order[0],pb=b.order[0];
             a.order=[pb,...a.order.slice(1).filter(p=>p!==pb)];b.order=[pa,...b.order.slice(1).filter(p=>p!==pa)];
             if(!a.order.includes(pa))a.order.push(pa);if(!b.order.includes(pb))b.order.push(pb);
+            a.orderEdited=true;b.orderEdited=true;
             // A model or effort picked for a profile follows that profile to its new stage.
             for(const k of ['model','effort']){const va=a[k][pa],vb=b[k][pb];delete a[k][pa];delete b[k][pb];if(vb!==undefined)a[k][pb]=vb;if(va!==undefined)b[k][pa]=va}}
             invalidate();render()}
@@ -146,6 +147,7 @@ final class PipelineBoardUi {
             const badges=el('div','b-badges');if(slot.verified===false)badges.append(el('span','b-badge','unverified'));
             if(slot.eligible===false&&slot.rejected)badges.append(el('span','b-badge','not eligible: '+slot.rejected));
             if(slot.model_stale)badges.append(el('span','b-badge b-warn','saved model not listed'));
+            if(slot.model_hint&&isPrimary)badges.append(el('span','b-badge',slot.model_hint));
             if(slot.catalog==='unavailable'&&isPrimary)badges.append(el('span','b-badge','model list unavailable'));
             if(slot.catalog==='cached'&&isPrimary)badges.append(el('span','b-badge','cached model list'));
             if(!slot.can_set_model&&isPrimary){const f=el('span','b-badge','model fixed');if(slot.model_note)f.title=slot.model_note;badges.append(f)}
@@ -189,7 +191,9 @@ final class PipelineBoardUi {
             const picked=state.chosen[stage.stage]&&state.chosen[stage.stage].model[s.profile];
             if(picked&&s.can_set_model)p.model[stage.stage]=picked;
             const effort=state.chosen[stage.stage]&&state.chosen[stage.stage].effort[s.profile];
-            if(effort)p.effort[stage.stage]=effort}return p}
+            if(effort)p.effort[stage.stage]=effort;
+            // The edit was made on this slot. Pin that profile so it cannot land on another.
+            if((picked&&s.can_set_model)||effort)p.use[stage.stage]=s.profile}return p}
             function showResult(d){const body=$('board-result-body');body.replaceChildren();$('board-result').hidden=false;
             if((d.command||[]).length)body.append(el('code',null,d.command.join(' ')));
             const want=params();const rows=d.cast||[];
@@ -211,15 +215,23 @@ final class PipelineBoardUi {
             $('board-reset').addEventListener('click',()=>{for(const s of state.stages)state.chosen[s.stage]=fresh(s);invalidate();render()});
             for(const id of ['board-goal','board-project','board-scope','board-risk','board-in-place'])$(id).addEventListener('input',invalidate);
             async function load(){try{const r=await fetch('/api/pipeline',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);const d=await r.json();
-            state.stages=d.stages||[];const next={};
+            state.stages=d.stages||[];const next={};let lineupMoved=false;
             for(const s of state.stages){if(s.kind!=='role')continue;const known=new Set((s.slots||[]).map(x=>x.profile));
             const prior=state.chosen[s.stage];if(!prior){next[s.stage]=fresh(s);continue}
             // Drop profiles the pipeline no longer offers, and append any new slot.
+            // An order the person never moved follows the server, so a new default is not pinned.
             const order=(prior.order||[]).filter(p=>known.has(p));
             for(const slot of s.slots||[])if(!order.includes(slot.profile))order.push(slot.profile);
-            const model={},effort={};for(const p of order){if(prior.model&&prior.model[p]!=null)model[p]=prior.model[p];if(prior.effort&&prior.effort[p]!=null)effort[p]=prior.effort[p]}
-            next[s.stage]=order.length?{order,model,effort}:fresh(s)}
-            state.chosen=next;if(!$('board-project').value&&d.project)$('board-project').value=d.project;render()}
+            const kept=prior.orderEdited?order:(fresh(s).order||[]).slice();
+            const model={},effort={};for(const p of kept){if(prior.model&&prior.model[p]!=null)model[p]=prior.model[p];if(prior.effort&&prior.effort[p]!=null)effort[p]=prior.effort[p]}
+            const chosen=kept.length?{order:kept,model,effort,orderEdited:!!prior.orderEdited}:fresh(s);
+            const primaryOf=c=>c&&c.order&&c.order[0];
+            const before=[s.stage,primaryOf(prior),prior.model&&prior.model[primaryOf(prior)],prior.effort&&prior.effort[primaryOf(prior)]].join('|');
+            const after=[s.stage,primaryOf(chosen),chosen.model[primaryOf(chosen)],chosen.effort[primaryOf(chosen)]].join('|');
+            if(before!==after)lineupMoved=true;
+            next[s.stage]=chosen}
+            state.chosen=next;if(lineupMoved){state.preview=null;$('board-start').disabled=true}
+            if(!$('board-project').value&&d.project)$('board-project').value=d.project;render()}
             catch(e){$('board-pipeline').replaceChildren(el('p','b-cap','The pipeline is unavailable: '+e.message))}}
             function pill(j){const s=String(j.state||'');if(j.waiting||s==='waiting'||s==='awaiting_decision')return {cls:'waiting',text:'needs you'};
             if(s==='running'||s==='starting')return {cls:'running',text:'running'};if(['done','landed','finished','completed','succeeded'].includes(s))return {cls:'done',text:s};
@@ -237,8 +249,8 @@ final class PipelineBoardUi {
             catch(e){status(e.message,true);b.disabled=false}});return b}
             async function fetchJobsOnce(pushed){try{drawJobs(pushed||await (await fetch('/api/launch/jobs',{cache:'no-store'})).json())}catch(e){}}
             function pollJobs(){const wait=window.oseerEvents?window.oseerEvents.wait('jobs',3000,30000):new Promise(r=>setTimeout(r,3000));wait.then(()=>fetchJobsOnce().then(pollJobs))}
-            window.addEventListener('oseer:connections-changed',load);
-            window.addEventListener('oseer:config-saved',load);
+            document.addEventListener('oseer:connections-changed',load);
+            document.addEventListener('oseer:config-saved',load);
             load();fetchJobsOnce();pollJobs();window.oseerBoardReload=load})();
             """;
 }

@@ -359,34 +359,6 @@ public final class TaskLoop {
         return RunFailurePolicy.isAboutTheWork(reason);
     }
 
-    /**
-     * The current source fingerprint against the decision that asked to keep the tree.
-     * An unreadable fingerprint or decision is a move: the tree cannot be proven the same.
-     *
-     * @return true when the continuation must stop as {@code kept_writer_tree_changed}
-     */
-    private static boolean keptWriterTreeMoved(Path root, dev.oseer.git.GitRepository git,
-                                               String diffBaseCommit, Continuation carried,
-                                               Map<String, Object> summary) {
-        String current;
-        try {
-            current = git.sourceFingerprint(diffBaseCommit);
-        } catch (Exception unreadable) {
-            current = null;
-        }
-        String expected;
-        try {
-            expected = new ApprovalStore(root).read(carried.fromRunId()).candidateFingerprint();
-        } catch (Exception unreadable) {
-            expected = null;
-        }
-        if (current != null) summary.put("candidate_fingerprint", current);
-        if (current != null && current.equals(expected)) return false;
-        summary.put("kept_writer_tree", Map.of("from_run", String.valueOf(carried.fromRunId()),
-                "refused", "the worktree changed since the advance-to-gates decision"));
-        return true;
-    }
-
     /** {@link HostDesktopBlock#classify}, for tests outside this package. */
     public static Map<String, Object> hostDesktopBlock(dev.oseer.role.RoleRunner.Outcome outcome,
                                                        Map<String, Object> summary,
@@ -529,11 +501,24 @@ public final class TaskLoop {
                 dryRun, prior, carried, diffBaseCommit, configSnapshot, contractHash,
                 overlay, authorizedFailover, reviewByRisk, callPlan, budget, steps);
 
-        // advance-to-gates keeps one tree. Compared here, before preflight, model checks,
-        // readiness, the baseline or any vendor work, so a moved tree stops cold.
-        if (!dryRun && carried.writerKept()
-                && keptWriterTreeMoved(root, git, diffBaseCommit, carried, summary)) {
-            return settlement.stop(ledger, summary, "kept_writer_tree_changed", steps, 0, budget);
+        // advance-to-gates keeps one tree. The whole binding is compared here, before
+        // preflight, model checks, readiness, the baseline or any vendor work, including
+        // when the writer stage itself will be skipped. Consuming the authorization checks again.
+        if (!dryRun && carried.writerKept()) {
+            String fingerprint;
+            try {
+                fingerprint = git.sourceFingerprint(diffBaseCommit);
+            } catch (Exception unreadable) {
+                fingerprint = null;
+            }
+            if (fingerprint != null) summary.put("candidate_fingerprint", fingerprint);
+            String refused = KeptWriterTree.refusal(root, carried, summary, fingerprint,
+                    workflow, user, task);
+            if (refused != null) {
+                summary.put("kept_writer_tree", Map.of("from_run", String.valueOf(carried.fromRunId()),
+                        "refused", refused));
+                return settlement.stop(ledger, summary, "kept_writer_tree_changed", steps, 0, budget);
+            }
         }
 
         boolean selectModels = !dryRun && config.taskRouting() != null

@@ -17,24 +17,29 @@ import java.util.regex.Pattern;
  * baseline gate ran the same suite on the host and passed. That is an environment stop,
  * not a verdict on the work, and another writer call would hit the same wall.
  *
- * <p>Deliberately narrow. At least one clause must name both a host-desktop cause and a
- * failure, and every clause that names a failure must also name that cause. The baseline
- * gate must have passed, and the tree must hold a change. A green reused baseline counts:
- * that receipt is a checksum-verified host run on the same fingerprint and contract, the
- * same proof as running the suite again. Anything else, including an account that was
- * truncated before it was stored, stays a writer failure and is handled as before.</p>
+ * <p>Deliberately narrow. The cause has to be the environment (a capture API, a Win32
+ * handle, a missing display or desktop session), not the name of a screenshot test.
+ * At least one clause must name both that cause and a failure, and every clause that
+ * names a failure — including one recorded in {@code commands_run} — must also name
+ * that cause. The baseline gate must have passed, and the tree must hold a change. A
+ * green reused baseline counts: that receipt is a checksum-verified host run on the
+ * same fingerprint and contract, the same proof as running the suite again. Anything
+ * else, including an account that was truncated before it was stored, stays a writer
+ * failure and is handled as before.</p>
  */
 final class HostDesktopBlock {
     private HostDesktopBlock() {}
 
     static final String REASON = HumanDecision.WRITER_BLOCKED_BY_HOST_DESKTOP;
 
+    /** Environmental causes only. A test named "screenshot" or "screen capture" is not one. */
     private static final Pattern DESKTOP = Pattern.compile(
-            "screen[ -]?capture|screen[ -]?shot|bitblt|copyfromscreen|createscreencapture"
+            "bitblt|copyfromscreen|createscreencapture"
                     + "|win32 error 6\\b|\\berror[ _]?(code )?6\\b|invalid[ _]handle|error_invalid_handle"
                     + "|\\bgetdc\\b|\\bgdi\\b|headless|awtexception|java\\.awt\\.robot|interactive desktop"
-                    + "|no desktop|desktop session|session 0|no display|cannot open display"
-                    + "|display (is )?not set|\\$display|xvfb|window station",
+                    + "|no desktop|desktop unavailable|desktop session|session 0|no display|cannot open display"
+                    + "|display (is )?not set|\\$display|xvfb|window station"
+                    + "|screen[ -]?capture[^\\n.]{0,48}(unavailable|not supported|unsupported)",
             Pattern.CASE_INSENSITIVE);
 
     private static final Pattern FAILURE = Pattern.compile(
@@ -79,6 +84,12 @@ final class HostDesktopBlock {
         if (account.get("remaining_risks") instanceof List<?> risks) {
             for (Object risk : risks) addClauses(clauses, risk);
         }
+        // A command the account ran is evidence too. A failing check it names that is not
+        // a desktop cause means the stop was not "only the desktop".
+        addCommands(clauses, account.get("commands_run"));
+        if (outcome.details() != null && outcome.details().get("commands_run") != account.get("commands_run")) {
+            addCommands(clauses, outcome.details().get("commands_run"));
+        }
         List<String> desktop = new ArrayList<>();
         for (String clause : clauses) {
             boolean names = DESKTOP.matcher(clause).find();
@@ -102,6 +113,14 @@ final class HostDesktopBlock {
         evidence.put("options", "advance-to-gates keeps this tree and runs the machine gates and the "
                 + "readers on the host without paying the writer again; retry dispatches the writer again");
         return evidence;
+    }
+
+    private static void addCommands(List<String> into, Object commands) {
+        if (commands instanceof String text) {
+            addClauses(into, text);
+        } else if (commands instanceof List<?> list) {
+            for (Object command : list) addClauses(into, command);
+        }
     }
 
     private static void addClauses(List<String> into, Object text) {

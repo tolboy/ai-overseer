@@ -374,6 +374,93 @@ public final class RunOverrideTest implements Suite {
         check.that("and a gpt model does not",
                 RunOverride.fromArgs(new String[] {"--model", "review=gpt-4o"}).problem("review", agy, Map.of())
                         .contains("openai"));
+
+        Profile local = Profile.parse("""
+                version: 1
+                profile: local-claude
+                role: reviewer
+                vendor: claude
+                model: opus
+                runner: local
+                endpoint: http://127.0.0.1:11434/v1/chat/completions
+                """, "local-claude.yaml");
+        Profile orca = Profile.parse("""
+                version: 1
+                profile: orca-claude
+                role: reviewer
+                vendor: claude
+                model: opus
+                command: claude
+                runner: orca
+                prompt_delivery: workspace_file
+                read_only: true
+                verification:
+                  verified_on: "2026-09-01"
+                """, "orca-claude.yaml");
+        check.that("a local profile can take a model from its own developer",
+                RunOverride.modelReaches(local, "claude-opus"));
+        check.that("an orca profile can too", RunOverride.modelReaches(orca, "claude-sonnet-4"));
+        String localCross = RunOverride.fromArgs(new String[] {"--model", "review=openai/gpt-4o"})
+                .problem("review", local, Map.of());
+        check.contains("a qualified OpenAI model conflicts with a local anthropic profile", localCross, "openai");
+        check.contains("and names the local profile developer", localCross, "anthropic");
+        String orcaCross = RunOverride.fromArgs(new String[] {"--model", "review=openai/gpt-4o"})
+                .problem("review", orca, Map.of());
+        check.contains("the same conflict applies to an orca profile", orcaCross, "openai");
+        check.that("and the model does not reach either runner",
+                !RunOverride.modelReaches(local, "openai/gpt-4o")
+                        && !RunOverride.modelReaches(orca, "openai/gpt-4o"));
+        check.that("API profiles stay fully refused", !RunOverride.modelReaches(api, "claude-opus"));
+        check.that("OpenCode profiles stay fully refused", !RunOverride.modelReaches(opencode, "glm-6"));
+
+        Profile minimax = Profile.parse("""
+                version: 1
+                profile: minimax-review
+                role: reviewer
+                vendor: minimax
+                command: minimax
+                args: ["--model", "{{model}}"]
+                read_only: true
+                """, "minimax-review.yaml");
+        check.eq("minimax/minimax-m2 reaches a minimax profile", null,
+                RunOverride.fromArgs(new String[] {"--model", "review=minimax/minimax-m2"})
+                        .problem("review", minimax, Map.of()));
+        check.contains("and conflicts with an anthropic profile",
+                RunOverride.fromArgs(new String[] {"--model", "review=minimax/minimax-m2"})
+                        .problem("review", carries, Map.of()), "minimax");
+        Profile grok = Profile.parse("""
+                version: 1
+                profile: grok-review
+                role: reviewer
+                vendor: grok
+                command: grok
+                args: ["--model", "{{model}}"]
+                read_only: true
+                """, "grok-review.yaml");
+        check.eq("xai/ maps to x-ai and reaches a grok profile", null,
+                RunOverride.fromArgs(new String[] {"--model", "review=xai/grok-4"})
+                        .problem("review", grok, Map.of()));
+        Profile zai = Profile.parse("""
+                version: 1
+                profile: zai-review
+                role: reviewer
+                vendor: z-ai
+                command: zai
+                args: ["--model", "{{model}}"]
+                read_only: true
+                """, "zai-review.yaml");
+        check.eq("zhipu/ maps to z-ai", null,
+                RunOverride.fromArgs(new String[] {"--model", "review=zhipu/glm-4.6"})
+                        .problem("review", zai, Map.of()));
+        check.eq("an unknown qualifier is not guessed from the leaf", null,
+                RunOverride.fromArgs(new String[] {"--model", "review=acme/sonnet-fast"})
+                        .problem("review", carries, Map.of()));
+        check.eq("an unqualified sonnet id stays anthropic", null,
+                RunOverride.fromArgs(new String[] {"--model", "review=sonnet-fast"})
+                        .problem("review", carries, Map.of()));
+        check.contains("a qualified openai/gpt-oss id uses the qualifier",
+                RunOverride.fromArgs(new String[] {"--model", "review=openai/gpt-oss-120b"})
+                        .problem("review", carries, Map.of()), "openai");
     }
 
 

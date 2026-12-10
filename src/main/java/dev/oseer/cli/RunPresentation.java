@@ -31,7 +31,8 @@ public final class RunPresentation {
                 "decision_reason", "decision_options", "decision_updated_at", "failover_pending")) {
             report.put(field, summary.get(field));
         }
-        for (String field : List.of("corpus_status", "corpus_undelivered", "corpus_reason", "tree_safe_to_delete")) {
+        for (String field : List.of("corpus_status", "corpus_undelivered", "corpus_reason", "tree_safe_to_delete",
+                "would_stop", "cast", "skipped_stages")) {
             Object value = summary.get(field);
             if (value != null) report.put(field, value);
         }

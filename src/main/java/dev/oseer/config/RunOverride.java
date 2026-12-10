@@ -269,12 +269,11 @@ public final class RunOverride {
      * only through {@code {{model}}} in its args, and only when that model is the profile's
      * own developer. API and OpenCode pin the model inside the verification fingerprint, so
      * a per-run model fails dispatch and can change the developer on a gateway. Orca and
-     * local still carry the model they were given.
+     * local still carry the model they were given, and the same developer check applies.
      */
     public static boolean modelReaches(Profile profile, String model) {
         if (profile == null || model == null || !MODEL_ID.matcher(model).matches()) return false;
         if (!modelChannelOpen(profile)) return false;
-        if ("orca".equals(profile.runner()) || "local".equals(profile.runner())) return true;
         return !developerConflicts(profile, model);
     }
 
@@ -320,14 +319,49 @@ public final class RunOverride {
         return "--model " + stage + "=" + model + " cannot reach the vendor: " + why;
     }
 
-    /** Known model developer, or null when the id does not name one. Leaf after the last slash. */
+    /**
+     * Known model developer, or null when the id does not name one.
+     * A qualified id ({@code vendor/model}) uses the qualifier and does not guess from the
+     * leaf. An unqualified id falls back to the leaf prefix.
+     */
     static String modelDeveloper(String model) {
         if (model == null || model.isBlank()) return null;
-        String leaf = model;
-        int slash = leaf.lastIndexOf('/');
-        if (slash >= 0 && slash < leaf.length() - 1) leaf = leaf.substring(slash + 1);
-        String id = leaf.toLowerCase(Locale.ROOT);
-        // Open weights: not OpenAI, so a gateway profile may carry them without a developer change.
+        String id = model.trim();
+        int slash = id.indexOf('/');
+        if (slash > 0 && slash < id.length() - 1) {
+            return knownDeveloper(id.substring(0, slash));
+        }
+        return developerOfLeaf(id.toLowerCase(Locale.ROOT));
+    }
+
+    /** Profile developer when it is one this check knows, otherwise null (unknown is not a conflict). */
+    static String profileDeveloper(Profile profile) {
+        if (profile == null || profile.modelVendor() == null) return null;
+        return knownDeveloper(profile.modelVendor());
+    }
+
+    /**
+     * A developer this check knows how to compare. Anything else, including an unknown
+     * qualifier, is null so it cannot invent a conflict or hide one by reading the leaf.
+     */
+    private static String knownDeveloper(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        String id = raw.trim().toLowerCase(Locale.ROOT);
+        if ("antigravity".equals(id) || "agy".equals(id)) return "google";
+        if ("zhipu".equals(id)) return "z-ai";
+        String canonical = Profile.canonicalVendor(id);
+        if (canonical == null) return null;
+        canonical = canonical.toLowerCase(Locale.ROOT);
+        if ("zhipu".equals(canonical)) return "z-ai";
+        return switch (canonical) {
+            case "openai", "anthropic", "x-ai", "google", "deepseek", "z-ai",
+                    "minimax", "qwen", "meta-llama", "mistralai" -> canonical;
+            default -> null;
+        };
+    }
+
+    /** Unqualified leaf. Open weights are not OpenAI. */
+    private static String developerOfLeaf(String id) {
         if (id.startsWith("gpt-oss")) return null;
         if (id.startsWith("claude") || id.startsWith("opus") || id.startsWith("sonnet") || id.startsWith("haiku")) {
             return "anthropic";
@@ -338,18 +372,6 @@ public final class RunOverride {
         if (id.startsWith("deepseek")) return "deepseek";
         if (id.startsWith("glm")) return "z-ai";
         return null;
-    }
-
-    /** Profile developer when it is one this check knows, otherwise null (unknown is not a conflict). */
-    static String profileDeveloper(Profile profile) {
-        if (profile == null || profile.modelVendor() == null) return null;
-        String raw = profile.modelVendor().trim().toLowerCase(Locale.ROOT);
-        if ("antigravity".equals(raw) || "agy".equals(raw)) return "google";
-        String canonical = Profile.canonicalVendor(raw);
-        return switch (canonical == null ? "" : canonical) {
-            case "openai", "anthropic", "x-ai", "google", "deepseek", "z-ai" -> canonical;
-            default -> null;
-        };
     }
 
     private static boolean developerConflicts(Profile profile, String model) {

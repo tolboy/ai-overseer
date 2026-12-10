@@ -1,6 +1,5 @@
 package dev.oseer.run;
 
-import dev.oseer.approval.ApprovalStore;
 import dev.oseer.approval.HumanDecision;
 import dev.oseer.config.ConfigLoader;
 import dev.oseer.config.TaskSpec;
@@ -8,21 +7,18 @@ import dev.oseer.config.UserConfig;
 import dev.oseer.config.Workflow;
 import dev.oseer.core.Maps;
 import dev.oseer.core.Preconditions;
-import dev.oseer.json.Json;
 import dev.oseer.ledger.EvidenceLedger;
 import dev.oseer.role.RoleContract;
 import dev.oseer.role.RoleResolver;
 import dev.oseer.role.RoleRunner;
 import dev.oseer.run.TaskLoop.Continuation;
 
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 
 import static dev.oseer.run.WorkflowAdmission.judgesCandidate;
@@ -244,26 +240,19 @@ final class WorkflowEngine {
     }
 
     /**
-     * Writer work still owed after this stop. A failing subtask that is not the last one,
-     * or any stage that sits before the last implementer when the workflow has more than
-     * one, must stay an ordinary writer failure.
+     * Writer work still owed after this stop. Every planned subtask of the stopped writer
+     * must have been dispatched, the failing one being the last, and a repair row without
+     * a subtask index does not count as that dispatch. Only a later implementer this plan
+     * will actually run suppresses the offer. A writer we cannot place fails closed.
      */
     private boolean writerWorkRemains(Workflow.Stage stage) {
-        if (!steps.isEmpty()) {
-            Map<String, Object> last = steps.getLast();
-            if (last.get("subtask_index") instanceof Number index
-                    && last.get("subtasks_total") instanceof Number total
-                    && index.longValue() < total.longValue()) {
-                return true;
-            }
+        Workflow.Stage writer = stage;
+        if (stage.kind() != Workflow.Kind.ROLE || !"implementer".equals(stage.role())) {
+            writer = writerStageOf(stage.fixWith());
         }
-        List<Workflow.Stage> writers = workflow.stagesFor("implementer");
-        if (writers.size() <= 1) return false;
-        int lastAt = workflow.stages().indexOf(writers.get(writers.size() - 1));
-        int stageAt = workflow.stages().indexOf(stage);
-        // A stage we cannot place fails closed: do not offer advance-to-gates.
-        if (lastAt < 0 || stageAt < 0) return true;
-        return stageAt < lastAt;
+        if (writer == null || workflow.stages().indexOf(writer) < 0) return true;
+        if (!KeptWriterTree.dispatched(steps, writer.name(), task.subtasks().size())) return true;
+        return KeptWriterTree.laterActiveWriter(workflow, writer, user, task);
     }
 
     /**
@@ -317,43 +306,13 @@ final class WorkflowEngine {
         return row;
     }
 
-    /** Why this run may not keep the prior writer's tree, or null when the binding holds. */
+    /**
+     * The same binding as the lease check, including the live fingerprint. The tree can
+     * move between that check and the moment the writer stage is skipped.
+     */
     private String keptTreeRefusal() {
-        HumanDecision decision;
-        try {
-            decision = new ApprovalStore(loaded.root()).read(carried.fromRunId());
-        } catch (Exception unreadable) {
-            return "the advance-to-gates decision cannot be read";
-        }
-        if (decision.state() != HumanDecision.State.RESOLVED) {
-            return "the advance-to-gates decision is not resolved";
-        }
-        if (!HumanDecision.ADVANCE_TO_GATES.equals(decision.decision())) {
-            return "the recorded decision is not advance-to-gates";
-        }
-        if (!HumanDecision.WRITER_BLOCKED_BY_HOST_DESKTOP.equals(decision.reason())) {
-            return "advance-to-gates is not bound to a host-desktop stop";
-        }
-        if (!task.id().equals(decision.taskId())) {
-            return "the decision belongs to another task";
-        }
-        String current = baseline.fingerprint();
-        String expected = decision.candidateFingerprint();
-        if (expected == null || current == null || !expected.equals(current)) {
-            return "the worktree changed since the advance-to-gates decision";
-        }
-        try {
-            Path prior = loaded.root().resolve(".oseer/runs").resolve(carried.fromRunId())
-                    .resolve("task-run.json");
-            Map<String, Object> priorSummary = Json.parseObject(Files.readString(prior));
-            if (!Objects.equals(summary.get("diff_base_commit"), priorSummary.get("diff_base_commit"))
-                    || !Objects.equals(summary.get("contract_sha256"), priorSummary.get("contract_sha256"))) {
-                return "the diff base or contract changed since the advance-to-gates decision";
-            }
-        } catch (Exception unreadable) {
-            return "the prior run cannot prove the same diff base and contract";
-        }
-        return null;
+        return KeptWriterTree.refusal(loaded.root(), carried, summary, baseline.fingerprint(),
+                workflow, user, task);
     }
 
     /**
@@ -374,7 +333,10 @@ final class WorkflowEngine {
         throw new StopException("kept_writer_tree_ungated");
     }
 
-    /** A machine-gates stage that finished in this run and left a passing receipt. */
+    /**
+     * A machine-gates stage that finished in this run on the tree as it stands now.
+     * A passing receipt from an earlier fingerprint does not cover a later repair.
+     */
     private boolean machineGatesPassedThisRun() {
         Set<String> passed = new LinkedHashSet<>();
         for (Workflow.Stage stage : workflow.stages()) {
@@ -383,6 +345,8 @@ final class WorkflowEngine {
             }
         }
         if (passed.isEmpty()) return false;
+        String now = baseline.fingerprint();
+        if (now == null || now.isBlank()) return false;
         for (Map<String, Object> step : steps) {
             if (!Boolean.TRUE.equals(step.get("ok"))) continue;
             if (Boolean.TRUE.equals(step.get("dry_run")) || Boolean.TRUE.equals(step.get("reused"))) {
@@ -390,10 +354,9 @@ final class WorkflowEngine {
             }
             // GateStage labels every machine-gates dispatch "gates", whatever the stage
             // was named, and stampStage records that name on the same row.
-            if ("gates".equals(step.get("step"))) return true;
-            if (step.get("stage") != null && passed.contains(String.valueOf(step.get("stage")))) {
-                return true;
-            }
+            boolean gates = "gates".equals(step.get("step"))
+                    || (step.get("stage") != null && passed.contains(String.valueOf(step.get("stage"))));
+            if (gates && now.equals(step.get("candidate_fingerprint"))) return true;
         }
         return false;
     }

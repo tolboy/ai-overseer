@@ -48,10 +48,16 @@ public final class PipelineBoardPageTest implements Suite {
                     "const order=(prior.order||[]).filter(p=>known.has(p))");
             check.contains("the default effort stays while the slot has none saved", PipelineBoardUi.SCRIPT,
                     "if(!slot.effort)es.append(new Option('default',''))");
+            check.contains("editing a model or effort pins that slots profile", PipelineBoardUi.SCRIPT,
+                    "if((picked&&s.can_set_model)||effort)p.use[stage.stage]=s.profile");
+            check.contains("a reload remembers that the person reordered", PipelineBoardUi.SCRIPT,
+                    "prior.orderEdited");
+            check.contains("a changed lineup drops the current preview", PipelineBoardUi.SCRIPT,
+                    "if(lineupMoved){state.preview=null");
             check.contains("connections and saved config reload the board", PipelineBoardUi.SCRIPT,
-                    "window.addEventListener('oseer:connections-changed',load)");
+                    "document.addEventListener('oseer:connections-changed',load)");
             check.contains("and a saved config does too", PipelineBoardUi.SCRIPT,
-                    "window.addEventListener('oseer:config-saved',load)");
+                    "document.addEventListener('oseer:config-saved',load)");
             check.contains("the gates button fetches jobs once", PipelineBoardUi.SCRIPT, "fetchJobsOnce()");
             check.contains("and the poll loop is separate", PipelineBoardUi.SCRIPT, "function pollJobs()");
             check.that("the gates button does not schedule the poll",
@@ -138,6 +144,32 @@ public final class PipelineBoardPageTest implements Suite {
                     reloaded);
             check.eq("a stale catalog does not mark the model stale", false,
                     slot(cached, "review", "claude-review").get("model_stale"));
+            Map<String, Object> localCache = PipelineView.of(Map.of("stages", List.of(Map.of(
+                            "stage", "review", "kind", "role", "would_run", "claude-review",
+                            "candidates", List.of(Map.of("profile", "claude-review", "verified", true, "eligible", true))))),
+                    Map.of("vendors", List.of(Map.of("id", "claude", "catalog", Map.of(
+                            "status", "available", "freshness", "current", "stale", false,
+                            "refresh_mode", "local_cache",
+                            "models", List.of(Map.of("id", "sonnet", "label", "Sonnet"))))),
+                            "profiles", List.of(Map.of("name", "claude-review", "vendor_id", "claude"))),
+                    reloaded);
+            Map<String, Object> localSlot = slot(localCache, "review", "claude-review");
+            check.eq("a local cache does not mark the saved model stale", false, localSlot.get("model_stale"));
+            check.eq("and says the list is only advisory", "saved model is not in this advisory list",
+                    localSlot.get("model_hint"));
+            Map<String, Object> unknown = PipelineView.of(Map.of("stages", List.of(Map.of(
+                            "stage", "review", "kind", "role", "would_run", "claude-review",
+                            "candidates", List.of(Map.of("profile", "claude-review", "verified", true, "eligible", true))))),
+                    Map.of("vendors", List.of(Map.of("id", "claude", "catalog", Map.of(
+                            "status", "available", "freshness", "unknown", "stale", false,
+                            "models", List.of(Map.of("id", "sonnet", "label", "Sonnet"))))),
+                            "profiles", List.of(Map.of("name", "claude-review", "vendor_id", "claude"))),
+                    reloaded);
+            Map<String, Object> unknownSlot = slot(unknown, "review", "claude-review");
+            check.eq("an unknown freshness does not mark the saved model stale", false,
+                    unknownSlot.get("model_stale"));
+            check.eq("and keeps the advisory hint", "saved model is not in this advisory list",
+                    unknownSlot.get("model_hint"));
             Map<String, Object> apiView = PipelineView.of(Map.of("stages", List.of(Map.of(
                             "stage", "review", "kind", "role", "would_run", "gateway-review",
                             "candidates", List.of(Map.of("profile", "gateway-review", "verified", false, "eligible", false))))),

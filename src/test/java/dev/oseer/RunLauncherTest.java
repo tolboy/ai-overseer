@@ -52,6 +52,8 @@ public final class RunLauncherTest implements Suite {
                 esac
                 exit 0
             fi
+            case "$*" in *wouldstop*) echo '{"ok":true,"reason":"done","would_stop":"the plan would stop before any vendor","cast":[{"stage":"review","profile":"other","unresolved":"missing"}]}'; exit 0;; esac
+            case "$*" in *unresolved*) echo '{"ok":true,"reason":"done","cast":[{"stage":"review","profile":"codex-review","unresolved":"the profile is missing"},{"stage":"implement","effort":"high"}]}'; exit 0;; esac
             echo "home $OSEER_CONFIG_HOME" >&2
             # The preview refuses a selected stage the dry run does not account for.
             # This stub honours the use and effort the launcher test sends.
@@ -314,6 +316,62 @@ public final class RunLauncherTest implements Suite {
             check.contains("the page has the launch tab", get(client, base, "").body(), "id=\"launch-form\"");
         }
         check.that("redaction masks bearer tokens", !String.valueOf(redact("Authorization: Bearer abcdefghijkl1234")).contains("abcdefghijkl1234"));
+
+        Files.writeString(repo.resolve(".oseer/tasks/wouldstop.yaml"), "id: wouldstop\n");
+        Files.writeString(repo.resolve(".oseer/tasks/unresolved.yaml"), "id: unresolved\n");
+        // The HTTP block closed the first launcher. These previews need their own.
+        try (RunLauncher previews = new RunLauncher(home, repo, fake)) {
+            try {
+                previews.preview(Map.of("kind", "run", "params", Map.of("task", "hello",
+                        "use", Map.of("notastage", "codex-review"))));
+                check.that("an unknown stage is refused", false);
+            } catch (RunLauncher.Refused refused) {
+                check.eq("an unknown stage is use_invalid", "use_invalid", refused.code());
+                check.contains("and the refusal names use", refused.getMessage(), "use");
+            }
+            try {
+                previews.preview(Map.of("kind", "run", "params", Map.of("task", "hello",
+                        "use", Map.of("secondary_review", "codex-review"))));
+                check.that("a custom stage is refused until the workflow names it", false);
+            } catch (RunLauncher.Refused refused) {
+                check.eq("secondary_review is not admitted by the built-in chain", "use_invalid", refused.code());
+            }
+            Map<String, Object> wouldStop = previews.preview(Map.of("kind", "run", "params", Map.of("task", "wouldstop",
+                    "use", Map.of("review", "codex-review"))));
+            check.eq("a dry run that would stop is not startable", false, wouldStop.get("ok"));
+            check.eq("and the refusal is the preflight stop", "preflight_stop", wouldStop.get("dry_run_code"));
+            check.contains("the stop text is the reason", String.valueOf(wouldStop.get("dry_run_message")),
+                    "the plan would stop before any vendor");
+            check.that("would_stop wins over an unresolved cast row", !wouldStop.containsKey("preview_id"));
+            Map<String, Object> unresolved = previews.preview(Map.of("kind", "run", "params", Map.of("task", "unresolved",
+                    "use", Map.of("review", "codex-review"))));
+            check.eq("a selected unresolved cast row is not startable", false, unresolved.get("ok"));
+            check.eq("and the refusal names the unresolved selection", "selection_unresolved",
+                    unresolved.get("dry_run_code"));
+            check.contains("the message names the stage", String.valueOf(unresolved.get("dry_run_message")),
+                    "stage review is selected and its cast row is unresolved");
+            check.that("no preview id is issued", !unresolved.containsKey("preview_id"));
+            Map<String, Object> unselected = previews.preview(Map.of("kind", "run", "params", Map.of("task", "unresolved",
+                    "effort", Map.of("implement", "high"))));
+            check.that("an unresolved row the person did not select still previews",
+                    unselected.get("preview_id") instanceof String);
+            Files.writeString(home.resolve("policy.yaml"), """
+                    version: 1
+                    roles:
+                      implementer: { profiles: [loop-impl], strategy: first, require_independent_vendor: false }
+                      reviewer: { profiles: [loop-review], strategy: first, require_independent_vendor: true }
+                    review: { required_for_risk: [medium, high] }
+                    workflow:
+                      stages:
+                        - { stage: secondary_review, run: role, role: reviewer, on_fail: stop }
+                    """);
+            Map<String, Object> custom = previews.preview(Map.of("kind", "run", "params", Map.of("task", "hello",
+                    "use", Map.of("secondary_review", "codex-review"))));
+            check.that("a configured custom stage is not use_invalid",
+                    !"use_invalid".equals(custom.get("dry_run_code")));
+            check.contains("and the stage reaches the engine", Files.readString(log),
+                    "--use secondary_review=codex-review");
+        }
     }
 
     static Object redact(String line) throws Exception {

@@ -29,8 +29,15 @@ final class WorkflowChecks {
 
     StageOutcome machineGates(Workflow.Stage stage, int attempt) throws Exception {
         String id = StageIds.stageRunId(evidence.runId(), plan.workflow(), stage, attempt);
-        return GateStage.runGates(gates, plan.loaded(), id, attempt, plan.dryRun(), evidence.steps(),
-                baseline.contractSnapshot(), baseline.diffBaseCommit());
+        StageOutcome outcome = GateStage.runGates(gates, plan.loaded(), id, attempt, plan.dryRun(),
+                evidence.steps(), baseline.contractSnapshot(), baseline.diffBaseCommit());
+        // A later repair can change the tree after this receipt. The fingerprint says which
+        // tree passed, so a kept-writer success cannot reuse a receipt from an earlier one.
+        if (outcome instanceof StageOutcome.Gate gate && gate.outcome().ok() && !evidence.steps().isEmpty()) {
+            String fingerprint = baseline.fingerprint();
+            if (fingerprint != null) evidence.steps().getLast().put("candidate_fingerprint", fingerprint);
+        }
+        return outcome;
     }
 
     StageOutcome browserHarness(Workflow.Stage stage, int attempt) throws Exception {

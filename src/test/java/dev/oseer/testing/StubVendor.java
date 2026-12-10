@@ -121,7 +121,8 @@ public final class StubVendor {
      * it has been called in all, which the counter file already records across processes.
      *
      * Steps: `pass` and `p1` are reviewer verdicts, `rate` is a rate-limited call, `impl`
-     * writes the result an implementer is asked for.
+     * writes the result an implementer is asked for. `build` fails on the code. `desktop`
+     * fails only on a missing host desktop.
      */
     private static void sequence(String[] steps, String[] args) throws Exception {
         Path counter = Path.of(flag(args, "--counter"));
@@ -150,6 +151,27 @@ public final class StubVendor {
                             "summary", "call " + seen,
                             "findings", "pass".equals(step) ? List.of() : List.of(p1("SEQ-1"))),
                     "total_cost_usd", 0.004)));
+            case "build" -> {
+                Path target = Path.of("src", "result.txt");
+                Files.createDirectories(target.getParent());
+                Files.writeString(target, "partial", StandardCharsets.UTF_8);
+                System.out.println(dev.oseer.json.Json.write(java.util.Map.of("structuredOutput",
+                        java.util.Map.of("role", "implementer", "task_id", "hello", "status", "blocked",
+                                "summary", "The build fails: cannot find symbol Widget.",
+                                "files_changed", List.of("src/result.txt"),
+                                "remaining_risks", List.of()))));
+            }
+            case "desktop" -> {
+                Path target = Path.of("src", "result.txt");
+                Files.createDirectories(target.getParent());
+                Files.writeString(target, "ok", StandardCharsets.UTF_8);
+                System.out.println(dev.oseer.json.Json.write(java.util.Map.of("structuredOutput",
+                        java.util.Map.of("role", "implementer", "task_id", "hello", "status", "blocked",
+                                "summary", "Created src/result.txt. ScreenCaptureTest fails: BitBlt returned "
+                                        + "Win32 error 6 (invalid handle) because this sandbox has no interactive desktop.",
+                                "files_changed", List.of("src/result.txt"),
+                                "remaining_risks", List.of("Screen capture needs the host desktop session")))));
+            }
             default -> {
                 System.err.println("unknown sequence step: " + step);
                 System.exit(2);

@@ -721,7 +721,8 @@ public final class DoCommand {
         if (planReview != null) report.put("plan_review", planReview);
         report.put("summary", String.valueOf(loop.summary()));
         report.put("steps", loop.summaryReport().get("steps"));
-        for (String carried : List.of("preexisting_violations", "resolution", "would_stop")) {
+        for (String carried : List.of("preexisting_violations", "resolution", "would_stop",
+                "cast", "skipped_stages")) {
             Object value = loop.summaryReport().get(carried);
             if (value != null) report.put(carried, value);
         }

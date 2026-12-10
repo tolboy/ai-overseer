@@ -220,8 +220,10 @@ final class DashboardRouter {
             if (outcome.status() >= 200 && outcome.status() < 300) noteMutation();
             return Response.json(outcome.status(), outcome.report());
         }
-        ConnectionService.Outcome outcome = connections.apply(path.substring("/api/connections/".length()), payload);
-        if (outcome.status() >= 200 && outcome.status() < 300) noteMutation();
+        String operation = path.substring("/api/connections/".length());
+        ConnectionService.Outcome outcome = connections.apply(operation, payload);
+        // A check reads the connection and does not write it. Other successes do.
+        if (outcome.status() >= 200 && outcome.status() < 300 && !"check".equals(operation)) noteMutation();
         return Response.json(outcome.status(), outcome.report());
     }
 
@@ -241,9 +243,11 @@ final class DashboardRouter {
                 case "/api/launch/attach" -> runs.attach(payload);
                 default -> throw new RunLauncher.Refused(404, "launch_unknown", "no such action");
             };
-            // inspect, preview and attach only read. A refused launch throws before this.
+            // inspect and preview only read. attach persists a job, so it moves the version.
+            // A refused launch throws before this.
             if ("/api/launch/start".equals(path) || "/api/launch/answer".equals(path)
-                    || "/api/launch/land".equals(path) || "/api/launch/cancel".equals(path)) {
+                    || "/api/launch/land".equals(path) || "/api/launch/cancel".equals(path)
+                    || "/api/launch/attach".equals(path)) {
                 noteMutation();
             }
             return Response.json(200, result);

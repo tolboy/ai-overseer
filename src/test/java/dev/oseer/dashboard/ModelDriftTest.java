@@ -77,5 +77,27 @@ public final class ModelDriftTest implements Suite {
                 prepare.drift().stream().noneMatch(d -> "prepare".equals(d.get("stage"))
                         || "plan".equals(d.get("stage"))));
         check.that("no models chosen, nothing to check", !ModelDrift.check(Map.of(), Map.of()).refused());
+
+        ModelDrift.Result planReview = ModelDrift.check(Map.of(
+                        "use", Map.of("plan-review", "claude-plan"),
+                        "model", Map.of("plan-review", "opus")),
+                Map.of("cast", List.of(review)));
+        check.that("plan-review stays unverified like prepare and plan",
+                planReview.unverified().contains("plan-review"));
+        check.that("plan-review is not drift",
+                planReview.drift().stream().noneMatch(row -> "plan-review".equals(row.get("stage"))));
+
+        ModelDrift.Result skippedStage = ModelDrift.check(Map.of(
+                        "use", Map.of("review", "claude-review"),
+                        "model", Map.of("review", "sonnet")),
+                Map.of("cast", List.of(review),
+                        "skipped_stages", List.of(Map.of("stage", "review", "reason", "condition_not_met"))));
+        check.that("a selected stage the workflow will skip is not drift", !skippedStage.refused());
+        check.eq("and it is reported in the skipped list", List.of("review"), skippedStage.skipped());
+        ModelDrift.Result skippedRow = ModelDrift.check(Map.of("model", Map.of("review", "sonnet")),
+                Map.of("cast", List.of(Map.of("stage", "review", "profile", "other", "model", "haiku",
+                        "skipped", true))));
+        check.that("a cast row marked skipped is not drift even when the model differs", !skippedRow.refused());
+        check.eq("the skipped row is listed", List.of("review"), skippedRow.skipped());
     }
 }

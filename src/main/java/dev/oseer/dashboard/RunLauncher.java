@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -179,7 +180,7 @@ public final class RunLauncher implements AutoCloseable {
         Path project = project(params.get("project"));
         String runId = newRunId();
         LaunchCommandBuilder.PreviewCommand built = LaunchCommandBuilder.buildPreview(
-                kind, params, project, runId, scratchPath(), task -> tasks(project).contains(task));
+                kind, params, project, runId, scratchPath(), task -> tasks(project).contains(task), home);
 
         if (built.goalFile() != null) {
             scratch();
@@ -211,21 +212,30 @@ public final class RunLauncher implements AutoCloseable {
                     "the project, the policy or the task changed since the preview; preview again");
         }
 
+        String stop = wouldStop(outcome.result());
         ModelDrift.Result models = ModelDrift.check(params, outcome.result());
-        if (succeeded && models.refused()) {
-            // Exact launch: a preview whose dry run would dispatch other models than the
-            // ones the person chose is not a preview of their run.
+        String unresolved = stop == null ? unresolvedSelection(params, models) : null;
+        if (stop != null || unresolved != null || (succeeded && models.refused())) {
+            // A dry run can exit 0 and still say it would stop, or leave a selected stage
+            // unresolved. That is not a startable preview. A preflight stop wins over drift.
             succeeded = false;
         }
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("ok", succeeded);
         if (!models.cast().isEmpty()) view.put("cast", models.cast());
-        if (models.refused()) {
+        if (stop != null) {
+            view.put("dry_run_code", "preflight_stop");
+            view.put("dry_run_message", stop);
+        } else if (models.refused()) {
             view.put("model_drift", models.drift());
             view.put("dry_run_code", "model_drift");
             view.put("dry_run_message", ModelDrift.describe(models.drift()));
+        } else if (unresolved != null) {
+            view.put("dry_run_code", "selection_unresolved");
+            view.put("dry_run_message", unresolved);
         }
         if (!models.unverified().isEmpty()) view.put("models_unverified", models.unverified());
+        if (!models.skipped().isEmpty()) view.put("skipped", models.skipped());
         if (succeeded) {
             Preview preview = new Preview(token(), project, worktree, List.copyOf(built.argv()),
                     fingerprint(project, worktree, built.argv(), built.goalFile(), Set.of()),
@@ -311,7 +321,7 @@ public final class RunLauncher implements AutoCloseable {
         if (pending == null) throw new Refused(409, "decision_not_pending", "this run has no pending decision");
 
         LaunchCommandBuilder.AnswerCommand built = LaunchCommandBuilder.buildAnswer(
-                payload, runId, pending, command.getFirst(), newRunId());
+                payload, runId, pending, command.getFirst(), newRunId(), home);
         if (built.requiresUnsupervised()) ensureDecisionUnsupervised(project, runId);
         Path noteFile = built.note().isEmpty() ? null : scratch().resolve("note-" + token() + ".txt");
         try {
@@ -671,7 +681,51 @@ public final class RunLauncher implements AutoCloseable {
     // ---- Package-private & public compatibility facades ----
 
     static List<String> overrides(Map<String, Object> params) throws Refused {
-        return LaunchCommandBuilder.overrides(params);
+        return LaunchCommandBuilder.overrides(params, LaunchCommandBuilder.admittedStages(null));
+    }
+
+    /** A non-blank would_stop on the dry-run result, or on its summary map. */
+    private static String wouldStop(Map<String, Object> result) {
+        if (result == null) return null;
+        String direct = stopText(result.get("would_stop"));
+        if (direct != null) return direct;
+        if (result.get("summary") instanceof Map<?, ?> summary) return stopText(summary.get("would_stop"));
+        return null;
+    }
+
+    private static String stopText(Object value) {
+        if (!(value instanceof String text) || text.isBlank()) return null;
+        return text;
+    }
+
+    /**
+     * A selected stage that will actually run and whose cast row is unresolved.
+     * A missing row is drift or an unverified bootstrap stage, not this refusal.
+     * A stage the person did not select is left alone.
+     */
+    private static String unresolvedSelection(Map<String, Object> params, ModelDrift.Result models) {
+        Set<String> selected = new LinkedHashSet<>();
+        for (String key : List.of("use", "model", "effort")) {
+            if (params.get(key) instanceof Map<?, ?> map) {
+                for (Object stage : map.keySet()) {
+                    if (stage != null && !String.valueOf(stage).isBlank()) selected.add(String.valueOf(stage));
+                }
+            }
+        }
+        Set<String> skipped = new LinkedHashSet<>(models.skipped());
+        for (String stage : selected) {
+            if (skipped.contains(stage)) continue;
+            Map<String, Object> row = null;
+            for (Map<String, Object> candidate : models.cast()) {
+                if (stage.equals(String.valueOf(candidate.get("stage")))) {
+                    row = candidate;
+                    break;
+                }
+            }
+            if (row == null || row.get("unresolved") == null) continue;
+            return "stage " + stage + " is selected and its cast row is unresolved";
+        }
+        return null;
     }
 
     static void deleteDryRun(Path project, String runId) {

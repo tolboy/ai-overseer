@@ -134,7 +134,13 @@ final class PipelineView {
         // Alias-only lists (Claude Code names from `claude --help`) are a live help query,
         // not an authoritative catalog, so a saved model missing from them is not stale.
         boolean aliasOnly = catalogAliases(catalog, listed);
-        boolean authoritative = live && !staleCatalog && !aliasOnly;
+        String freshness = String.valueOf(catalog.get("freshness") == null ? "" : catalog.get("freshness"));
+        String refresh = String.valueOf(catalog.get("refresh_mode") == null ? "" : catalog.get("refresh_mode"));
+        // The catalog loader says "current" for a list it just fetched. "live" and "fresh"
+        // are accepted too. A local cache or an unknown freshness is advisory only.
+        boolean freshList = "current".equals(freshness) || "live".equals(freshness) || "fresh".equals(freshness);
+        boolean authoritative = live && freshList && !"local_cache".equals(refresh)
+                && !staleCatalog && !aliasOnly;
         Map<String, Object> slot = new LinkedHashMap<>();
         slot.put("profile", name);
         slot.put("vendor_id", vendorId);
@@ -145,7 +151,10 @@ final class PipelineView {
         slot.put("models", listed);
         slot.put("efforts", settings.get("efforts") instanceof List<?> efforts ? efforts : List.of());
         slot.put("catalog", !live ? "unavailable" : staleCatalog ? "cached" : "live");
-        slot.put("model_stale", authoritative && model != null && !ids.isEmpty() && !ids.contains(model));
+        boolean missing = model != null && !ids.isEmpty() && !ids.contains(model);
+        slot.put("model_stale", authoritative && missing);
+        // Advisory lists can omit a valid saved model. Say so, and do not block Preview.
+        if (!authoritative && missing) slot.put("model_hint", "saved model is not in this advisory list");
         boolean carries = profile != null && RunOverride.modelChannelOpen(profile);
         slot.put("can_set_model", carries);
         if (!carries) {

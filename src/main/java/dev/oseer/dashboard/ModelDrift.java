@@ -14,13 +14,17 @@ import java.util.Set;
  * The dry run reports the cast it would dispatch. Any stage the person changed — a profile
  * pin, a model, or an effort — that the cast does not honour, and any cast row the dry run
  * refused, is {@code model_drift}. The preview is refused instead of starting a run on a
- * cast nobody chose. {@code prepare} and {@code plan} stay unverified when the cast has no
- * row for them: the planner runs before a cast exists.
+ * cast nobody chose. {@code prepare}, {@code plan} and {@code plan-review} stay unverified
+ * when the cast has no row for them: those bootstrap stages run before a cast exists. A
+ * stage the workflow will skip is reported in {@code skipped}, not as drift.
  */
 final class ModelDrift {
     private ModelDrift() {}
 
-    record Result(List<Map<String, Object>> drift, List<String> unverified, List<Map<String, Object>> cast) {
+    private static final Set<String> BOOTSTRAP = Set.of("prepare", "plan", "plan-review");
+
+    record Result(List<Map<String, Object>> drift, List<String> unverified, List<Map<String, Object>> cast,
+                  List<String> skipped) {
         boolean refused() { return !drift.isEmpty(); }
     }
 
@@ -39,6 +43,8 @@ final class ModelDrift {
         List<Map<String, Object>> cast = cast(result);
         List<Map<String, Object>> drift = new ArrayList<>();
         List<String> unverified = new ArrayList<>();
+        List<String> skipped = new ArrayList<>();
+        Set<String> skippedNames = skippedStages(result);
         Map<String, String> models = strings(params == null ? null : params.get("model"));
         Map<String, String> pins = strings(params == null ? null : params.get("use"));
         Map<String, String> efforts = strings(params == null ? null : params.get("effort"));
@@ -53,15 +59,23 @@ final class ModelDrift {
             String pinned = pins.get(stage);
             String expectedEffort = efforts.get(stage);
             if (row == null) {
-                // The planner runs before a cast exists, so a missing prepare or plan row
+                if (skippedNames.contains(stage)) {
+                    skipped.add(stage);
+                    continue;
+                }
+                // The planner runs before a cast exists, so a missing bootstrap row
                 // is not evidence the dry run ignored the person.
-                if ("prepare".equals(stage) || "plan".equals(stage)) {
+                if (BOOTSTRAP.contains(stage)) {
                     unverified.add(stage);
                 } else {
                     drift.add(item(stage, expectedModel, null, pinned, null, expectedEffort, null,
                             "the dry run has no cast row for this stage"));
                     drifted.add(stage);
                 }
+                continue;
+            }
+            if (skippedNames.contains(stage) || skippedRow(row)) {
+                skipped.add(stage);
                 continue;
             }
             String actualModel = text(row.get("model"));
@@ -78,11 +92,40 @@ final class ModelDrift {
         for (Map<String, Object> row : cast) {
             if (row.get("refused") == null) continue;
             String stage = String.valueOf(row.get("stage"));
-            if (drifted.contains(stage)) continue;
+            if (drifted.contains(stage) || skipped.contains(stage)) continue;
             drift.add(item(stage, models.get(stage), text(row.get("model")), pins.get(stage), row.get("profile"),
                     efforts.get(stage), text(row.get("effort")), text(row.get("message"))));
         }
-        return new Result(drift, unverified, cast);
+        return new Result(drift, unverified, cast, List.copyOf(skipped));
+    }
+
+    /** Stages the dry run says it will not dispatch, from the result or its summary map. */
+    static Set<String> skippedStages(Map<String, Object> result) {
+        Set<String> names = new LinkedHashSet<>();
+        if (result == null) return names;
+        collectSkipped(names, result.get("skipped_stages"));
+        if (result.get("summary") instanceof Map<?, ?> summary) {
+            collectSkipped(names, summary.get("skipped_stages"));
+        }
+        return names;
+    }
+
+    private static void collectSkipped(Set<String> names, Object raw) {
+        if (!(raw instanceof List<?> rows)) return;
+        for (Object row : rows) {
+            if (row instanceof String name && !name.isBlank()) names.add(name);
+            else if (row instanceof Map<?, ?> map && map.get("stage") != null) {
+                names.add(String.valueOf(map.get("stage")));
+            }
+        }
+    }
+
+    private static boolean skippedRow(Map<String, Object> row) {
+        Object flag = row.get("skipped");
+        if (flag instanceof Boolean skipped) return skipped;
+        if (flag == null) return false;
+        String text = String.valueOf(flag).trim();
+        return !text.isEmpty() && !"false".equalsIgnoreCase(text);
     }
 
     private static Map<String, Object> rowFor(List<Map<String, Object>> cast, String stage) {

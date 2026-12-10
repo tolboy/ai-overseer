@@ -180,9 +180,23 @@ public final class DashboardEventsTest implements Suite {
     private static void mutationsBumpTheVersion(Check check) throws Exception {
         Path project = Files.createTempDirectory("oseer-events-post-");
         Path home = Files.createTempDirectory("oseer-events-post-home-");
-        Files.createDirectories(project.resolve(".oseer/runs"));
+        Files.createDirectories(project.resolve(".oseer/runs/run-attached"));
         Files.createDirectories(project.resolve(".oseer/tasks"));
         Files.createDirectories(home.resolve("profiles"));
+        Files.createDirectories(home.resolve("connections"));
+        Files.writeString(project.resolve(".oseer/runs/run-attached/task-run.json"),
+                "{\"run_id\":\"run-attached\"}\n");
+        Files.writeString(home.resolve("connections/local.yaml"), """
+                version: 1
+                connection: local
+                provider: custom
+                protocol: openai_chat
+                base_url: http://127.0.0.1:9/v1
+                auth:
+                  type: none
+                enabled: true
+                """);
+        gitInit(project);
         try (Dashboard server = new Dashboard(project, 0, runId -> "http://127.0.0.1/decided", home, name -> null);
              HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build()) {
             server.start();
@@ -214,7 +228,51 @@ public final class DashboardEventsTest implements Suite {
             check.that("a successful decide redirects", decided.statusCode() == 302 || decided.statusCode() == 303);
             check.that("and bumps the version", server.watchedVersion() > before);
             check.that("the watcher had settled before the posts", settled >= 0);
+            long afterDecide = server.watchedVersion();
+            String revision = new dev.oseer.config.ConnectionStore(home).versioned("local").revision();
+            HttpResponse<String> checked = client.send(HttpRequest.newBuilder(
+                            URI.create(server.url() + "api/connections/check"))
+                    .header("Content-Type", "application/json")
+                    .header("X-Overseer-Token", token)
+                    .POST(HttpRequest.BodyPublishers.ofString(
+                            "{\"id\":\"local\",\"revision\":\"" + revision + "\"}"))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            check.eq("a read-only connection check succeeds", 200, checked.statusCode());
+            check.eq("and does not bump the version", afterDecide, server.watchedVersion());
+            HttpResponse<String> staleCheck = client.send(HttpRequest.newBuilder(
+                            URI.create(server.url() + "api/connections/check"))
+                    .header("Content-Type", "application/json")
+                    .header("X-Overseer-Token", token)
+                    .POST(HttpRequest.BodyPublishers.ofString(
+                            "{\"id\":\"local\",\"revision\":\"" + "0".repeat(64) + "\"}"))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            check.that("a conflicting check is refused", staleCheck.statusCode() >= 400);
+            check.eq("and a refused check does not bump the version", afterDecide, server.watchedVersion());
+            server.enableLauncher(new RunLauncher(home, project, java.util.List.of("true")));
+            HttpResponse<String> attached = client.send(HttpRequest.newBuilder(
+                            URI.create(server.url() + "api/launch/attach"))
+                    .header("Content-Type", "application/json")
+                    .header("X-Overseer-Token", token)
+                    .POST(HttpRequest.BodyPublishers.ofString(
+                            "{\"project\":\"" + project.toString().replace("\\", "\\\\").replace("\"", "\\\"")
+                                    + "\",\"run_id\":\"run-attached\"}"))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            check.eq("attach persists the job", 200, attached.statusCode());
+            check.that("and bumps the version after the job is stored", server.watchedVersion() > afterDecide);
         }
+    }
+
+    private static void gitInit(Path dir) throws Exception {
+        Process init = new ProcessBuilder("git", "-C", dir.toString(), "init", "-q")
+                .redirectErrorStream(true).start();
+        init.getInputStream().readAllBytes();
+        if (init.waitFor() != 0) throw new IllegalStateException("git init failed");
+        Process commit = new ProcessBuilder("git", "-C", dir.toString(),
+                "-c", "user.email=t@example.invalid", "-c", "user.name=t",
+                "commit", "-q", "--allow-empty", "-m", "init")
+                .redirectErrorStream(true).start();
+        commit.getInputStream().readAllBytes();
+        if (commit.waitFor() != 0) throw new IllegalStateException("git commit failed");
     }
 
     private static int count(String text, String part) {
