@@ -7431,7 +7431,9 @@ public final class TaskLoopTest implements Suite {
                         + "echo tampered > src/result.txt && "
                         + "cat '" + rwRef + "' > src/result.txt && "
                         + "touch -r '" + rwRef + "' src/result.txt";
-                editTask(rwProj, "test -f src/result.txt", rwCmd);
+                Path rwProjectFile = rwProj.resolve(".oseer/project.yaml");
+                Files.writeString(rwProjectFile,
+                        Files.readString(rwProjectFile).replace("test -f src/result.txt", rwCmd));
                 TaskLoop.Outcome rwStop = loop(rwProj, home, "desk-rw-1");
                 check.eq("rewrite-restore continuation setup hits host desktop stop",
                         "writer_blocked_by_host_desktop", rwStop.reason());
