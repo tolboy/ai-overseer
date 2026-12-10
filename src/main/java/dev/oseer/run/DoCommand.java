@@ -525,9 +525,19 @@ public final class DoCommand {
             if (preparationPlan != null) {
                 report.put("budget_plan", preparationPlan.toMap(preparationCap, user.policy().repairReserve()));
             }
-            // No contract yet, so no task cast: what each stage would dispatch from the policy
-            // and this run's overlay, so a person can check the models before anything is paid.
-            report.put("cast", WorkflowPreview.overlayCast(user, override == null ? dev.oseer.config.RunOverride.NONE : override));
+            // No contract yet. The preparation dry run already resolved prepare and plan-review,
+            // and the overlay cast is what the workflow would dispatch from the draft inputs.
+            List<Map<String, Object>> cast = new ArrayList<>();
+            if (prepared.role() != null) {
+                cast.add(Preparation.castRow(Preparation.STAGE_PREPARE, "planner", prepared.role()));
+            }
+            if (prepared.planReview() != null) {
+                cast.add(Preparation.castRow(Preparation.STAGE_PLAN_REVIEW, "plan_reviewer", prepared.planReview()));
+            }
+            RunOverride shown = override == null ? RunOverride.NONE : override;
+            Boolean reviewOnly = "review".equals(options.mode()) ? Boolean.TRUE : null;
+            cast.addAll(WorkflowPreview.overlayCast(user, shown, risk, reviewOnly, null));
+            report.put("cast", cast);
             if (prepared.planReview() != null) report.put("plan_review", prepared.planReview());
             PreparationStopRecorder.attachCorpusVisibility(report, root, runId, user.home());
             return new PreparedPlan(null, null, null, null, null, 0,
@@ -722,9 +732,26 @@ public final class DoCommand {
         report.put("summary", String.valueOf(loop.summary()));
         report.put("steps", loop.summaryReport().get("steps"));
         for (String carried : List.of("preexisting_violations", "resolution", "would_stop",
-                "cast", "skipped_stages")) {
+                "routing_warning", "cast", "skipped_stages")) {
             Object value = loop.summaryReport().get(carried);
             if (value != null) report.put(carried, value);
+        }
+        if (preparation != null && "auto".equals(preparation.mode()) && !preparation.includedInPlan()) {
+            List<Map<String, Object>> skipped = new ArrayList<>();
+            if (report.get("skipped_stages") instanceof List<?> rows) {
+                for (Object row : rows) {
+                    if (row instanceof Map<?, ?> map) {
+                        Map<String, Object> copy = new LinkedHashMap<>();
+                        map.forEach((key, value) -> copy.put(String.valueOf(key), value));
+                        skipped.add(copy);
+                    }
+                }
+            }
+            skipped.add(Map.of("stage", Preparation.STAGE_PREPARE, "reason", "contract_reused"));
+            if (Preparation.reviewsPlans(user)) {
+                skipped.add(Map.of("stage", Preparation.STAGE_PLAN_REVIEW, "reason", "contract_reused"));
+            }
+            report.put("skipped_stages", skipped);
         }
         report.put("decision_path", loop.summaryReport().get("decision_path"));
         report.put("decision_state", loop.summaryReport().get("decision_state"));

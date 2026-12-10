@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
 import static dev.oseer.execution.VendorCatalogLoader.Vendor;
@@ -42,6 +43,8 @@ public final class VendorSettingsService {
     private final VendorCatalogLoader catalogLoader;
     private final Function<String, String> environment;
     private final Path cliHome;
+    /** Vendors whose catalog this process refreshed. A file on disk is not that. */
+    private final Set<String> refreshedLive = ConcurrentHashMap.newKeySet();
 
     public record CliCatalogResult(List<Map<String, Object>> models, String source,
                                    String fetchedAt, String freshness) {}
@@ -183,6 +186,11 @@ public final class VendorSettingsService {
                 catalog = VendorCatalogLoader.unavailable("catalog_unavailable");
             }
             Map<String, Object> merged = mergeRefreshedCatalog(vendor, catalog);
+            if ("available".equals(merged.get("status")) && !Boolean.TRUE.equals(merged.get("stale"))) {
+                refreshedLive.add(vendor.id());
+            } else {
+                refreshedLive.remove(vendor.id());
+            }
             ModelCheck.atomicWrite(cache(vendor.id(), "catalog"), Json.write(merged));
             rows.add(merged);
         }
@@ -313,6 +321,7 @@ public final class VendorSettingsService {
             catalog = VendorCatalogLoader.unavailable("catalog_not_loaded");
         }
         catalog = VendorCatalogLoader.catalogView(catalog, vendor);
+        if (refreshedLive.contains(vendor.id())) catalog.put("refreshed_live", true);
         row.put("catalog", catalog);
 
         Map<String, Map<String, Object>> models = new LinkedHashMap<>();
@@ -343,6 +352,7 @@ public final class VendorSettingsService {
         Set<String> removed = VendorCatalogLoader.ids(catalog.get("removed_models"));
         boolean known = "available".equals(catalog.get("status"))
                 && !Boolean.TRUE.equals(catalog.get("stale"))
+                && Boolean.TRUE.equals(catalog.get("refreshed_live"))
                 && ("current".equals(catalog.get("freshness"))
                         || "cli_metadata".equals(catalog.get("refresh_mode")));
         for (Map.Entry<String, Map<String, Object>> entry : models.entrySet()) {

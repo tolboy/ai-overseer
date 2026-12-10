@@ -33,7 +33,21 @@ final class LaunchJobStore {
 
     private LaunchJobStore() {}
 
+    /** Best-effort. Live launch and drive keep running when the disk write fails. */
     static void persist(RunLauncher.Job job) {
+        try {
+            write(job);
+        } catch (IOException failure) {
+            LOG.debug("Failed to persist launcher job " + job.id, failure);
+        }
+    }
+
+    /** Attach refuses the request when the record cannot be written. */
+    static void persistRequired(RunLauncher.Job job) throws IOException {
+        write(job);
+    }
+
+    private static void write(RunLauncher.Job job) throws IOException {
         Map<String, Object> record = new LinkedHashMap<>();
         record.put("id", job.id);
         record.put("kind", job.kind);
@@ -48,12 +62,8 @@ final class LaunchJobStore {
         record.put("started_at", job.started.toString());
         record.put("ended_at", job.ended == null ? null : job.ended.toString());
         record.put("note", job.note);
-        try {
-            Files.createDirectories(job.dir);
-            JsonFile.writeAtomically(job.dir.resolve(RunLauncher.JOB_RECORD), record);
-        } catch (IOException failure) {
-            LOG.debug("Failed to persist launcher job " + job.id, failure);
-        }
+        Files.createDirectories(job.dir);
+        JsonFile.writeAtomically(job.dir.resolve(RunLauncher.JOB_RECORD), record);
     }
 
     static List<RunLauncher.Job> restore(Path home) {

@@ -111,6 +111,24 @@ public final class RoleResolverTest implements Suite {
         check.eq("verified workspace-file vision is eligible", "eyes",
                 resolver.resolve("visual_qa", visualPolicy, profiles, null, 0, profile -> true)
                         .selected().name());
+        effectiveDeveloperChecks(check, policy, profiles);
+    }
+
+    /**
+     * A per-run model does not rewrite the saved vendor. Assurance has to be asked with the
+     * developer of the model that will run, or a local profile looks independent of everyone.
+     */
+    private void effectiveDeveloperChecks(Check check, Policy policy, Map<String, Profile> profiles) {
+        Policy.RoleSpec reviewer = policy.roles().get("reviewer");
+        Profile local = profiles.get("local-only");
+        RoleResolver.Writers openai = RoleResolver.Writers.of("openai");
+        check.eq("the saved local vendor is not in the writer set", RoleResolver.INDEPENDENT,
+                RoleResolver.assuranceOf(reviewer, local, profiles, openai));
+        check.eq("the model that will run is the writer, so the reading is refused",
+                "refused:same_vendor_as_writer",
+                RoleResolver.assuranceOf(reviewer, local, profiles, openai, "openai"));
+        check.eq("a proven other developer stays independent", RoleResolver.INDEPENDENT,
+                RoleResolver.assuranceOf(reviewer, local, profiles, openai, "anthropic"));
     }
 
     /**

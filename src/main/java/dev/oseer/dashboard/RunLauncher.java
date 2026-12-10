@@ -42,7 +42,6 @@ public final class RunLauncher implements AutoCloseable {
             "advance-to-gates");
     static final Pattern NAME = Pattern.compile("[a-z0-9][a-z0-9._-]{0,79}");
     static final Pattern SCOPE = Pattern.compile("[A-Za-z0-9_./*-][A-Za-z0-9_./*, -]{0,399}");
-    static final Pattern STAGE = Pattern.compile("[a-z][a-z0-9-]{0,40}");
     static final Pattern EFFORT = Pattern.compile("[a-z]{1,16}");
     static final Pattern MODEL = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}");
     static final Pattern SECRETISH = Pattern.compile(
@@ -202,8 +201,9 @@ public final class RunLauncher implements AutoCloseable {
         }
 
         Path worktree = outcome.worktree() == null ? project : outcome.worktree();
-        boolean succeeded = outcome.exit() == 0 && outcome.result() != null
+        boolean drySucceeded = outcome.exit() == 0 && outcome.result() != null
                 && Boolean.TRUE.equals(outcome.result().get("ok"));
+        boolean succeeded = drySucceeded;
         if (LaunchFingerprinter.inputsChanged(home, before, project, project, built.argv(), built.goalFile())
                 || (!project.equals(worktree) && LaunchFingerprinter.inputsChanged(
                         home, before, project, worktree, built.argv(), built.goalFile()))) {
@@ -213,11 +213,14 @@ public final class RunLauncher implements AutoCloseable {
         }
 
         String stop = wouldStop(outcome.result());
+        String warning = routingWarning(outcome.result());
+        if (warning != null && (stop == null || stop.equals(warning))) stop = null;
         ModelDrift.Result models = ModelDrift.check(params, outcome.result());
-        String unresolved = stop == null ? unresolvedSelection(params, models) : null;
-        if (stop != null || unresolved != null || (succeeded && models.refused())) {
-            // A dry run can exit 0 and still say it would stop, or leave a selected stage
-            // unresolved. That is not a startable preview. A preflight stop wins over drift.
+        String unresolved = unresolvedSelection(params, models);
+        // Drift and an unresolved row explain a dry run that otherwise succeeded, or a
+        // preflight stop. They must not rename a failed dry run.
+        boolean explain = drySucceeded || stop != null;
+        if (stop != null || (explain && unresolved != null) || (drySucceeded && models.refused())) {
             succeeded = false;
         }
         Map<String, Object> view = new LinkedHashMap<>();
@@ -225,14 +228,17 @@ public final class RunLauncher implements AutoCloseable {
         if (!models.cast().isEmpty()) view.put("cast", models.cast());
         if (stop != null) {
             view.put("dry_run_code", "preflight_stop");
-            view.put("dry_run_message", stop);
-        } else if (models.refused()) {
+            view.put("dry_run_message", withResolution(stop, outcome.result()));
+        } else if (explain && unresolved != null) {
+            view.put("dry_run_code", "selection_unresolved");
+            view.put("dry_run_message", withResolution(unresolved, outcome.result()));
+        } else if (drySucceeded && models.refused()) {
             view.put("model_drift", models.drift());
             view.put("dry_run_code", "model_drift");
-            view.put("dry_run_message", ModelDrift.describe(models.drift()));
-        } else if (unresolved != null) {
-            view.put("dry_run_code", "selection_unresolved");
-            view.put("dry_run_message", unresolved);
+            view.put("dry_run_message", withResolution(ModelDrift.describe(models.drift()), outcome.result()));
+        } else if (warning != null && drySucceeded) {
+            view.put("routing_warning", warning);
+            view.put("dry_run_message", withResolution(warning, outcome.result()));
         }
         if (!models.unverified().isEmpty()) view.put("models_unverified", models.unverified());
         if (!models.skipped().isEmpty()) view.put("skipped", models.skipped());
@@ -375,9 +381,21 @@ public final class RunLauncher implements AutoCloseable {
                     List.of(), runId);
             job.state = pending(project, runId) != null ? "stopped" : "finished";
             job.ended = job.started;
+        }
+        // Publish only after the record is on disk. A swallowed write used to bump the
+        // dashboard version for a job the next process could not restore.
+        try {
+            LaunchJobStore.persistRequired(job);
+        } catch (IOException failure) {
+            throw new Refused(503, "attach_not_saved", "the attachment could not be recorded");
+        }
+        synchronized (this) {
+            if (closed) {
+                LaunchJobStore.delete(job.dir.resolve(JOB_RECORD));
+                throw new Refused(503, "launcher_disabled", "the launcher is off");
+            }
             remember(job);
         }
-        LaunchJobStore.persist(job);
         return job.view();
     }
 
@@ -686,11 +704,26 @@ public final class RunLauncher implements AutoCloseable {
 
     /** A non-blank would_stop on the dry-run result, or on its summary map. */
     private static String wouldStop(Map<String, Object> result) {
+        return fieldText(result, "would_stop");
+    }
+
+    private static String routingWarning(Map<String, Object> result) {
+        return fieldText(result, "routing_warning");
+    }
+
+    private static String fieldText(Map<String, Object> result, String key) {
         if (result == null) return null;
-        String direct = stopText(result.get("would_stop"));
+        String direct = stopText(result.get(key));
         if (direct != null) return direct;
-        if (result.get("summary") instanceof Map<?, ?> summary) return stopText(summary.get("would_stop"));
+        if (result.get("summary") instanceof Map<?, ?> summary) return stopText(summary.get(key));
         return null;
+    }
+
+    /** The dry run's resolution, appended once so the preview says why, not only the code. */
+    private static String withResolution(String message, Map<String, Object> result) {
+        String resolution = fieldText(result, "resolution");
+        if (resolution == null || message.contains(resolution)) return message;
+        return message + " " + resolution;
     }
 
     private static String stopText(Object value) {
@@ -704,16 +737,8 @@ public final class RunLauncher implements AutoCloseable {
      * A stage the person did not select is left alone.
      */
     private static String unresolvedSelection(Map<String, Object> params, ModelDrift.Result models) {
-        Set<String> selected = new LinkedHashSet<>();
-        for (String key : List.of("use", "model", "effort")) {
-            if (params.get(key) instanceof Map<?, ?> map) {
-                for (Object stage : map.keySet()) {
-                    if (stage != null && !String.valueOf(stage).isBlank()) selected.add(String.valueOf(stage));
-                }
-            }
-        }
         Set<String> skipped = new LinkedHashSet<>(models.skipped());
-        for (String stage : selected) {
+        for (String stage : ModelDrift.selectedStages(params)) {
             if (skipped.contains(stage)) continue;
             Map<String, Object> row = null;
             for (Map<String, Object> candidate : models.cast()) {
@@ -723,7 +748,8 @@ public final class RunLauncher implements AutoCloseable {
                 }
             }
             if (row == null || row.get("unresolved") == null) continue;
-            return "stage " + stage + " is selected and its cast row is unresolved";
+            return "stage " + stage + " is selected and its cast row is unresolved: "
+                    + row.get("unresolved");
         }
         return null;
     }

@@ -69,23 +69,28 @@ public final class ModelDriftTest implements Suite {
                         "use", Map.of("prepare", "claude-plan"),
                         "model", Map.of("plan", "opus", "ghost", "x")),
                 Map.of("cast", List.of(review)));
-        check.that("prepare stays unverified: the planner runs before a cast exists",
-                prepare.unverified().contains("prepare") && prepare.unverified().contains("plan"));
+        check.that("a missing prepare row is drift",
+                prepare.drift().stream().anyMatch(d -> "prepare".equals(d.get("stage"))));
+        check.that("a missing plan row is drift",
+                prepare.drift().stream().anyMatch(d -> "plan".equals(d.get("stage"))));
         check.that("and a missing selected stage is still drift",
                 prepare.drift().stream().anyMatch(d -> "ghost".equals(d.get("stage"))));
-        check.that("prepare itself is not drift",
-                prepare.drift().stream().noneMatch(d -> "prepare".equals(d.get("stage"))
-                        || "plan".equals(d.get("stage"))));
         check.that("no models chosen, nothing to check", !ModelDrift.check(Map.of(), Map.of()).refused());
 
         ModelDrift.Result planReview = ModelDrift.check(Map.of(
                         "use", Map.of("plan-review", "claude-plan"),
                         "model", Map.of("plan-review", "opus")),
                 Map.of("cast", List.of(review)));
-        check.that("plan-review stays unverified like prepare and plan",
-                planReview.unverified().contains("plan-review"));
-        check.that("plan-review is not drift",
-                planReview.drift().stream().noneMatch(row -> "plan-review".equals(row.get("stage"))));
+        check.that("a missing plan-review row is drift",
+                planReview.drift().stream().anyMatch(row -> "plan-review".equals(row.get("stage"))));
+        ModelDrift.Result preparedRow = ModelDrift.check(
+                Map.of("use", Map.of("prepare", "claude-plan"), "model", Map.of("prepare", "opus")),
+                Map.of("cast", List.of(Map.of("stage", "prepare", "profile", "claude-plan", "model", "opus"))));
+        check.that("a prepare cast row that matches is not drift", !preparedRow.refused());
+        ModelDrift.Result reused = ModelDrift.check(Map.of("model", Map.of("prepare", "opus")),
+                Map.of("skipped_stages", List.of(Map.of("stage", "prepare", "reason", "contract_reused"))));
+        check.that("a reused contract skips prepare instead of drifting", !reused.refused());
+        check.eq("and names the skipped stage", List.of("prepare"), reused.skipped());
 
         ModelDrift.Result skippedStage = ModelDrift.check(Map.of(
                         "use", Map.of("review", "claude-review"),
@@ -99,5 +104,18 @@ public final class ModelDriftTest implements Suite {
                         "skipped", true))));
         check.that("a cast row marked skipped is not drift even when the model differs", !skippedRow.refused());
         check.eq("the skipped row is listed", List.of("review"), skippedRow.skipped());
+
+        RunOverride wrongRole = RunOverride.fromArgs(new String[] {"--use", "review=claude-implement"});
+        List<Map<String, Object>> draft = CastPreview.of(user, wrongRole, "high", Boolean.FALSE, Boolean.FALSE);
+        Map<String, Object> wrong = draft.stream().filter(row -> "review".equals(row.get("stage")))
+                .findFirst().orElseThrow();
+        check.eq("a pin for the wrong role is refused", "role_mismatch", wrong.get("refused"));
+        check.eq("and the cast row is unresolved", "role_mismatch", wrong.get("unresolved"));
+        Map<String, Object> inactive = draft.stream().filter(row -> "look".equals(row.get("stage")))
+                .findFirst().orElseThrow();
+        check.eq("a stage the draft already skips is not a refusal", true, inactive.get("skipped"));
+        check.eq("and names the condition the draft decided", "condition_not_met:visual_qa_required",
+                inactive.get("reason"));
+        check.that("the skip wins over the wrong-role pin", inactive.get("refused") == null);
     }
 }

@@ -356,10 +356,16 @@ public final class RunOverrideTest implements Suite {
         check.contains("and names this profile's developer", cross, "anthropic");
         check.eq("and adapt does not apply it", "opus",
                 RunOverride.fromArgs(new String[] {"--model", "review=gpt-4o"}).adapt("review", carries, Map.of()).model());
-        check.eq("open-weight gpt-oss is not treated as OpenAI", null,
-                RunOverride.fromArgs(new String[] {"--model", "review=gpt-oss-120b"}).problem("review", carries, Map.of()));
-        check.eq("an unknown model id is not assumed to be another developer", null,
-                RunOverride.fromArgs(new String[] {"--model", "review=widget-9000"}).problem("review", carries, Map.of()));
+        String openWeight = RunOverride.fromArgs(new String[] {"--model", "review=gpt-oss-120b"})
+                .problem("review", carries, Map.of());
+        check.contains("open-weight gpt-oss is not treated as OpenAI", openWeight, "cannot be proven");
+        check.that("and the refusal does not invent an OpenAI developer",
+                openWeight != null && !openWeight.contains("is developed by"));
+        String unknownId = RunOverride.fromArgs(new String[] {"--model", "review=widget-9000"})
+                .problem("review", carries, Map.of());
+        check.contains("an unknown model id is refused for a reviewer", unknownId, "cannot be proven");
+        check.that("and is not assumed to be another developer",
+                unknownId != null && !unknownId.contains("is developed by"));
         Profile agy = Profile.parse("""
                 version: 1
                 profile: agy-review
@@ -452,15 +458,122 @@ public final class RunOverrideTest implements Suite {
         check.eq("zhipu/ maps to z-ai", null,
                 RunOverride.fromArgs(new String[] {"--model", "review=zhipu/glm-4.6"})
                         .problem("review", zai, Map.of()));
-        check.eq("an unknown qualifier is not guessed from the leaf", null,
-                RunOverride.fromArgs(new String[] {"--model", "review=acme/sonnet-fast"})
-                        .problem("review", carries, Map.of()));
-        check.eq("an unqualified sonnet id stays anthropic", null,
-                RunOverride.fromArgs(new String[] {"--model", "review=sonnet-fast"})
-                        .problem("review", carries, Map.of()));
+        String unknownNamespace = RunOverride.fromArgs(new String[] {"--model", "review=acme/sonnet-fast"})
+                .problem("review", carries, Map.of());
+        check.contains("an unknown qualifier is not guessed from the leaf", unknownNamespace, "cannot be proven");
+        check.that("and does not claim the leaf is Anthropic",
+                unknownNamespace != null && !unknownNamespace.contains("anthropic")
+                        && !unknownNamespace.contains("is developed by"));
+        String alias = RunOverride.fromArgs(new String[] {"--model", "review=sonnet-fast"})
+                .problem("review", carries, Map.of());
+        check.contains("a provider alias is not a well-formed family id", alias, "cannot be proven");
+        check.that("sonnet-fast is not credited as Anthropic",
+                alias != null && !alias.contains("is developed by"));
         check.contains("a qualified openai/gpt-oss id uses the qualifier",
                 RunOverride.fromArgs(new String[] {"--model", "review=openai/gpt-oss-120b"})
                         .problem("review", carries, Map.of()), "openai");
+        check.contains("a nested router prefix uses the developer segment",
+                RunOverride.fromArgs(new String[] {"--model", "review=openrouter/openai/gpt-4o"})
+                        .problem("review", carries, Map.of()), "openai");
+        check.contains("proxy and models prefixes fall through the same way",
+                RunOverride.fromArgs(new String[] {"--model", "review=proxy/models/openai/gpt-4o"})
+                        .problem("review", carries, Map.of()), "openai");
+        Profile openaiReview = Profile.parse("""
+                version: 1
+                profile: openai-review
+                role: reviewer
+                vendor: openai
+                model: gpt-4o
+                command: codex
+                args: ["--model", "{{model}}"]
+                read_only: true
+                """, "openai-review.yaml");
+        check.eq("openrouter/openai/gpt-4o reaches an OpenAI reviewer", null,
+                RunOverride.fromArgs(new String[] {"--model", "review=openrouter/openai/gpt-4o"})
+                        .problem("review", openaiReview, Map.of()));
+        check.eq("a well-formed claude id still reaches", null,
+                RunOverride.fromArgs(new String[] {"--model", "review=claude-opus-4-6-thinking"})
+                        .problem("review", carries, Map.of()));
+        check.eq("sonnet-4 is a family id", null,
+                RunOverride.fromArgs(new String[] {"--model", "review=sonnet-4"})
+                        .problem("review", carries, Map.of()));
+        check.contains("claude-fast is an alias, not a family id",
+                RunOverride.fromArgs(new String[] {"--model", "review=claude-fast"})
+                        .problem("review", carries, Map.of()), "cannot be proven");
+        Profile qwen = Profile.parse("""
+                version: 1
+                profile: qwen-review
+                role: reviewer
+                vendor: qwen
+                command: qwen
+                args: ["--model", "{{model}}"]
+                read_only: true
+                """, "qwen-review.yaml");
+        check.eq("qwen2.5 is the qwen family", null,
+                RunOverride.fromArgs(new String[] {"--model", "review=qwen2.5"})
+                        .problem("review", qwen, Map.of()));
+        Profile llama = Profile.parse("""
+                version: 1
+                profile: llama-review
+                role: reviewer
+                vendor: llama
+                command: llama
+                args: ["--model", "{{model}}"]
+                read_only: true
+                """, "llama-review.yaml");
+        check.eq("llama-3.1 maps to meta-llama", null,
+                RunOverride.fromArgs(new String[] {"--model", "review=llama-3.1"})
+                        .problem("review", llama, Map.of()));
+        Profile mistral = Profile.parse("""
+                version: 1
+                profile: mistral-review
+                role: reviewer
+                vendor: mistral
+                command: mistral
+                args: ["--model", "{{model}}"]
+                read_only: true
+                """, "mistral-review.yaml");
+        check.eq("mistral-large is mistralai", null,
+                RunOverride.fromArgs(new String[] {"--model", "review=mistral-large"})
+                        .problem("review", mistral, Map.of()));
+        check.eq("an unqualified minimax leaf reaches a minimax profile", null,
+                RunOverride.fromArgs(new String[] {"--model", "review=minimax-m2"})
+                        .problem("review", minimax, Map.of()));
+        check.eq("codex-mini is OpenAI and reaches a codex profile", null,
+                RunOverride.fromArgs(new String[] {"--model", "review=codex-mini"})
+                        .problem("review", openaiReview, Map.of()));
+        for (String vendor : new String[] {"local", "ollama", "custom"}) {
+            Profile generic = Profile.parse("""
+                    version: 1
+                    profile: generic-review
+                    role: reviewer
+                    vendor: %s
+                    model: local-model
+                    command: runner
+                    args: ["--model", "{{model}}"]
+                    read_only: true
+                    """.formatted(vendor), "generic-review.yaml");
+            String genericRefusal = RunOverride.fromArgs(new String[] {"--model", "review=claude-opus"})
+                    .problem("review", generic, Map.of());
+            check.contains("a " + vendor + " profile cannot prove a reviewer developer",
+                    genericRefusal, "cannot be proven");
+        }
+        Profile writer = Profile.parse("""
+                version: 1
+                profile: claude-impl
+                role: implementer
+                vendor: claude
+                model: opus
+                command: claude
+                args: ["--model", "{{model}}"]
+                read_only: false
+                """, "claude-impl.yaml");
+        check.eq("a writer may take an unknown model id", null,
+                RunOverride.fromArgs(new String[] {"--model", "implement=widget-9000"})
+                        .problem("implement", writer, Map.of()));
+        check.contains("a writer still cannot change developer",
+                RunOverride.fromArgs(new String[] {"--model", "implement=gpt-4o"})
+                        .problem("implement", writer, Map.of()), "openai");
     }
 
 

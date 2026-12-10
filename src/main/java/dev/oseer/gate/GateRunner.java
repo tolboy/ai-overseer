@@ -129,7 +129,8 @@ public final class GateRunner {
             return finish(ledger, kind, false, "candidate_present", base(loaded, contractHash,
                     mergeBase, List.copyOf(initialPaths), List.of(), "reproduction requires an unchanged tree"));
         }
-        String baselineSource = kind.equals(BASELINE) || kind.equals(REPRODUCTION) ? git.sourceFingerprint(mergeBase) : null;
+        // Acceptance included: a gate command that rewrites source is not a receipt, whatever the phase.
+        String baselineSource = git.sourceFingerprint(mergeBase);
         boolean diagnoseFlakes = loaded.project().diagnoseFlakyChecks() && !kind.equals(REPRODUCTION);
 
         List<Map<String, Object>> commands = new ArrayList<>();
@@ -179,9 +180,11 @@ public final class GateRunner {
             if (baselineSource != null) {
                 String afterSource = git.sourceFingerprint(mergeBase);
                 if (!baselineSource.equals(afterSource)) {
+                    String message = kind.equals(ACCEPTANCE)
+                            ? "an acceptance command changed project source, so the receipt does not cover the rewritten tree"
+                            : "a " + kind.phase() + " command changed project source before vendor dispatch";
                     Map<String, Object> report = base(loaded, contractHash, mergeBase,
-                            List.copyOf(afterPaths), violations,
-                            "a " + kind.phase() + " command changed project source before vendor dispatch");
+                            List.copyOf(afterPaths), violations, message);
                     report.put("commands", commands);
                     report.put("source_fingerprint_before", baselineSource);
                     report.put("source_fingerprint_after", afterSource);
@@ -255,10 +258,15 @@ public final class GateRunner {
                     }
                     boolean sameSource = sourceBefore.equals(git.sourceFingerprint(mergeBase));
                     if (baselineSource != null && !sameSource) {
+                        String message = kind.equals(ACCEPTANCE)
+                                ? "an acceptance command changed project source, so the receipt does not cover the rewritten tree"
+                                : "the " + kind.phase() + " diagnostic retry changed project source";
                         Map<String, Object> report = base(loaded, contractHash, mergeBase, List.copyOf(afterPaths),
-                                List.of(), "the baseline diagnostic retry changed project source");
+                                List.of(), message);
                         report.put("commands", commands);
-                        return finish(ledger, kind, false, "baseline_mutated_source", report);
+                        report.put("source_fingerprint_before", baselineSource);
+                        report.put("source_fingerprint_after", git.sourceFingerprint(mergeBase));
+                        return finish(ledger, kind, false, kind.phase() + "_mutated_source", report);
                     }
                     retry.put("comparable", sameSource && retry.containsKey("exit_code"));
                 }
@@ -273,6 +281,16 @@ public final class GateRunner {
         Map<String, Object> report = base(loaded, contractHash, mergeBase,
                 List.copyOf(git.changedPaths(mergeBase)), List.of(), null);
         report.put("commands", commands);
+        String sourceAfter = git.sourceFingerprint(mergeBase);
+        if (baselineSource != null && !baselineSource.equals(sourceAfter)) {
+            report.put("source_fingerprint_before", baselineSource);
+            report.put("source_fingerprint_after", sourceAfter);
+            return finish(ledger, kind, false, kind.phase() + "_mutated_source", report);
+        }
+        if (baselineSource != null && sourceAfter != null) {
+            report.put("source_fingerprint_before", baselineSource);
+            report.put("source_fingerprint_after", sourceAfter);
+        }
         if (kind.equals(REPRODUCTION)) {
             List<String> passed = commands.stream().filter(item -> Long.valueOf(0).equals(item.get("exit_code")))
                     .map(item -> String.valueOf(item.get("command"))).toList();

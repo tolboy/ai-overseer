@@ -146,7 +146,28 @@ public final class RuntimeTest implements Suite {
                 Files.writeString(source, originalSource);
                 Files.writeString(projectContract, originalContract);
             }
+            try {
+                Files.writeString(projectContract, originalContract.replace(
+                        "\"echo gate-ok\"",
+                        "\"echo gate-mutated >> src/value.txt\""));
+                GateRunner.Outcome mutatingAcceptance = new GateRunner(runner).run(
+                        new ConfigLoader().load(repository, "smoke"),
+                        "test-mutating-acceptance", null, null);
+                check.eq("an acceptance command that rewrites source is not a receipt",
+                        "acceptance_mutated_source", mutatingAcceptance.code());
+                check.that("the receipt names both source fingerprints",
+                        mutatingAcceptance.data().get("source_fingerprint_before") != null
+                                && mutatingAcceptance.data().get("source_fingerprint_after") != null
+                                && !mutatingAcceptance.data().get("source_fingerprint_before")
+                                        .equals(mutatingAcceptance.data().get("source_fingerprint_after")));
+            } finally {
+                Files.writeString(source, originalSource);
+                Files.writeString(projectContract, originalContract);
+            }
             GateRunner.Outcome passed = new GateRunner(runner).run(loaded, "test-pass");
+            check.eq("a passing gate binds the fingerprint it checked",
+                    passed.data().get("source_fingerprint_before"),
+                    passed.data().get("source_fingerprint_after"));
             check.that("machine gate passes in-scope change", passed.ok());
             check.that("machine gate report written", Files.isRegularFile(passed.report()));
             check.that("ignored-path limitation disclosed", passed.data().containsKey("does_not_cover"));

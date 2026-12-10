@@ -33,9 +33,24 @@ final class WorkflowChecks {
                 evidence.steps(), baseline.contractSnapshot(), baseline.diffBaseCommit());
         // A later repair can change the tree after this receipt. The fingerprint says which
         // tree passed, so a kept-writer success cannot reuse a receipt from an earlier one.
-        if (outcome instanceof StageOutcome.Gate gate && gate.outcome().ok() && !evidence.steps().isEmpty()) {
-            String fingerprint = baseline.fingerprint();
-            if (fingerprint != null) evidence.steps().getLast().put("candidate_fingerprint", fingerprint);
+        if (outcome instanceof StageOutcome.Gate gate && !evidence.steps().isEmpty()) {
+            Map<String, Object> step = evidence.steps().getLast();
+            Map<String, Object> data = gate.outcome().data() == null ? Map.of() : gate.outcome().data();
+            Object before = data.get("source_fingerprint_before");
+            Object after = data.get("source_fingerprint_after");
+            if (before instanceof String verified && after instanceof String live) {
+                // The receipt is the tree the commands started on and finished on. A rewrite in
+                // between is not a passing gate, even if the runner reported ok.
+                if (verified.equals(live) && gate.outcome().ok()) {
+                    step.put("candidate_fingerprint", verified);
+                } else if (!verified.equals(live)) {
+                    step.put("ok", false);
+                    step.put("code", "acceptance_mutated_source");
+                }
+            } else if (gate.outcome().ok()) {
+                String fingerprint = baseline.fingerprint();
+                if (fingerprint != null) step.put("candidate_fingerprint", fingerprint);
+            }
         }
         return outcome;
     }

@@ -1,6 +1,11 @@
 package dev.oseer.dashboard;
 
+import dev.oseer.config.UserConfig;
 import dev.oseer.config.UserSetup;
+import dev.oseer.execution.ModelCheck;
+import dev.oseer.execution.VendorSettingsService;
+import dev.oseer.json.Json;
+import dev.oseer.process.ProcessRunner;
 import dev.oseer.testing.Check;
 import dev.oseer.testing.Suite;
 
@@ -10,6 +15,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
@@ -53,7 +59,21 @@ public final class PipelineBoardPageTest implements Suite {
             check.contains("a reload remembers that the person reordered", PipelineBoardUi.SCRIPT,
                     "prior.orderEdited");
             check.contains("a changed lineup drops the current preview", PipelineBoardUi.SCRIPT,
-                    "if(lineupMoved){state.preview=null");
+                    "if(lineupMoved){state.preview=null;invalidate()}");
+            check.contains("an explicit model equal to the saved default is dropped", PipelineBoardUi.SCRIPT,
+                    "slot.can_set_model&&prior.model[p]!==(slot.model||'')");
+            check.contains("an explicit effort equal to the saved default is dropped", PipelineBoardUi.SCRIPT,
+                    "prior.effort[p]!==(slot.effort||'')");
+            check.contains("a removed primary is not promoted to a pin", PipelineBoardUi.SCRIPT,
+                    "targetGone?(fresh(s).order||[]).slice()");
+            check.contains("and that pin is cleared", PipelineBoardUi.SCRIPT,
+                    "orderEdited:targetGone?false");
+            check.contains("an unresolved row is not a checkmark", PipelineBoardUi.SCRIPT,
+                    "const ok=!r.unresolved&&!r.refused&&!r.skipped");
+            check.contains("profile-only drift names the profile", PipelineBoardUi.SCRIPT,
+                    "chose profile '+m.expected_profile");
+            check.contains("effort-only drift names the effort", PipelineBoardUi.SCRIPT,
+                    "chose effort '+m.expected_effort");
             check.contains("connections and saved config reload the board", PipelineBoardUi.SCRIPT,
                     "document.addEventListener('oseer:connections-changed',load)");
             check.contains("and a saved config does too", PipelineBoardUi.SCRIPT,
@@ -129,11 +149,28 @@ public final class PipelineBoardPageTest implements Suite {
                             "candidates", List.of(Map.of("profile", "claude-review", "verified", true, "eligible", true))))),
                     Map.of("vendors", List.of(Map.of("id", "claude", "catalog", Map.of(
                             "status", "available", "freshness", "current", "stale", false,
+                            "refreshed_live", true,
                             "models", List.of(Map.of("id", "sonnet", "label", "Sonnet"))))),
                             "profiles", List.of(Map.of("name", "claude-review", "vendor_id", "claude"))),
                     reloaded);
+            Map<String, Object> liveSlot = slot(live, "review", "claude-review");
             check.eq("an authoritative live list that lacks the saved model is stale", true,
-                    slot(live, "review", "claude-review").get("model_stale"));
+                    liveSlot.get("model_stale"));
+            check.eq("and the badge says the list is live", "live", liveSlot.get("catalog"));
+            Map<String, Object> advisory = PipelineView.of(Map.of("stages", List.of(Map.of(
+                            "stage", "review", "kind", "role", "would_run", "claude-review",
+                            "candidates", List.of(Map.of("profile", "claude-review", "verified", true, "eligible", true))))),
+                    Map.of("vendors", List.of(Map.of("id", "claude", "catalog", Map.of(
+                            "status", "available", "freshness", "current", "stale", false,
+                            "refresh_mode", "cli_metadata",
+                            "models", List.of(Map.of("id", "sonnet", "label", "Sonnet"))))),
+                            "profiles", List.of(Map.of("name", "claude-review", "vendor_id", "claude"))),
+                    reloaded);
+            Map<String, Object> advisorySlot = slot(advisory, "review", "claude-review");
+            check.eq("a cli_metadata snapshot is not an authoritative miss", false,
+                    advisorySlot.get("model_stale"));
+            check.eq("and it stays a hint", "saved model is not in this advisory list",
+                    advisorySlot.get("model_hint"));
             Map<String, Object> cached = PipelineView.of(Map.of("stages", List.of(Map.of(
                             "stage", "review", "kind", "role", "would_run", "claude-review",
                             "candidates", List.of(Map.of("profile", "claude-review", "verified", true, "eligible", true))))),
@@ -155,6 +192,7 @@ public final class PipelineBoardPageTest implements Suite {
                     reloaded);
             Map<String, Object> localSlot = slot(localCache, "review", "claude-review");
             check.eq("a local cache does not mark the saved model stale", false, localSlot.get("model_stale"));
+            check.eq("and the badge says the list is cached", "cached", localSlot.get("catalog"));
             check.eq("and says the list is only advisory", "saved model is not in this advisory list",
                     localSlot.get("model_hint"));
             Map<String, Object> unknown = PipelineView.of(Map.of("stages", List.of(Map.of(
@@ -179,6 +217,46 @@ public final class PipelineBoardPageTest implements Suite {
             check.eq("an API profile cannot set a per-run model", false, apiSlot.get("can_set_model"));
             check.contains("and the note names the verification fingerprint",
                     String.valueOf(apiSlot.get("model_note")), "verification fingerprint");
+            Map<String, Object> fixedLive = PipelineView.of(Map.of("stages", List.of(Map.of(
+                            "stage", "review", "kind", "role", "would_run", "gateway-review",
+                            "candidates", List.of(Map.of("profile", "gateway-review", "verified", true, "eligible", true))))),
+                    Map.of("vendors", List.of(Map.of("id", "api-gateway", "catalog", Map.of(
+                            "status", "available", "freshness", "current", "stale", false,
+                            "refresh_mode", "remote_metadata", "refreshed_live", true,
+                            "models", List.of(Map.of("id", "other-model", "label", "Other"))))),
+                            "profiles", List.of(Map.of("name", "gateway-review", "vendor_id", "api-gateway"))),
+                    reloaded);
+            Map<String, Object> fixedSlot = slot(fixedLive, "review", "gateway-review");
+            check.eq("a fixed-model slot is not blocked by a fresh catalog miss", false,
+                    fixedSlot.get("model_stale"));
+            check.eq("and the miss is only a hint", "saved model is not in this advisory list",
+                    fixedSlot.get("model_hint"));
+            UserConfig loaded = UserConfig.load(home);
+            String fingerprint = loaded.connections().get("gateway").fingerprint();
+            Files.createDirectories(home.resolve("vendors"));
+            Files.writeString(home.resolve("vendors/api-gateway-catalog.json"), Json.write(Map.of(
+                    "configuration", fingerprint,
+                    "status", "available",
+                    "fetched_at", Instant.now().toString(),
+                    "models", List.of(Map.of("id", "other-model", "label", "Other")))));
+            Map<String, Object> listed = new VendorSettingsService(home, project, name -> null,
+                    new ModelCheck(new ProcessRunner()), home).list();
+            Map<String, Object> persistedVendor = ((List<Map<String, Object>>) listed.get("vendors")).stream()
+                    .filter(row -> "api-gateway".equals(row.get("id"))).findFirst().orElseThrow();
+            check.that("a catalog read from disk was not refreshed in this process",
+                    !Boolean.TRUE.equals(((Map<?, ?>) persistedVendor.get("catalog")).get("refreshed_live")));
+            Map<String, Object> persistedView = PipelineView.of(Map.of("stages", List.of(Map.of(
+                            "stage", "review", "kind", "role", "would_run", "gateway-review",
+                            "candidates", List.of(Map.of("profile", "gateway-review", "verified", true, "eligible", true))))),
+                    Map.of("vendors", List.of(persistedVendor),
+                            "profiles", List.of(Map.of("name", "gateway-review", "vendor_id", "api-gateway"))),
+                    loaded);
+            Map<String, Object> persistedSlot = slot(persistedView, "review", "gateway-review");
+            check.eq("a persisted current catalog does not mark the saved model stale", false,
+                    persistedSlot.get("model_stale"));
+            check.eq("and the board calls that list cached", "cached", persistedSlot.get("catalog"));
+            check.eq("with an advisory hint", "saved model is not in this advisory list",
+                    persistedSlot.get("model_hint"));
         }
     }
 

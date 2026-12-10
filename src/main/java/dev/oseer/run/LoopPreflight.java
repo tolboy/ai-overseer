@@ -45,6 +45,7 @@ final class LoopPreflight {
             boolean reviewByRisk,
             boolean dryRun,
             boolean selectModels,
+            boolean routingAvailable,
             RoleRunner roles,
             RunOverride overlay,
             Set<String> bootstrapStages,
@@ -120,6 +121,16 @@ final class LoopPreflight {
 
         Map<String, Object> reader = selectModels && !task.reviewOnly()
                 ? null : readerGap(root, workflow, user, task, reviewByRisk, roles);
+        // A hard stop already recorded (scope, contract, cap) stays a refusal. An
+        // independence gap the live router can still pair differently is only a warning.
+        if (reader != null && dryRun && routingAvailable && summary.get("would_stop") == null
+                && WorkflowAdmission.routingCanResolveReaderGap(workflow, user, task, reviewByRisk)) {
+            summary.put("routing_warning", "independent_review_unavailable");
+            summary.put("resolution", String.valueOf(reader.get("message")));
+            progress.line("      " + reader.get("message"));
+            progress.line("      live routing may still pair another writer and reader");
+            return Optional.empty();
+        }
         return checkGap(reader, "independent_review_unavailable", dryRun, progress, summary);
     }
 

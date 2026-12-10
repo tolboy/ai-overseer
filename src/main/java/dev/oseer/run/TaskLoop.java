@@ -521,10 +521,11 @@ public final class TaskLoop {
             }
         }
 
-        boolean selectModels = !dryRun && config.taskRouting() != null
+        boolean routingAvailable = config.taskRouting() != null
                 && !task.budget().strictCostCap() && modelSelectionEnabled(user);
+        boolean selectModels = !dryRun && routingAvailable;
         Optional<String> preflightStop = LoopPreflight.check(config.processes(), git, loaded, user,
-                workflow, task, diffBaseCommit, reviewByRisk, dryRun, selectModels, roles, overlay,
+                workflow, task, diffBaseCommit, reviewByRisk, dryRun, selectModels, routingAvailable, roles, overlay,
                 dev.oseer.run.Preparation.bootstrapStagesFor(user, prior),
                 authorizedFailover, budget, progress, summary);
         if (preflightStop.isPresent()) {

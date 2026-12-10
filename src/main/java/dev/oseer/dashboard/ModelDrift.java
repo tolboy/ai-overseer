@@ -14,14 +14,12 @@ import java.util.Set;
  * The dry run reports the cast it would dispatch. Any stage the person changed — a profile
  * pin, a model, or an effort — that the cast does not honour, and any cast row the dry run
  * refused, is {@code model_drift}. The preview is refused instead of starting a run on a
- * cast nobody chose. {@code prepare}, {@code plan} and {@code plan-review} stay unverified
- * when the cast has no row for them: those bootstrap stages run before a cast exists. A
- * stage the workflow will skip is reported in {@code skipped}, not as drift.
+ * cast nobody chose. A missing row is drift, including prepare and plan-review: those stages
+ * emit a cast row or a skipped reason, and a silent absence is not a pass. A stage the
+ * workflow will skip is reported in {@code skipped}, not as drift.
  */
 final class ModelDrift {
     private ModelDrift() {}
-
-    private static final Set<String> BOOTSTRAP = Set.of("prepare", "plan", "plan-review");
 
     record Result(List<Map<String, Object>> drift, List<String> unverified, List<Map<String, Object>> cast,
                   List<String> skipped) {
@@ -63,15 +61,9 @@ final class ModelDrift {
                     skipped.add(stage);
                     continue;
                 }
-                // The planner runs before a cast exists, so a missing bootstrap row
-                // is not evidence the dry run ignored the person.
-                if (BOOTSTRAP.contains(stage)) {
-                    unverified.add(stage);
-                } else {
-                    drift.add(item(stage, expectedModel, null, pinned, null, expectedEffort, null,
-                            "the dry run has no cast row for this stage"));
-                    drifted.add(stage);
-                }
+                drift.add(item(stage, expectedModel, null, pinned, null, expectedEffort, null,
+                        "the dry run has no cast row for this stage"));
+                drifted.add(stage);
                 continue;
             }
             if (skippedNames.contains(stage) || skippedRow(row)) {
@@ -97,6 +89,16 @@ final class ModelDrift {
                     efforts.get(stage), text(row.get("effort")), text(row.get("message"))));
         }
         return new Result(drift, unverified, cast, List.copyOf(skipped));
+    }
+
+    /** Stages the person named with a non-blank profile, model, or effort. */
+    static Set<String> selectedStages(Map<String, Object> params) {
+        Set<String> selected = new LinkedHashSet<>();
+        if (params == null) return selected;
+        for (String key : List.of("use", "model", "effort")) {
+            selected.addAll(strings(params.get(key)).keySet());
+        }
+        return selected;
     }
 
     /** Stages the dry run says it will not dispatch, from the result or its summary map. */

@@ -100,9 +100,25 @@ final class KeptWriterTree {
         if (prior.get("subtasks_total") instanceof Number total && total.intValue() > planned) {
             planned = total.intValue();
         }
-        if (!dispatched(Maps.mapListOf(prior.get("steps")), writer.name(), planned)) {
-            return "writer work remains on the run this decision keeps";
+        // The continuation skips every active implementer up to the stopped one, not only
+        // the stage named on the decision. A policy edit that inserts an earlier writer
+        // would otherwise keep a tree that writer never touched.
+        List<Map<String, Object>> steps = Maps.mapListOf(prior.get("steps"));
+        boolean reviewByRisk = user != null && user.policy() != null
+                && user.policy().reviewRequired(task.risk());
+        boolean reached = false;
+        for (Workflow.Stage stage : workflow.stages()) {
+            if (stage.kind() != Workflow.Kind.ROLE || !"implementer".equals(stage.role())) continue;
+            if (WorkflowAdmission.skipReason(stage, user, task, reviewByRisk) != null) continue;
+            if (!dispatched(steps, stage.name(), planned)) {
+                return "writer work remains on the run this decision keeps";
+            }
+            if (stage == writer || stage.name().equals(writer.name())) {
+                reached = true;
+                break;
+            }
         }
+        if (!reached) return "writer work remains on the run this decision keeps";
         if (laterActiveWriter(workflow, writer, user, task)) {
             return "writer work remains on the run this decision keeps";
         }

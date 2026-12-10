@@ -278,16 +278,56 @@ final class WorkflowPreview {
      * vendor fails over.
      */
     public static List<Map<String, Object>> overlayCast(UserConfig user, RunOverride overlay) {
+        return overlayCast(user, overlay, null, null, null, false);
+    }
+
+    /**
+     * The new-goal cast. {@code risk}, {@code reviewOnly} and {@code visualRequired} are the
+     * draft inputs already known; null means that input is not determined yet, so a condition
+     * that needs it is not skipped. A pin for the wrong role is refused only when the stage
+     * will actually run.
+     */
+    public static List<Map<String, Object>> overlayCast(UserConfig user, RunOverride overlay,
+                                                         String risk, Boolean reviewOnly,
+                                                         Boolean visualRequired) {
+        return overlayCast(user, overlay, risk, reviewOnly, visualRequired, true);
+    }
+
+    private static List<Map<String, Object>> overlayCast(UserConfig user, RunOverride overlay,
+                                                          String risk, Boolean reviewOnly,
+                                                          Boolean visualRequired, boolean emitSkips) {
         List<Map<String, Object>> rows = new ArrayList<>();
         if (user == null || user.policy() == null || user.policy().workflow() == null) return rows;
+        if (overlay == null) overlay = RunOverride.NONE;
         for (Workflow.Stage stage : user.policy().workflow().stages()) {
             if (stage.kind() != Workflow.Kind.ROLE) continue;
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("stage", stage.name());
             row.put("role", stage.role());
+            if (emitSkips) {
+                String skip = determinedSkip(stage, user, risk, reviewOnly, visualRequired);
+                if (skip != null) {
+                    row.put("skipped", true);
+                    row.put("reason", skip);
+                    rows.add(row);
+                    continue;
+                }
+            }
             String pinned = overlay.pinnedProfile(stage.name());
             Profile chosen = pinned == null ? null : user.profiles().get(pinned);
             var spec = user.policy().roles().get(stage.role());
+            if (pinned != null && chosen != null) {
+                String rejection = RoleResolver.pinRejection(chosen, stage.role());
+                // An unverified starter can still show the model this run would send.
+                // Verification is a separate fact. A wrong role or a writable judge cannot.
+                if (rejection != null && !"profile_unverified".equals(rejection)) {
+                    row.put("profile", pinned);
+                    row.put("unresolved", rejection);
+                    row.put("refused", rejection);
+                    rows.add(row);
+                    continue;
+                }
+            }
             if (chosen == null && pinned == null && spec != null) {
                 for (String name : spec.profiles()) {
                     Profile candidate = user.profiles().get(name);
@@ -315,6 +355,43 @@ final class WorkflowPreview {
             rows.add(row);
         }
         return rows;
+    }
+
+    /**
+     * A skip the draft inputs already prove, or null when the stage might still run.
+     * A condition the draft has already falsified wins over a missing role: the stage
+     * will not run, and that is the reason the cast should name.
+     */
+    private static String determinedSkip(Workflow.Stage stage, UserConfig user, String risk,
+                                          Boolean reviewOnly, Boolean visualRequired) {
+        for (String condition : stage.when()) {
+            Boolean holds = draftHolds(condition, user, risk, reviewOnly, visualRequired);
+            if (Boolean.FALSE.equals(holds)) return "condition_not_met:" + condition;
+        }
+        if (stage.kind() == Workflow.Kind.ROLE) {
+            boolean configured = user.policy() != null && user.policy().roles().containsKey(stage.role());
+            if (!configured) return "role_not_configured";
+        }
+        return null;
+    }
+
+    private static Boolean draftHolds(String condition, UserConfig user, String risk,
+                                       Boolean reviewOnly, Boolean visualRequired) {
+        return switch (condition) {
+            case "always" -> Boolean.TRUE;
+            case "review_required" -> {
+                if (Boolean.TRUE.equals(reviewOnly)) yield Boolean.TRUE;
+                boolean byRisk = risk != null && user.policy() != null && user.policy().reviewRequired(risk);
+                if (byRisk) yield Boolean.TRUE;
+                if (Boolean.FALSE.equals(reviewOnly) && risk != null) yield Boolean.FALSE;
+                yield null;
+            }
+            case "visual_qa_required" -> visualRequired;
+            case "risk_low" -> risk == null ? null : "low".equals(risk);
+            case "risk_medium" -> risk == null ? null : "medium".equals(risk);
+            case "risk_high" -> risk == null ? null : "high".equals(risk);
+            default -> Boolean.TRUE;
+        };
     }
 
     private static void projectProfile(Map<String, Object> row, Profile chosen) {

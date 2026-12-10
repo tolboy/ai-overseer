@@ -94,6 +94,39 @@ final class WorkflowAdmission {
         return null;
     }
 
+    /**
+     * Whether a later live routing pass could pair some verified writer with a verified
+     * reader from another developer. The default roster's independence gap is then a
+     * warning: the dry run has not proved the run is impossible.
+     */
+    static boolean routingCanResolveReaderGap(Workflow workflow, UserConfig user,
+                                               TaskSpec.ResolvedTask task, boolean reviewByRisk) {
+        if (workflow == null || user == null || user.policy() == null || task == null) return false;
+        Set<String> writers = new LinkedHashSet<>();
+        Set<String> readers = new LinkedHashSet<>();
+        for (Workflow.Stage stage : workflow.stages()) {
+            if (stage.kind() != Workflow.Kind.ROLE) continue;
+            if (skipReason(stage, user, task, reviewByRisk) != null) continue;
+            Policy.RoleSpec spec = user.policy().roles().get(stage.role());
+            if (spec == null) continue;
+            boolean reader = judgesCandidate(stage, task);
+            for (String name : spec.profiles()) {
+                Profile profile = user.profiles().get(name);
+                if (profile == null || !profile.verified() || !stage.role().equals(profile.role())) continue;
+                String vendor = profile.independenceVendor();
+                if (vendor == null || vendor.isBlank()) continue;
+                if (reader) readers.add(vendor);
+                else if (!profile.readOnly()) writers.add(vendor);
+            }
+        }
+        for (String writer : writers) {
+            for (String reader : readers) {
+                if (!writer.equals(reader)) return true;
+            }
+        }
+        return false;
+    }
+
     static boolean allowsSameVendorPeer(TaskSpec.ResolvedTask task) {
         return !task.reviewOnly() && "same_vendor_peer".equals(task.reviewAssurance());
     }

@@ -615,6 +615,12 @@ public final class Preparation {
             previewMap.put("reviewer_vendor", canonicalVendorOf(reviewer, user));
             Object assurance = reviewer.details() == null ? null : reviewer.details().get("independence");
             if (assurance != null) previewMap.put("assurance", String.valueOf(assurance));
+            if (reviewer.details() != null) {
+                if (reviewer.details().get("model") != null) previewMap.put("model", reviewer.details().get("model"));
+                Object effort = reviewer.details().get("effort_requested");
+                if (effort == null) effort = reviewer.details().get("effort");
+                if (effort != null) previewMap.put("effort", effort);
+            }
             previewMap.put("ok", reviewer.ok());
             previewMap.put("code", String.valueOf(reviewerCode));
             if (reviewer.rejected() != null && !reviewer.rejected().isEmpty()) {
@@ -630,6 +636,48 @@ public final class Preparation {
         }
         return new Outcome(true, "dry_run", "planner dry-run; no contract compiled",
                 outcome, null, 0, 0, 0, preview);
+    }
+
+    /** A cast row for a preparation role the dry run actually resolved. */
+    public static Map<String, Object> castRow(String stage, String role, RoleRunner.Outcome outcome) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("stage", stage);
+        row.put("role", role);
+        if (outcome == null || !outcome.ok()) {
+            row.put("unresolved", outcome == null ? "no outcome" : String.valueOf(outcome.code()));
+            row.put("refused", outcome == null ? "unresolved" : String.valueOf(outcome.code()));
+            if (outcome != null && outcome.profile() != null) row.put("profile", outcome.profile());
+            return row;
+        }
+        row.put("profile", outcome.profile());
+        row.put("vendor", outcome.vendor());
+        copyModelEffort(row, outcome.details());
+        return row;
+    }
+
+    /** A cast row for the plan-review preview map {@link #handleDryRun} already built. */
+    public static Map<String, Object> castRow(String stage, String role, Map<String, Object> preview) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("stage", stage);
+        row.put("role", role);
+        if (preview == null || !Boolean.TRUE.equals(preview.get("ok"))) {
+            row.put("unresolved", preview == null ? "no outcome" : String.valueOf(preview.get("code")));
+            row.put("refused", preview == null || preview.get("code") == null ? "unresolved" : preview.get("code"));
+            if (preview != null && preview.get("profile") != null) row.put("profile", preview.get("profile"));
+            return row;
+        }
+        row.put("profile", preview.get("profile"));
+        row.put("vendor", preview.get("vendor"));
+        copyModelEffort(row, preview);
+        return row;
+    }
+
+    private static void copyModelEffort(Map<String, Object> row, Map<String, Object> details) {
+        if (details == null) return;
+        if (details.get("model") != null) row.put("model", details.get("model"));
+        Object effort = details.get("effort");
+        if (effort == null) effort = details.get("effort_requested");
+        if (effort != null) row.put("effort", effort);
     }
 
     private static String canonicalVendorOf(RoleRunner.Outcome outcome, UserConfig user) {

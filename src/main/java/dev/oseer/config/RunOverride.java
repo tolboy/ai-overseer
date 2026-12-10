@@ -3,7 +3,6 @@ package dev.oseer.config;
 import dev.oseer.role.RoleRunner;
 
 import java.util.LinkedHashMap;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -274,7 +273,7 @@ public final class RunOverride {
     public static boolean modelReaches(Profile profile, String model) {
         if (profile == null || model == null || !MODEL_ID.matcher(model).matches()) return false;
         if (!modelChannelOpen(profile)) return false;
-        return !developerConflicts(profile, model);
+        return ModelDeveloper.overrideProblem(profile, model) == null;
     }
 
     /**
@@ -299,10 +298,9 @@ public final class RunOverride {
             return "this profile pins its model in the verification fingerprint, so a per-run model "
                     + "fails dispatch and can change the model developer on a gateway";
         }
-        if (model != null && MODEL_ID.matcher(model).matches() && developerConflicts(profile, model)) {
-            return "model " + model + " is developed by " + modelDeveloper(model)
-                    + " but profile " + profile.name() + " belongs to " + profileDeveloper(profile)
-                    + ", so a per-run model would change the model developer";
+        if (model != null && MODEL_ID.matcher(model).matches()) {
+            String developer = ModelDeveloper.overrideProblem(profile, model);
+            if (developer != null) return developer;
         }
         if (!modelChannelOpen(profile)) {
             return "profile " + profile.name() + " has no {{model}} in its args, so the CLI would run its own default";
@@ -319,65 +317,14 @@ public final class RunOverride {
         return "--model " + stage + "=" + model + " cannot reach the vendor: " + why;
     }
 
-    /**
-     * Known model developer, or null when the id does not name one.
-     * A qualified id ({@code vendor/model}) uses the qualifier and does not guess from the
-     * leaf. An unqualified id falls back to the leaf prefix.
-     */
+    /** Known model developer, or null when the id does not prove one. Shared with independence. */
     static String modelDeveloper(String model) {
-        if (model == null || model.isBlank()) return null;
-        String id = model.trim();
-        int slash = id.indexOf('/');
-        if (slash > 0 && slash < id.length() - 1) {
-            return knownDeveloper(id.substring(0, slash));
-        }
-        return developerOfLeaf(id.toLowerCase(Locale.ROOT));
+        return ModelDeveloper.of(model);
     }
 
-    /** Profile developer when it is one this check knows, otherwise null (unknown is not a conflict). */
+    /** Profile developer when it is one this check knows, otherwise null. */
     static String profileDeveloper(Profile profile) {
-        if (profile == null || profile.modelVendor() == null) return null;
-        return knownDeveloper(profile.modelVendor());
-    }
-
-    /**
-     * A developer this check knows how to compare. Anything else, including an unknown
-     * qualifier, is null so it cannot invent a conflict or hide one by reading the leaf.
-     */
-    private static String knownDeveloper(String raw) {
-        if (raw == null || raw.isBlank()) return null;
-        String id = raw.trim().toLowerCase(Locale.ROOT);
-        if ("antigravity".equals(id) || "agy".equals(id)) return "google";
-        if ("zhipu".equals(id)) return "z-ai";
-        String canonical = Profile.canonicalVendor(id);
-        if (canonical == null) return null;
-        canonical = canonical.toLowerCase(Locale.ROOT);
-        if ("zhipu".equals(canonical)) return "z-ai";
-        return switch (canonical) {
-            case "openai", "anthropic", "x-ai", "google", "deepseek", "z-ai",
-                    "minimax", "qwen", "meta-llama", "mistralai" -> canonical;
-            default -> null;
-        };
-    }
-
-    /** Unqualified leaf. Open weights are not OpenAI. */
-    private static String developerOfLeaf(String id) {
-        if (id.startsWith("gpt-oss")) return null;
-        if (id.startsWith("claude") || id.startsWith("opus") || id.startsWith("sonnet") || id.startsWith("haiku")) {
-            return "anthropic";
-        }
-        if (id.startsWith("gpt-") || id.matches("o\\d.*")) return "openai";
-        if (id.startsWith("gemini")) return "google";
-        if (id.startsWith("grok")) return "x-ai";
-        if (id.startsWith("deepseek")) return "deepseek";
-        if (id.startsWith("glm")) return "z-ai";
-        return null;
-    }
-
-    private static boolean developerConflicts(Profile profile, String model) {
-        String modelDeveloper = modelDeveloper(model);
-        String profileDeveloper = profileDeveloper(profile);
-        return modelDeveloper != null && profileDeveloper != null && !modelDeveloper.equals(profileDeveloper);
+        return ModelDeveloper.ofProfile(profile);
     }
 
     private static String effortRefusal(String stage, Profile profile, String effort) {

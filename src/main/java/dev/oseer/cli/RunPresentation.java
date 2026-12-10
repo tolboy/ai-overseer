@@ -32,7 +32,7 @@ public final class RunPresentation {
             report.put(field, summary.get(field));
         }
         for (String field : List.of("corpus_status", "corpus_undelivered", "corpus_reason", "tree_safe_to_delete",
-                "would_stop", "cast", "skipped_stages")) {
+                "would_stop", "cast", "skipped_stages", "resolution", "routing_warning")) {
             Object value = summary.get(field);
             if (value != null) report.put(field, value);
         }

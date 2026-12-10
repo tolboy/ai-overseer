@@ -91,6 +91,19 @@ public final class RoleResolver {
 
     public static boolean judges(String role) { return JUDGING_ROLES.contains(role); }
 
+    /**
+     * Why a named profile cannot be pinned to {@code role}, or null when the role matches
+     * and the profile is verified. The new-goal cast asks this before it shows the pin as
+     * the profile that would run.
+     */
+    public static String pinRejection(Profile profile, String role) {
+        if (profile == null) return "unknown profile";
+        if (role != null && !role.equals(profile.role())) return "role_mismatch";
+        if (judges(role) && !profile.readOnly()) return JUDGE_NOT_READ_ONLY;
+        if (!profile.verified()) return "profile_unverified";
+        return null;
+    }
+
     public record Resolution(Profile selected, Map<String, String> rejected, String assurance) {
         public Resolution(Profile selected, Map<String, String> rejected) {
             this(selected, rejected, NONE);
@@ -334,6 +347,20 @@ public final class RoleResolver {
      */
     public static String assuranceOf(Policy.RoleSpec spec, Profile profile,
                               Map<String, Profile> profiles, Writers writers) {
+        return assuranceOf(spec, profile, profiles, writers, profile.independenceVendor());
+    }
+
+    /**
+     * Same rules as {@link #assuranceOf(Policy.RoleSpec, Profile, Map, Writers)}, measured
+     * against {@code developer} rather than the saved profile vendor.
+     *
+     * A per-run model keeps the profile's vendor column, so the saved vendor would still
+     * say "independent" after the model that actually runs was written by someone else.
+     * Callers that adapt a model pass the effective developer. A null developer is not
+     * proof of independence; the caller refuses that override before asking.
+     */
+    public static String assuranceOf(Policy.RoleSpec spec, Profile profile,
+                              Map<String, Profile> profiles, Writers writers, String developer) {
         if (judges(spec.role()) && !profile.readOnly()) return "refused:" + JUDGE_NOT_READ_ONLY;
         if (!profile.readOnly()) return NONE;
         if (!writers.known()) {
@@ -342,7 +369,8 @@ public final class RoleResolver {
             }
             return UNPROVEN;
         }
-        if (!writers.contains(profile.independenceVendor())) return INDEPENDENT;
+        String vendor = Profile.canonicalVendor(developer);
+        if (!writers.contains(vendor)) return INDEPENDENT;
         if (spec.requireIndependentVendor()) return "refused:same_vendor_as_writer";
         if ("plan_reviewer".equals(spec.role())) return SAME_VENDOR_UNVERIFIED;
         Policy.PeerPair pair = spec.peer();
@@ -350,7 +378,7 @@ public final class RoleResolver {
         String invalid = pair.problem(profiles, spec.role());
         if (invalid != null) return "refused:peer_pair_invalid:" + invalid;
         if (!pair.reviewer().equals(profile.name())) return "refused:shares_vendor_with_writer";
-        if (!writers.vendors().equals(Set.of(profile.independenceVendor()))) {
+        if (vendor == null || !writers.vendors().equals(Set.of(vendor))) {
             return "refused:shares_vendor_with_writer";
         }
         // The pair names one writer. A tree that a second profile of the same vendor also

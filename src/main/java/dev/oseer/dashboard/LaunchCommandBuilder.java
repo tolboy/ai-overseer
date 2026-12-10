@@ -162,9 +162,11 @@ final class LaunchCommandBuilder {
     }
 
     /**
-     * Stage names the CLI will admit: every configured workflow stage, plus the bootstrap
-     * stages preparation actually overlays. A null policy uses the built-in chain. An
-     * unreadable home fails closed rather than guessing a name through.
+     * Stage names the CLI will admit: role stages, plus the bootstrap stages preparation
+     * overlays. Machine gates and the browser harness have no profile to pin, and the CLI
+     * rejects an overlay that names them. A missing policy uses the built-in chain. A
+     * policy file that is present but does not parse fails closed: falling open onto the
+     * built-in names would admit a stage the broken file never declared.
      */
     static Set<String> admittedStages(Path home) throws RunLauncher.Refused {
         UserConfig user;
@@ -173,11 +175,16 @@ final class LaunchCommandBuilder {
         } catch (Exception failed) {
             throw new RunLauncher.Refused(400, "stages_unreadable", "the workflow stages could not be read");
         }
+        if (user != null && user.policyPresent() && user.policy() == null) {
+            throw new RunLauncher.Refused(400, "stages_unreadable",
+                    "policy.yaml is present but does not parse, so stage names cannot be admitted");
+        }
         Workflow workflow = user == null || user.policy() == null
                 ? Workflow.builtIn() : user.policy().workflow();
         Set<String> names = new LinkedHashSet<>();
         if (workflow != null) {
             for (Workflow.Stage stage : workflow.stages()) {
+                if (stage.kind() != Workflow.Kind.ROLE) continue;
                 if (stage.name() != null && !stage.name().isBlank()) names.add(stage.name());
             }
         }
@@ -205,11 +212,12 @@ final class LaunchCommandBuilder {
                     default -> RunLauncher.EFFORT;
                 };
                 // Membership, not a character class: a configured name may contain '_' or a space.
-                // '=' or a leading dash would split or be read as another flag.
+                // '=' would split the pair. A leading '--' is another flag. One leading dash is
+                // a legal stage name: the CLI accepts `--use -review=profile`.
                 boolean stageOk = allowedStages.contains(stage) && !stage.isBlank()
                         && stage.indexOf('=') < 0 && stage.indexOf('\0') < 0
                         && stage.indexOf('\n') < 0 && stage.indexOf('\r') < 0
-                        && !stage.startsWith("-");
+                        && !stage.startsWith("--");
                 if (!stageOk || !allowed.matcher(value).matches()) {
                     throw new RunLauncher.Refused(400, spec[0] + "_invalid",
                             spec[0] + " " + stage + "=" + value + " is not a stage and a name");

@@ -13,4 +13,11 @@ public final class CastPreview {
     public static List<Map<String, Object>> of(UserConfig user, RunOverride overlay) {
         return WorkflowPreview.overlayCast(user, overlay == null ? RunOverride.NONE : overlay);
     }
+
+    /** New-goal cast: draft inputs that are already known decide which stages are skipped. */
+    public static List<Map<String, Object>> of(UserConfig user, RunOverride overlay,
+                                                String risk, Boolean reviewOnly, Boolean visualRequired) {
+        return WorkflowPreview.overlayCast(user, overlay == null ? RunOverride.NONE : overlay,
+                risk, reviewOnly, visualRequired);
+    }
 }

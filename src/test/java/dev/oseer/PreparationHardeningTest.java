@@ -387,6 +387,11 @@ public final class PreparationHardeningTest implements Suite {
         check.eq("dry-run previewed pinned planner", "plan-alt", dryReview.get("planner_profile"));
         check.eq("dry-run previewed pinned plan_reviewer", "rev-alt", dryReview.get("reviewer_profile"));
         check.eq("dry-run previewed independent assurance", RoleResolver.INDEPENDENT, dryReview.get("assurance"));
+        List<Map<String, Object>> dryCast = (List<Map<String, Object>>) dry.report().get("cast");
+        check.that("the do dry-run cast names the pinned planner", dryCast.stream().anyMatch(row ->
+                "prepare".equals(row.get("stage")) && "plan-alt".equals(row.get("profile"))));
+        check.that("and the pinned plan reviewer", dryCast.stream().anyMatch(row ->
+                "plan-review".equals(row.get("stage")) && "rev-alt".equals(row.get("profile"))));
 
         // 3. Full `oseer do --prepare always` (Preparation + TaskLoop + WorkflowAdmission.overlayGap)
         // must accept prepare and plan-review overrides without throwing run_override_unknown_stage.
@@ -404,6 +409,16 @@ public final class PreparationHardeningTest implements Suite {
         check.eq("full run used pinned plan_reviewer", "rev-alt", fullHistory.get(0).get("reviewer_profile"));
         check.that("full run actually executed implementer and created output",
                 Files.isRegularFile(fullProj.resolve("src/result.txt")));
+        DoCommand.Outcome reused = new DoCommand(new ProcessRunner())
+                .run(new DoCommand.Options(fullProj, GOAL, "app", "low", "hello", "ov-reuse",
+                        "HEAD", true, true, false, false, false, false, null, "auto"),
+                        UserConfig.load(home));
+        check.that("reusing the contract still previews", reused.ok());
+        List<Map<String, Object>> skipped = (List<Map<String, Object>>) reused.report().get("skipped_stages");
+        check.that("prepare is reported skipped because the contract was reused", skipped.stream().anyMatch(row ->
+                "prepare".equals(row.get("stage")) && "contract_reused".equals(row.get("reason"))));
+        check.that("and plan-review is skipped with it", skipped.stream().anyMatch(row ->
+                "plan-review".equals(row.get("stage")) && "contract_reused".equals(row.get("reason"))));
 
         // 4. Operator pin cannot waive strict independence.
         Path samePinProj = sandbox.resolve("override-same-pin");

@@ -6,6 +6,7 @@ import dev.oseer.role.RoleRunner;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -49,6 +50,12 @@ final class HostDesktopBlock {
                     + "|\\bunresolved\\b|\\bmismatch\\b|not implemented",
             Pattern.CASE_INSENSITIVE);
 
+    /** A non-zero exit the prose words above do not name. {@code exit 0} is not one. */
+    private static final Pattern COMMAND_FAILURE = Pattern.compile(
+            "\\bexit(?:ed)?(?:\\s+(?:code|status|with))?\\s*[:=]?\\s*[1-9]\\d*\\b"
+                    + "|\\bnon-?zero\\b|\\bpanic\\b|\\bassertion\\b",
+            Pattern.CASE_INSENSITIVE);
+
     /** Commas and the words and/but start a new claim, so one sentence can carry two failures. */
     private static final Pattern CLAUSE = Pattern.compile(
             "\\s*,\\s*|\\s+\\band\\b\\s+|\\s+\\bbut\\b\\s+", Pattern.CASE_INSENSITIVE);
@@ -86,20 +93,27 @@ final class HostDesktopBlock {
         }
         // A command the account ran is evidence too. A failing check it names that is not
         // a desktop cause means the stop was not "only the desktop".
+        List<String> failingCommands = new ArrayList<>();
         addCommands(clauses, account.get("commands_run"));
+        collectFailing(failingCommands, account.get("commands_run"));
         if (outcome.details() != null && outcome.details().get("commands_run") != account.get("commands_run")) {
             addCommands(clauses, outcome.details().get("commands_run"));
+            collectFailing(failingCommands, outcome.details().get("commands_run"));
         }
         List<String> desktop = new ArrayList<>();
         for (String clause : clauses) {
             boolean names = DESKTOP.matcher(clause).find();
             String withoutNothing = NOTHING_FAILED.matcher(clause).replaceAll(" ");
-            boolean fails = FAILURE.matcher(withoutNothing).find();
+            boolean fails = FAILURE.matcher(withoutNothing).find()
+                    || COMMAND_FAILURE.matcher(clause).find();
             if (fails && !names) return null;
             // A desktop mention on its own is not evidence. The clause has to name the failure too.
             if (names && fails) desktop.add(clause.length() > 240 ? clause.substring(0, 240) + "…" : clause);
         }
         if (desktop.isEmpty()) return null;
+        // The green baseline has to be a run of the check that failed. An empty command
+        // list, or a list that never ran that check, is not that receipt.
+        if (!baselineCovers(summary, failingCommands)) return null;
         Map<String, Object> evidence = new LinkedHashMap<>();
         evidence.put("cause", "host_desktop");
         evidence.put("stage_role", "implementer");
@@ -113,6 +127,55 @@ final class HostDesktopBlock {
         evidence.put("options", "advance-to-gates keeps this tree and runs the machine gates and the "
                 + "readers on the host without paying the writer again; retry dispatches the writer again");
         return evidence;
+    }
+
+    private static boolean baselineCovers(Map<String, Object> summary, List<String> failingCommands) {
+        List<String> baseline = new ArrayList<>();
+        if (summary.get("baseline_commands") instanceof List<?> commands) {
+            for (Object command : commands) {
+                if (command instanceof String text) {
+                    String body = commandBody(text);
+                    if (!body.isEmpty()) baseline.add(body);
+                }
+            }
+        }
+        if (baseline.isEmpty()) return false;
+        for (String failing : failingCommands) {
+            String body = commandBody(failing);
+            if (body.isEmpty()) return false;
+            boolean matched = false;
+            for (String recorded : baseline) {
+                if (body.contains(recorded) || recorded.contains(body)) {
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) return false;
+        }
+        return true;
+    }
+
+    /** The command itself, without the exit note that follows it. */
+    private static String commandBody(String raw) {
+        String text = raw == null ? "" : raw.strip();
+        int exit = text.toLowerCase(Locale.ROOT).indexOf("exit");
+        if (exit > 0) text = text.substring(0, exit);
+        return text.replaceAll("[():,]", " ").replaceAll("\\s+", " ").strip().toLowerCase(Locale.ROOT);
+    }
+
+    private static void collectFailing(List<String> into, Object commands) {
+        if (commands instanceof String text) {
+            if (commandFailed(text)) into.add(text);
+        } else if (commands instanceof List<?> list) {
+            for (Object command : list) {
+                if (command instanceof String text && commandFailed(text)) into.add(text);
+            }
+        }
+    }
+
+    private static boolean commandFailed(String text) {
+        String withoutNothing = NOTHING_FAILED.matcher(text).replaceAll(" ");
+        return FAILURE.matcher(withoutNothing).find() || COMMAND_FAILURE.matcher(text).find();
     }
 
     private static void addCommands(List<String> into, Object commands) {

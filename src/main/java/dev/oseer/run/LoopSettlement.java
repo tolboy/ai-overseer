@@ -76,6 +76,26 @@ final class LoopSettlement {
         return new TaskLoop.Outcome(true, "dry_run", "none", file, summary);
     }
 
+    /**
+     * The fingerprint the success decision is bound to. A passing gates step that recorded
+     * the tree it actually checked wins over a live read: a command that rewrote source
+     * after the receipt must not be approved as that receipt.
+     */
+    static String fingerprintForSuccess(List<Map<String, Object>> steps, String live) {
+        if (steps != null) {
+            for (int index = steps.size() - 1; index >= 0; index--) {
+                Map<String, Object> step = steps.get(index);
+                if (!"gates".equals(String.valueOf(step.get("step")))) continue;
+                if (!Boolean.TRUE.equals(step.get("ok"))) continue;
+                if (step.get("candidate_fingerprint") instanceof String verified && !verified.isBlank()) {
+                    return verified;
+                }
+                break;
+            }
+        }
+        return live;
+    }
+
     TaskLoop.Outcome finishReadyForHuman(
             Path root,
             String runId,
@@ -105,7 +125,7 @@ final class LoopSettlement {
         Path file = ledger.writeReport("task-run", summary);
         String verdict = buildHumanGateVerdict(summary, steps, stale);
         HumanDecision decision = new ApprovalStore(root).createSuccess(runId, task.id(),
-                verdict, file, git.sourceFingerprint(diffBaseCommit),
+                verdict, file, fingerprintForSuccess(steps, git.sourceFingerprint(diffBaseCommit)),
                 task.budget().gateTtlHours() == null ? null
                         : Duration.ofHours(task.budget().gateTtlHours()));
         if (decision.expiresAt() != null) {

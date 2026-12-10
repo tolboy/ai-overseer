@@ -139,7 +139,10 @@ final class PipelineView {
         // The catalog loader says "current" for a list it just fetched. "live" and "fresh"
         // are accepted too. A local cache or an unknown freshness is advisory only.
         boolean freshList = "current".equals(freshness) || "live".equals(freshness) || "fresh".equals(freshness);
-        boolean authoritative = live && freshList && !"local_cache".equals(refresh)
+        // A list read from disk, or a cli_metadata / remote_metadata snapshot, is advisory
+        // until this process refreshed it. fixed-model slots never block Preview on membership.
+        boolean refreshedLive = Boolean.TRUE.equals(catalog.get("refreshed_live"));
+        boolean authoritative = live && freshList && refreshedLive && !"local_cache".equals(refresh)
                 && !staleCatalog && !aliasOnly;
         Map<String, Object> slot = new LinkedHashMap<>();
         slot.put("profile", name);
@@ -150,12 +153,14 @@ final class PipelineView {
         slot.put("effort", profile != null ? profile.effort() : settings.get("effort"));
         slot.put("models", listed);
         slot.put("efforts", settings.get("efforts") instanceof List<?> efforts ? efforts : List.of());
-        slot.put("catalog", !live ? "unavailable" : staleCatalog ? "cached" : "live");
+        slot.put("catalog", !live ? "unavailable"
+                : (staleCatalog || "local_cache".equals(refresh) || !refreshedLive) ? "cached" : "live");
         boolean missing = model != null && !ids.isEmpty() && !ids.contains(model);
-        slot.put("model_stale", authoritative && missing);
-        // Advisory lists can omit a valid saved model. Say so, and do not block Preview.
-        if (!authoritative && missing) slot.put("model_hint", "saved model is not in this advisory list");
         boolean carries = profile != null && RunOverride.modelChannelOpen(profile);
+        boolean staleModel = authoritative && missing && carries;
+        slot.put("model_stale", staleModel);
+        // Advisory lists, and fixed-model slots, can omit a saved model. Say so, and do not block Preview.
+        if (missing && !staleModel) slot.put("model_hint", "saved model is not in this advisory list");
         slot.put("can_set_model", carries);
         if (!carries) {
             String note = profile == null ? "profile not loaded"

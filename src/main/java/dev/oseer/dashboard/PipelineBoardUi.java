@@ -115,6 +115,7 @@ final class PipelineBoardUi {
             function primary(stage){const c=state.chosen[stage.stage];return c?slotOf(stage,c.order[0]):null}
             function modelFor(stage,slot){const c=state.chosen[stage.stage];return (c&&c.model[slot.profile])||slot.model||''}
             function effortFor(stage,slot){const c=state.chosen[stage.stage];return (c&&c.effort[slot.profile])||slot.effort||''}
+            function effectLine(stage,chosen){const parts=[];for(const name of (chosen.order||[])){const slot=slotOf(stage,name);const model=(chosen.model&&chosen.model[name]!=null)?chosen.model[name]:(slot&&slot.model)||'';const effort=(chosen.effort&&chosen.effort[name]!=null)?chosen.effort[name]:(slot&&slot.effort)||'';parts.push(name+'='+model+'/'+effort)}return stage.stage+':'+parts.join(',')}
             function blocked(stage){const p=primary(stage);if(!p)return false;const m=modelFor(stage,p);return p.model_stale&&m===p.model}
             function changed(stage){const c=state.chosen[stage.stage];const base=fresh(stage);return c&&(c.order.join()!==base.order.join()||Object.keys(c.model).length>0||Object.keys(c.effort).length>0)}
             // Drag rules, in one place: a fallback may become its stage's primary, and reviewer
@@ -198,9 +199,9 @@ final class PipelineBoardUi {
             if((d.command||[]).length)body.append(el('code',null,d.command.join(' ')));
             const want=params();const rows=d.cast||[];
             if(rows.length){const t=el('table');const h=el('tr');for(const x of ['Stage','Profile','Model','Effort',''])h.append(el('th',null,x));t.append(h);
-            for(const r of rows){const tr=el('tr');const ok=(!want.use[r.stage]||want.use[r.stage]===r.profile)&&(!want.model[r.stage]||want.model[r.stage]===r.model)&&(!want.effort[r.stage]||want.effort[r.stage]===r.effort)&&!r.refused;
+            for(const r of rows){const tr=el('tr');const ok=!r.unresolved&&!r.refused&&!r.skipped&&(!want.use[r.stage]||want.use[r.stage]===r.profile)&&(!want.model[r.stage]||want.model[r.stage]===r.model)&&(!want.effort[r.stage]||want.effort[r.stage]===r.effort);
             for(const x of [r.stage,r.profile||'—',r.model||'CLI default',r.effort||'default'])tr.append(el('td',null,x));tr.append(el('td',ok?'b-yes':'b-no',ok?'✓':'✗'));t.append(tr)}body.append(t)}
-            for(const m of d.model_drift||[])body.append(el('p','b-no',m.stage+': chose '+m.expected_model+', would run '+(m.actual_model||'the CLI default')+(m.message?' — '+m.message:'')))}
+            for(const m of d.model_drift||[]){let text;if(m.expected_model!=null)text=m.stage+': chose '+m.expected_model+', would run '+(m.actual_model||'the CLI default');else if(m.expected_profile!=null)text=m.stage+': chose profile '+m.expected_profile+', would run '+(m.actual_profile||'another profile');else if(m.expected_effort!=null)text=m.stage+': chose effort '+m.expected_effort+', would run '+(m.actual_effort||'none');else text=m.stage+': the dry run refused this stage';if(m.message)text+=' — '+m.message;body.append(el('p','b-no',text))}}
             $('board-preview').addEventListener('click',async()=>{invalidate();const g=state.generation;
             if(!$('board-goal').value.trim()){status('Describe what should be done first.',true);$('board-goal').focus();return}
             const stale=state.stages.filter(blocked);if(stale.length){status('Pick a listed model for: '+stale.map(s=>s.label).join(', '),true);return}
@@ -215,22 +216,23 @@ final class PipelineBoardUi {
             $('board-reset').addEventListener('click',()=>{for(const s of state.stages)state.chosen[s.stage]=fresh(s);invalidate();render()});
             for(const id of ['board-goal','board-project','board-scope','board-risk','board-in-place'])$(id).addEventListener('input',invalidate);
             async function load(){try{const r=await fetch('/api/pipeline',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);const d=await r.json();
-            state.stages=d.stages||[];const next={};let lineupMoved=false;
+            state.stages=d.stages||[];const next={};let lineupMoved=false;const hadChoice=Object.keys(state.chosen).length>0;
             for(const s of state.stages){if(s.kind!=='role')continue;const known=new Set((s.slots||[]).map(x=>x.profile));
-            const prior=state.chosen[s.stage];if(!prior){next[s.stage]=fresh(s);continue}
+            const prior=state.chosen[s.stage];if(!prior){const created=fresh(s);created.lineup=effectLine(s,created);if(hadChoice)lineupMoved=true;next[s.stage]=created;continue}
             // Drop profiles the pipeline no longer offers, and append any new slot.
             // An order the person never moved follows the server, so a new default is not pinned.
             const order=(prior.order||[]).filter(p=>known.has(p));
             for(const slot of s.slots||[])if(!order.includes(slot.profile))order.push(slot.profile);
-            const kept=prior.orderEdited?order:(fresh(s).order||[]).slice();
-            const model={},effort={};for(const p of kept){if(prior.model&&prior.model[p]!=null)model[p]=prior.model[p];if(prior.effort&&prior.effort[p]!=null)effort[p]=prior.effort[p]}
-            const chosen=kept.length?{order:kept,model,effort,orderEdited:!!prior.orderEdited}:fresh(s);
-            const primaryOf=c=>c&&c.order&&c.order[0];
-            const before=[s.stage,primaryOf(prior),prior.model&&prior.model[primaryOf(prior)],prior.effort&&prior.effort[primaryOf(prior)]].join('|');
-            const after=[s.stage,primaryOf(chosen),chosen.model[primaryOf(chosen)],chosen.effort[primaryOf(chosen)]].join('|');
-            if(before!==after)lineupMoved=true;
+            const targetGone=!!prior.orderEdited&&!!(prior.order&&prior.order[0])&&!known.has(prior.order[0]);
+            const kept=targetGone?(fresh(s).order||[]).slice():(prior.orderEdited?order:(fresh(s).order||[]).slice());
+            const model={},effort={};for(const p of kept){const slot=slotOf(s,p);
+            if(prior.model&&prior.model[p]!=null&&slot&&slot.can_set_model&&prior.model[p]!==(slot.model||''))model[p]=prior.model[p];
+            if(prior.effort&&prior.effort[p]!=null&&slot&&prior.effort[p]!==(slot.effort||''))effort[p]=prior.effort[p]}
+            const chosen=kept.length?{order:kept,model,effort,orderEdited:targetGone?false:!!prior.orderEdited}:fresh(s);
+            const line=effectLine(s,chosen);if(prior.lineup&&prior.lineup!==line)lineupMoved=true;chosen.lineup=line;
             next[s.stage]=chosen}
-            state.chosen=next;if(lineupMoved){state.preview=null;$('board-start').disabled=true}
+            for(const name of Object.keys(state.chosen))if(!next[name])lineupMoved=true;
+            state.chosen=next;if(lineupMoved){state.preview=null;invalidate()}
             if(!$('board-project').value&&d.project)$('board-project').value=d.project;render()}
             catch(e){$('board-pipeline').replaceChildren(el('p','b-cap','The pipeline is unavailable: '+e.message))}}
             function pill(j){const s=String(j.state||'');if(j.waiting||s==='waiting'||s==='awaiting_decision')return {cls:'waiting',text:'needs you'};
