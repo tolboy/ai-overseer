@@ -104,7 +104,7 @@ final class WorkflowPreview {
                         workflow.rotationPositionOf(stage));
                 row.put("unresolved", why == null ? Map.of() : why);
             } else {
-                Profile effective = overlay.adapt(stage.name(), chosen, user.profiles());
+                Profile effective = overlay.adapt(stage.name(), chosen, user.profiles(), user);
                 projectProfile(row, effective);
                 putFallbacks(row, user, stage.role(), chosen.name());
                 // Named by the overlay is not the same as changed by it. A refused overlay
@@ -196,7 +196,7 @@ final class WorkflowPreview {
                 row.put("unresolved", why == null ? Map.of() : why);
                 continue;
             }
-            Profile effective = overlay.adapt(stage.name(), chosen, user.profiles());
+            Profile effective = overlay.adapt(stage.name(), chosen, user.profiles(), user);
             projectProfile(row, effective);
             putFallbacks(row, user, stage.role(), chosen.name());
             if (judgedBy != RoleResolver.Writers.NONE) {
@@ -384,7 +384,7 @@ final class WorkflowPreview {
                 rows.add(row);
                 continue;
             }
-            projectProfile(row, overlay.adapt(stage.name(), chosen, user.profiles()));
+            projectProfile(row, overlay.adapt(stage.name(), chosen, user.profiles(), user));
             if (rejection != null) row.put("unresolved", rejection);
             if (overlay.stages().contains(stage.name())) {
                 String problem = overlay.problem(stage.name(), chosen, user.profiles(), user);
@@ -448,7 +448,7 @@ final class WorkflowPreview {
         if (forcedWriters != null && !judgesCandidate(stage, task)) {
             String name = forcedWriters.get(stage.name());
             Profile named = name == null ? null : user.profiles().get(name);
-            if (named != null) return overlay.adapt(stage.name(), named, user.profiles());
+            if (named != null) return overlay.adapt(stage.name(), named, user.profiles(), user);
         }
         return roles.peek(root, user, stage.name(), stage.role(), judgedBy,
                 workflow.rotationPositionOf(stage));

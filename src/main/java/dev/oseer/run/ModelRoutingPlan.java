@@ -25,7 +25,7 @@ final class ModelRoutingPlan {
         for(var stage:stages)if(fixed(stage,roles,overlay)){
             var p=roles.peek(root,user,stage.name(),stage.role(),RoleResolver.Writers.NONE,workflow.rotationPositionOf(stage));
             if(p!=null && !p.readOnly()){
-                var effective = overlay.adapt(stage.name(), p, user.profiles());
+                var effective = overlay.adapt(stage.name(), p, user.profiles(), user);
                 fixedWriters = WorkflowAdmission.withPreviewWriter(fixedWriters, effective == null ? p : effective);
             }
         }

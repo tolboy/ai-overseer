@@ -166,9 +166,9 @@ public final class RoleContract {
         if (profile == null) {
             return "profile '" + name + "', which filled it, no longer exists";
         }
-        if (overlay.problem(current.name(), profile, user.profiles()) != null)
+        if (overlay.problem(current.name(), profile, user.profiles(), user) != null)
             return "the run overlay can no longer be delivered";
-        profile = overlay.adapt(current.name(), profile, user.profiles());
+        profile = overlay.adapt(current.name(), profile, user.profiles(), user);
         // The stage's role may have changed under a stable name. The recorded profile fills
         // exactly one role, so a profile that cannot fill the current role is proof on its own
         // that the earlier verdict is a verdict about a different job.

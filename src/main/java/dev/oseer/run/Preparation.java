@@ -800,7 +800,7 @@ public final class Preparation {
                 ? m : (profile != null ? profile.model() : null);
         if (ModelDeveloper.isUnprovenDeveloper(savedVendor)
                 || (profile != null && model != null && !model.equals(profile.model()))) {
-            String dev = ModelDeveloper.of(model);
+            String dev = ModelDeveloper.of(profile, model, user);
             if (dev != null) return dev;
             if (ModelDeveloper.isUnprovenDeveloper(savedVendor)) return null;
         }

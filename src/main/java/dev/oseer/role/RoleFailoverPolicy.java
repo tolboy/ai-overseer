@@ -135,15 +135,15 @@ final class RoleFailoverPolicy {
     private List<RoleResolver.Candidate> candidates(RoleResolver.Availability admission) {
         return new RoleResolver().candidates(stage.role(), user.policy(), user.profiles(), stage.writers(),
                 admission, exclusions.exhausted(), exclusions.failed(), exclusions.unavailable(),
-                stage.alreadyReviewed());
+                stage.alreadyReviewed(), stage.name(), stage.overlay(), user);
     }
 
     private Profile adaptForDispatch(Profile profile) {
-        return stage.overlay().problem(stage.name(), profile, user.profiles()) == null ? adapt(profile) : null;
+        return stage.overlay().problem(stage.name(), profile, user.profiles(), user) == null ? adapt(profile) : null;
     }
 
     private Profile adapt(Profile profile) {
-        return stage.overlay().adapt(stage.name(), profile, user.profiles());
+        return stage.overlay().adapt(stage.name(), profile, user.profiles(), user);
     }
 
     static boolean canFailOver(RoleExecutor.Result result, Profile profile, boolean interrupted) {

@@ -657,7 +657,7 @@ public final class DoCommand {
             }
         }
         if (base == null || !base.verified() || !base.role().equals(role)) return;
-        Profile effective = override.adapt(stage, base, user.profiles());
+        Profile effective = override.adapt(stage, base, user.profiles(), user);
         if (effective != null && effective.verified() && effective.role().equals(role)) {
             checksByKey.putIfAbsent(effective.name() + "@" + effective.model() + "@" + effective.effort(), effective);
         }

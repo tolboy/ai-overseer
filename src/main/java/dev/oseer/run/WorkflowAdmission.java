@@ -57,7 +57,7 @@ final class WorkflowAdmission {
             Profile chosen = roles.peek(root, user, stage.name(), stage.role(),
                     judgedBy, position);
             if (chosen != null) {
-                Profile effective = applied.adapt(stage.name(), chosen, user.profiles());
+                Profile effective = applied.adapt(stage.name(), chosen, user.profiles(), user);
                 wouldWrite = withPreviewWriter(wouldWrite, effective == null ? chosen : effective);
                 continue;
             }
@@ -388,7 +388,7 @@ final class WorkflowAdmission {
         for (String name : names) {
             Profile profile = user.profiles().get(name);
             if (profile == null) continue;
-            if (overlay != null) profile = overlay.adapt(stage.name(), profile, user.profiles());
+            if (overlay != null) profile = overlay.adapt(stage.name(), profile, user.profiles(), user);
             if (profile == null || !seen.add(profile.name())) continue;
             profiles.add(profile);
         }

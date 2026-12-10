@@ -70,21 +70,58 @@ public final class ClaudeAgyCatalogTest implements Suite {
         // any custom alias listed in the refreshed Claude CLI catalog).
         Path claudeReviewFile = home.resolve("profiles/claude-review.yaml");
         Files.writeString(claudeReviewFile, Files.readString(claudeReviewFile)
-                + "verification:\n  verified_on: \"2026-10-29\"\n");
+                .replace("verification:\n", "verification:\n  verified_on: \"2026-10-29\"\n"));
         var verifiedHome = dev.oseer.config.UserConfig.load(home);
         var claudeReview = verifiedHome.profiles().get("claude-review");
+        check.that("claude-review loads as verified profile", claudeReview != null && claudeReview.verified());
         check.eq("verified native Anthropic reviewer accepts fable", null,
                 dev.oseer.config.RunOverride.fromArgs(new String[] {"--model", "review=fable"})
                         .problem("review", claudeReview, verifiedHome.profiles(), verifiedHome));
         Path catalogFile = home.resolve("vendors/cli-provider-anthropic-catalog.json");
         if (Files.isRegularFile(catalogFile)) {
-            Files.writeString(catalogFile, Files.readString(catalogFile)
-                    .replace("\"fable\"", "\"fable\",\"catalog_custom_alias\"")
-                    .replace("\"id\":\"fable\"", "\"id\":\"fable\"},{\"id\":\"catalog_custom_alias\",\"label\":\"custom\""));
+            Map<String, Object> parsedCatalog = new java.util.LinkedHashMap<>(
+                    dev.oseer.json.Json.parseObject(Files.readString(catalogFile)));
+            List<Object> models = new java.util.ArrayList<>((List<?>) parsedCatalog.get("models"));
+            models.add(Map.of("id", "catalog_custom_alias", "label", "custom (Claude Code alias)"));
+            parsedCatalog.put("models", models);
+            Files.writeString(catalogFile, dev.oseer.json.Json.write(parsedCatalog));
         }
+        dev.oseer.config.RunOverride customAliasOverride = dev.oseer.config.RunOverride.fromArgs(
+                new String[] {"--use", "review=claude-review", "--model", "review=catalog_custom_alias"});
         check.eq("verified native Anthropic reviewer accepts another alias advertised by Claude CLI catalog", null,
-                dev.oseer.config.RunOverride.fromArgs(new String[] {"--model", "review=catalog_custom_alias"})
-                        .problem("review", claudeReview, verifiedHome.profiles(), verifiedHome));
+                customAliasOverride.problem("review", claudeReview, verifiedHome.profiles(), verifiedHome));
+        // End-to-end M6: peek and preview cast builders must propagate UserConfig so catalog-only
+        // Claude aliases appear as the effective model in peek, overlayCast, and dispatchPreview.
+        dev.oseer.role.RoleRunner peekRunner = new dev.oseer.role.RoleRunner(new dev.oseer.process.ProcessRunner())
+                .availability(p -> true)
+                .overlay(customAliasOverride);
+        customAliasOverride.pin(peekRunner);
+        dev.oseer.config.Profile peekedCustom = peekRunner.peek(project, verifiedHome, "review", "reviewer",
+                dev.oseer.role.RoleResolver.Writers.of("openai"), 0);
+        check.eq("RoleRunner.peek returns catalog-only Claude alias as effective model",
+                "catalog_custom_alias", peekedCustom == null ? null : peekedCustom.model());
+        List<Map<String, Object>> overlayCast = dev.oseer.run.CastPreview.of(verifiedHome, customAliasOverride);
+        Map<String, Object> overlayRevRow = overlayCast.stream()
+                .filter(r -> "review".equals(r.get("stage"))).findFirst().orElseThrow();
+        check.eq("overlayCast reports catalog-only Claude alias as effective model",
+                "catalog_custom_alias", overlayRevRow.get("model"));
+        check.eq("overlayCast marks catalog-only Claude alias as from_overlay",
+                Boolean.TRUE, overlayRevRow.get("from_overlay"));
+        Files.createDirectories(project.resolve(".oseer/tasks"));
+        Files.writeString(project.resolve(".oseer/project.yaml"),
+                "version: 1\nproject: claude-alias-test\nbase_ref: HEAD\nchecks: {pass: ['echo ok']}\n");
+        Files.writeString(project.resolve(".oseer/tasks/alias-task.yaml"),
+                "version: 1\nid: alias-task\ngoal: test alias preview\nrisk: medium\nscope: [src]\nacceptance: ['echo ok']\n");
+        dev.oseer.config.ConfigLoader.Loaded aliasLoaded = new dev.oseer.config.ConfigLoader()
+                .load(project, "alias-task");
+        List<Map<String, Object>> dispatchCast = dev.oseer.run.TaskLoop.dispatchPreview(
+                project, aliasLoaded, verifiedHome, p -> true, customAliasOverride);
+        Map<String, Object> dispatchRevRow = dispatchCast.stream()
+                .filter(r -> "review".equals(r.get("stage"))).findFirst().orElseThrow();
+        check.eq("dispatchPreview reports catalog-only Claude alias as effective model",
+                "catalog_custom_alias", dispatchRevRow.get("model"));
+        check.eq("dispatchPreview marks catalog-only Claude alias as from_overlay",
+                Boolean.TRUE, dispatchRevRow.get("from_overlay"));
         dev.oseer.config.Profile genericRev = dev.oseer.config.Profile.parse("""
                 version: 1
                 profile: generic-rev
