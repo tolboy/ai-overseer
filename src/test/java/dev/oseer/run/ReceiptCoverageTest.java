@@ -301,5 +301,98 @@ public final class ReceiptCoverageTest implements Suite {
                 HostDesktopBlock.classify(doubleSpaceBlocked, java.util.Map.of(
                         "baseline_ok", true,
                         "baseline_commands", java.util.List.of("  dotnet test --filter \"Name=Foo  Bar\"  ")), true) != null);
+
+        // RoleContract legacy continuation fixture: a prior run written with pre-upgrade mistral
+        // vendor spelling and legacy connection fingerprint must still reuse its review verdict.
+        java.nio.file.Path legacyHome = java.nio.file.Files.createTempDirectory("oseer-rc-mistral-home-");
+        java.nio.file.Path legacyProject = java.nio.file.Files.createTempDirectory("oseer-rc-mistral-proj-");
+        java.nio.file.Files.createDirectories(legacyHome.resolve("profiles"));
+        java.nio.file.Files.createDirectories(legacyHome.resolve("prompts"));
+        java.nio.file.Files.createDirectories(legacyHome.resolve("schemas"));
+        java.nio.file.Path revPrompt = legacyHome.resolve("prompts/reviewer.md");
+        java.nio.file.Path revSchema = legacyHome.resolve("schemas/reviewer.json");
+        java.nio.file.Files.writeString(revPrompt, "review prompt\n");
+        java.nio.file.Files.writeString(revSchema, "{\"type\":\"object\"}\n");
+        new dev.oseer.config.ConnectionCommand(name -> "MISTRAL_KEY".equals(name) ? "test-secret" : null)
+                .run(legacyHome, new String[] {"connections", "add", "mistral-conn",
+                        "--provider", "custom", "--base-url", "https://api.example.invalid/v1",
+                        "--env", "MISTRAL_KEY"});
+        String mistralProfileBase = """
+                version: 1
+                profile: mistral-rev
+                role: reviewer
+                runner: api
+                connection: mistral-conn
+                model_vendor: mistral
+                model: mistral/mistral-large
+                read_only: true
+                prompt_template: prompts/reviewer.md
+                json_schema: schemas/reviewer.json
+                enforce_schema: true
+                limits: { wall_clock_minutes: 5, max_output_tokens: 128 }
+                """;
+        java.nio.file.Files.writeString(legacyHome.resolve("profiles/mistral-rev.yaml"), mistralProfileBase);
+        java.nio.file.Files.writeString(legacyHome.resolve("policy.yaml"), """
+                version: 1
+                roles:
+                  implementer: { profiles: [impl], strategy: first, require_independent_vendor: false }
+                  reviewer: { profiles: [mistral-rev], strategy: first, require_independent_vendor: true }
+                review: { required_for_risk: [medium, high] }
+                workflow:
+                  stages:
+                    - { stage: review, run: role, role: reviewer, on_fail: stop, on_findings: stop }
+                """);
+        dev.oseer.config.Profile unboundMistral = dev.oseer.config.UserConfig.load(legacyHome).profiles().get("mistral-rev");
+        String preUpgradeContractStr = String.join("\n", "api-chat-v1", "api-context-v1",
+                unboundMistral.apiConnection().fingerprint(),
+                "reviewer", "mistral/mistral-large", "mistral", "128",
+                "prompts/reviewer.md", "schemas/reviewer.json", "true", "[]",
+                dev.oseer.git.GitRepository.sha256(revPrompt),
+                dev.oseer.git.GitRepository.sha256(revSchema));
+        String preUpgradeStamp = java.util.HexFormat.of().formatHex(
+                java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(preUpgradeContractStr.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        java.nio.file.Files.writeString(legacyHome.resolve("profiles/mistral-rev.yaml"),
+                mistralProfileBase + "verification:\n  verified_on: \"2026-10-01\"\n  connection_fingerprint: \""
+                        + preUpgradeStamp + "\"\n");
+        dev.oseer.config.UserConfig mistralUser = dev.oseer.config.UserConfig.load(legacyHome);
+        dev.oseer.config.Workflow mistralWorkflow = mistralUser.policy().workflow();
+        dev.oseer.config.Workflow.Stage mistralStage = mistralWorkflow.stages().getFirst();
+        java.util.Map<String, Object> oldContract = new java.util.LinkedHashMap<>(dev.oseer.role.RoleContract.of(
+                "review", "reviewer", mistralUser.policy().roles().get("reviewer"),
+                mistralUser.profiles().get("mistral-rev"), mistralUser));
+        oldContract.putAll(dev.oseer.role.RoleContract.routingOf(mistralStage));
+        oldContract.put("vendor", "mistral");
+        oldContract.put("model_vendor", "mistral");
+        oldContract.put("api_connection_fingerprint", preUpgradeStamp);
+
+        java.nio.file.Path priorRunDir = legacyProject.resolve(".oseer/runs/prior-mistral");
+        java.nio.file.Files.createDirectories(priorRunDir);
+        java.util.Map<String, Object> priorStep = new java.util.LinkedHashMap<>();
+        priorStep.put("step", "reviewer");
+        priorStep.put("stage", "review");
+        priorStep.put("ok", true);
+        priorStep.put("profile", "mistral-rev");
+        priorStep.put("vendor", "mistral");
+        priorStep.put("candidate_fingerprint", "v2:fp-mistral");
+        priorStep.put("role_contract", oldContract);
+        java.util.Map<String, Object> priorRun = new java.util.LinkedHashMap<>();
+        priorRun.put("run_id", "prior-mistral");
+        priorRun.put("reason", "budget_exhausted");
+        priorRun.put("contract_sha256", "contract-hash-1");
+        priorRun.put("acceptance_sha256", "accept-hash-1");
+        priorRun.put("steps", java.util.List.of(priorStep));
+        java.nio.file.Files.writeString(priorRunDir.resolve("task-run.json"),
+                dev.oseer.json.Json.writePretty(priorRun));
+        new dev.oseer.approval.ApprovalStore(legacyProject).createFailure(
+                "prior-mistral", "t", "budget_exhausted", priorRunDir.resolve("task-run.json"), "v2:fp-mistral");
+
+        java.util.Map<String, Object> reuseSummary = new java.util.LinkedHashMap<>();
+        java.util.Map<String, java.util.Map<String, Object>> reusedMistral = new ContinuationEvidence(
+                legacyProject, line -> {}).judgements(
+                "prior-mistral", "contract-hash-1", "accept-hash-1", "v2:fp-mistral",
+                mistralWorkflow, mistralUser, reuseSummary, dev.oseer.config.RunOverride.NONE, java.util.Map.of());
+        check.that("continuation reuses pre-upgrade mistral reviewer verdict without decline",
+                reusedMistral.containsKey("review") && reuseSummary.get("reuse_declined_by_stage") == null);
     }
 }

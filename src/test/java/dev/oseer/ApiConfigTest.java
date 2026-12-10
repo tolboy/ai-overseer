@@ -234,6 +234,27 @@ public final class ApiConfigTest implements Suite {
                 new RoleResolver().candidates("reviewer", reviewPolicy("mistral-legacy"),
                         Map.of("mistral-legacy", legacyVerified), RoleResolver.Writers.NONE,
                         ignored -> true, Set.of()).getFirst().rejected());
+        // RoleContract legacy receipt compatibility: pre-upgrade mistral vendor spelling and
+        // legacy verification fingerprint must still match on continuation reuse.
+        Files.writeString(home.resolve("policy.yaml"),
+                "version: 1\nroles:\n  reviewer: { profiles: [mistral-legacy], strategy: first, require_independent_vendor: true }\n");
+        UserConfig legacyUser = UserConfig.load(home);
+        dev.oseer.config.Workflow.Stage reviewStage = legacyUser.policy().workflow().stages().stream()
+                .filter(s -> "review".equals(s.name())).findFirst().orElseThrow();
+        Map<String, Object> legacyReceiptContract = new java.util.LinkedHashMap<>(dev.oseer.role.RoleContract.of(
+                "review", "reviewer", legacyUser.policy().roles().get("reviewer"),
+                legacyUser.profiles().get("mistral-legacy"), legacyUser));
+        legacyReceiptContract.putAll(dev.oseer.role.RoleContract.routingOf(reviewStage));
+        legacyReceiptContract.put("vendor", "mistral");
+        legacyReceiptContract.put("model_vendor", "mistral");
+        legacyReceiptContract.put("api_connection_fingerprint", legacyStamp);
+        check.eq("legacy mistral role_contract receipt matches upgraded mistralai profile", null,
+                dev.oseer.role.RoleContract.differenceFrom(legacyReceiptContract, reviewStage, legacyUser));
+        Map<String, Object> differentVendorContract = new java.util.LinkedHashMap<>(legacyReceiptContract);
+        differentVendorContract.put("vendor", "openai");
+        check.that("a genuinely different vendor in role_contract still declines reuse",
+                dev.oseer.role.RoleContract.differenceFrom(differentVendorContract, reviewStage, legacyUser) != null);
+        Files.deleteIfExists(home.resolve("policy.yaml"));
         Files.writeString(mistralFile, Files.readString(mistralFile)
                 .replace("mistral/mistral-large", "mistral/mistral-small"));
         check.that("changing the model still invalidates the legacy mistral stamp",

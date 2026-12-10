@@ -189,6 +189,18 @@ public final class RoleContract {
                 before = LEGACY_API_CONTEXT;
             }
             if (java.util.Objects.equals(normalise(before), normalise(after))) continue;
+            // Pre-upgrade receipts may record a legacy developer alias (e.g. mistral vs
+            // mistralai) and its matching verification fingerprint. Reuse canonical vendor
+            // equality and the legacy fingerprint matcher so unchanged reviewers keep reuse.
+            if (("vendor".equals(key) || "model_vendor".equals(key))
+                    && before instanceof String prev && after instanceof String curr
+                    && java.util.Objects.equals(Profile.canonicalVendor(prev), Profile.canonicalVendor(curr))) {
+                continue;
+            }
+            if ("api_connection_fingerprint".equals(key)
+                    && before instanceof String stamped && profile.matchesVerificationFingerprint(stamped)) {
+                continue;
+            }
             return key + " changed from " + describe(before) + " to " + describe(after);
         }
         return null;
