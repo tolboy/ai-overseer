@@ -62,14 +62,7 @@ final class CandidateWriters {
         if (standing.get("vendor_attempts") instanceof List<?> attempts && !attempts.isEmpty()) {
             unproven |= recordAttempts(attempts);
         } else {
-            Object vendor = standing.get("vendor");
-            if (vendor instanceof String v && !v.isBlank()) {
-                String canonical = Profile.canonicalVendor(v);
-                if (ModelDeveloper.isUnprovenDeveloper(canonical)) unproven = true;
-                else writerVendors.add(canonical);
-            } else {
-                unproven = true;
-            }
+            unproven |= recordSingleRowVendor(standing, standing.get("vendor"));
             Object profile = standing.get("profile");
             if (profile instanceof String p && !p.isBlank()) writerProfiles.add(p);
             recordRowModels(standing);
@@ -126,13 +119,7 @@ final class CandidateWriters {
         } else {
             Object effective = details.get("effective_vendor");
             String vendor = effective instanceof String e && !e.isBlank() ? e : outcome.vendor();
-            if (vendor != null && !vendor.isBlank()) {
-                String canonical = Profile.canonicalVendor(vendor);
-                if (ModelDeveloper.isUnprovenDeveloper(canonical)) unprovenDeveloper = true;
-                else writerVendors.add(canonical);
-            } else {
-                unprovenDeveloper = true;
-            }
+            unprovenDeveloper |= recordSingleRowVendor(details, vendor);
             if (outcome.profile() != null && !outcome.profile().isBlank()) writerProfiles.add(outcome.profile());
             recordRowModels(details);
         }
@@ -149,20 +136,50 @@ final class CandidateWriters {
         for (Object item : attempts) {
             if (!(item instanceof Map<?, ?> attempt)) continue;
             if (Boolean.TRUE.equals(attempt.get("developer_unproven"))) unproven = true;
-            if (attempt.get("vendor") instanceof String vendor && !vendor.isBlank()) {
-                String canonical = Profile.canonicalVendor(vendor);
-                if (ModelDeveloper.isUnprovenDeveloper(canonical)) {
-                    unproven = true;
-                } else {
-                    writerVendors.add(canonical);
-                }
-            } else {
-                unproven = true;
-            }
+            unproven |= recordSingleRowVendor(attempt, attempt.get("vendor"));
             if (attempt.get("profile") instanceof String profile && !profile.isBlank()) {
                 writerProfiles.add(profile);
             }
             recordRowModels(attempt);
+        }
+        return unproven;
+    }
+
+    /**
+     * Records a row's vendor, any {@code overlapping_vendors}, and any developer proven by
+     * {@code model_reported}. A mismatch between the recorded vendor and {@code model_reported}
+     * adds both developers as known overlap and marks provenance unproven.
+     */
+    private boolean recordSingleRowVendor(Map<?, ?> row, Object rawVendor) {
+        boolean unproven = false;
+        String canonical = null;
+        if (rawVendor instanceof String v && !v.isBlank()) {
+            canonical = Profile.canonicalVendor(v);
+            if (ModelDeveloper.isUnprovenDeveloper(canonical)) {
+                unproven = true;
+                canonical = null;
+            } else {
+                writerVendors.add(canonical);
+            }
+        } else {
+            unproven = true;
+        }
+        if (row.get("overlapping_vendors") instanceof List<?> overlapping) {
+            for (Object item : overlapping) {
+                if (item instanceof String ov && !ov.isBlank()) {
+                    String ovCanonical = Profile.canonicalVendor(ov);
+                    if (!ModelDeveloper.isUnprovenDeveloper(ovCanonical)) writerVendors.add(ovCanonical);
+                }
+            }
+        }
+        if (row.get("model_reported") instanceof String reported && !reported.isBlank()) {
+            String reportedDev = ModelDeveloper.of(reported);
+            if (reportedDev != null && !ModelDeveloper.isUnprovenDeveloper(reportedDev)) {
+                writerVendors.add(reportedDev);
+                if (canonical != null && !reportedDev.equals(canonical)) {
+                    unproven = true;
+                }
+            }
         }
         return unproven;
     }
@@ -422,13 +439,7 @@ final class CandidateWriters {
                     if (hasAttempts) {
                         unprovenDeveloper |= recordAttempts((List<?>) step.get("vendor_attempts"));
                     } else {
-                        if (step.get("vendor") instanceof String v && !v.isBlank()) {
-                            String canonical = Profile.canonicalVendor(v);
-                            if (ModelDeveloper.isUnprovenDeveloper(canonical)) unprovenDeveloper = true;
-                            else writerVendors.add(canonical);
-                        } else {
-                            unprovenDeveloper = true;
-                        }
+                        unprovenDeveloper |= recordSingleRowVendor(step, step.get("vendor"));
                         if (step.get("profile") instanceof String p && !p.isBlank()) writerProfiles.add(p);
                         recordRowModels(step);
                     }

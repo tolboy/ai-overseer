@@ -188,5 +188,101 @@ public final class ReceiptCoverageTest implements Suite {
         check.that("policy edit changing earlier stage from reviewer to implementer refuses kept tree",
                 KeptWriterTree.writerWorkProblem(priorWithReviewerAtFirst,
                         editedUser.policy().workflow(), editedUser, task) != null);
+
+        // B2: a direct writer profile labeled Google whose served model_reported identifies
+        // Anthropic must mark provenance conflicting/unknown and record both developers so
+        // neither Anthropic nor Google receives independent credit in live review or continuation.
+        java.util.Map<String, Object> mismatchAttempt = new java.util.LinkedHashMap<>();
+        mismatchAttempt.put("profile", "google-impl");
+        mismatchAttempt.put("vendor", "google");
+        mismatchAttempt.put("model_requested", "gemini-2.5-pro");
+        mismatchAttempt.put("model_reported", "claude-opus-4-6");
+        dev.oseer.config.ModelDeveloper.applyWriterDeveloper(
+                mismatchAttempt, "gemini-2.5-pro", "gemini-2.5-pro", "google");
+        check.eq("saved-vendor vs model_reported mismatch marks developer_unproven",
+                true, mismatchAttempt.get("developer_unproven"));
+        check.eq("and records known overlapping developers",
+                java.util.List.of("google", "anthropic"), mismatchAttempt.get("overlapping_vendors"));
+
+        java.util.Map<String, Object> liveSummary = new java.util.LinkedHashMap<>();
+        CandidateWriters liveWriters = new CandidateWriters(java.nio.file.Path.of("."), "r-b2-live", task,
+                "base", liveSummary);
+        liveWriters.recordWriterOutcome(new dev.oseer.role.RoleRunner.Outcome(true, "ok", "implementer",
+                "google-impl", "google", java.util.Map.of(), null,
+                java.util.Map.of("read_only", false, "vendor_attempts", java.util.List.of(mismatchAttempt))));
+        check.eq("live review writer set contains both overlapping developers",
+                java.util.List.of("anthropic", "google"), liveSummary.get("writer_vendors"));
+        check.eq("live review provenance is unknown_model_developer",
+                "unknown_model_developer", liveSummary.get("writer_provenance"));
+        check.that("live review writers are marked unknown", !liveWriters.readersAvoid().known());
+
+        dev.oseer.config.Policy.RoleSpec reqIndep = new dev.oseer.config.Policy.RoleSpec(
+                "reviewer", java.util.List.of("anth-rev", "google-rev", "openai-rev"),
+                "first", true, null, null, java.util.List.of(), false);
+        dev.oseer.config.Profile anthRev = dev.oseer.config.Profile.parse("""
+                version: 1
+                profile: anth-rev
+                role: reviewer
+                vendor: anthropic
+                model: claude-sonnet-4
+                read_only: true
+                command: claude
+                verification: { verified_on: "2026-08-27" }
+                """, "anth-rev.yaml");
+        dev.oseer.config.Profile googleRev = dev.oseer.config.Profile.parse("""
+                version: 1
+                profile: google-rev
+                role: reviewer
+                vendor: google
+                model: gemini-2.5-pro
+                read_only: true
+                command: gemini
+                verification: { verified_on: "2026-08-27" }
+                """, "google-rev.yaml");
+        dev.oseer.config.Profile openaiRev = dev.oseer.config.Profile.parse("""
+                version: 1
+                profile: openai-rev
+                role: reviewer
+                vendor: openai
+                model: gpt-5
+                read_only: true
+                command: codex
+                verification: { verified_on: "2026-08-27" }
+                """, "openai-rev.yaml");
+        java.util.Map<String, dev.oseer.config.Profile> revProfiles = java.util.Map.of(
+                "anth-rev", anthRev, "google-rev", googleRev, "openai-rev", openaiRev);
+        check.eq("anthropic reviewer is refused as same_vendor_as_writer after google->claude mismatch",
+                "refused:same_vendor_as_writer",
+                dev.oseer.role.RoleResolver.assuranceOf(reqIndep, anthRev, revProfiles, liveWriters.readersAvoid()));
+        check.eq("google reviewer is also refused as same_vendor_as_writer",
+                "refused:same_vendor_as_writer",
+                dev.oseer.role.RoleResolver.assuranceOf(reqIndep, googleRev, revProfiles, liveWriters.readersAvoid()));
+        check.eq("third-party reviewer receives unproven, never independent, on conflicting provenance",
+                dev.oseer.role.RoleResolver.UNPROVEN,
+                dev.oseer.role.RoleResolver.assuranceOf(reqIndep, openaiRev, revProfiles, liveWriters.readersAvoid()));
+
+        // Continuation restores both overlapping developers and unknown provenance from the prior run.
+        java.nio.file.Path contRoot = java.nio.file.Files.createTempDirectory("oseer-b2-cont-");
+        java.nio.file.Path priorDir = contRoot.resolve(".oseer/runs/r-b2-prior");
+        java.nio.file.Files.createDirectories(priorDir);
+        liveSummary.put("run_id", "r-b2-prior");
+        java.nio.file.Files.writeString(priorDir.resolve("task-run.json"),
+                dev.oseer.json.Json.writePretty(liveSummary));
+        new dev.oseer.approval.ApprovalStore(contRoot).createFailure(
+                "r-b2-prior", task.id(), "reviewer_failed", priorDir.resolve("task-run.json"), "v2:fp-same");
+        java.util.Map<String, Object> contSummary = new java.util.LinkedHashMap<>();
+        contSummary.put("candidate_fingerprint", "v2:fp-same");
+        CandidateWriters contWriters = new CandidateWriters(contRoot, "r-b2-next", task, "base", contSummary);
+        contWriters.restore(new TaskLoop.Continuation("r-b2-prior", null, false, false), () -> true);
+        check.eq("continuation retains both overlapping writer developers",
+                java.util.List.of("anthropic", "google"), contSummary.get("writer_vendors"));
+        check.eq("continuation retains unknown_model_developer provenance",
+                "unknown_model_developer", contSummary.get("writer_provenance"));
+        check.eq("continuation still refuses anthropic reviewer",
+                "refused:same_vendor_as_writer",
+                dev.oseer.role.RoleResolver.assuranceOf(reqIndep, anthRev, revProfiles, contWriters.readersAvoid()));
+        check.eq("continuation still denies independent credit to third-party reviewer",
+                dev.oseer.role.RoleResolver.UNPROVEN,
+                dev.oseer.role.RoleResolver.assuranceOf(reqIndep, openaiRev, revProfiles, contWriters.readersAvoid()));
     }
 }

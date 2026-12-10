@@ -686,12 +686,32 @@ public final class Preparation {
                 if (!(item instanceof Map<?, ?> attempt)) continue;
                 if (attempt.get("profile") instanceof String p && !p.isBlank()) profiles.add(p);
                 if (Boolean.TRUE.equals(attempt.get("developer_unproven"))) proven = false;
+                String canonical = null;
                 if (attempt.get("vendor") instanceof String v && !v.isBlank()) {
-                    String canonical = Profile.canonicalVendor(v);
-                    if (ModelDeveloper.isUnprovenDeveloper(canonical)) proven = false;
-                    else vendors.add(canonical);
+                    canonical = Profile.canonicalVendor(v);
+                    if (ModelDeveloper.isUnprovenDeveloper(canonical)) {
+                        proven = false;
+                        canonical = null;
+                    } else {
+                        vendors.add(canonical);
+                    }
                 } else {
                     proven = false;
+                }
+                if (attempt.get("overlapping_vendors") instanceof List<?> overlapping) {
+                    for (Object ov : overlapping) {
+                        if (ov instanceof String name && !name.isBlank()) {
+                            String ovCanonical = Profile.canonicalVendor(name);
+                            if (!ModelDeveloper.isUnprovenDeveloper(ovCanonical)) vendors.add(ovCanonical);
+                        }
+                    }
+                }
+                if (attempt.get("model_reported") instanceof String reported && !reported.isBlank()) {
+                    String reportedDev = ModelDeveloper.of(reported);
+                    if (reportedDev != null && !ModelDeveloper.isUnprovenDeveloper(reportedDev)) {
+                        vendors.add(reportedDev);
+                        if (canonical != null && !reportedDev.equals(canonical)) proven = false;
+                    }
                 }
             }
             return proven;
@@ -705,24 +725,53 @@ public final class Preparation {
                 ? profile.independenceVendor() : Profile.canonicalVendor(outcome.vendor());
         String model = details != null && details.get("model") instanceof String m && !m.isBlank()
                 ? m : (profile != null ? profile.model() : null);
+        String reported = details != null && details.get("model_reported") instanceof String r && !r.isBlank()
+                ? r : null;
+        if (details != null && details.get("overlapping_vendors") instanceof List<?> overlapping) {
+            for (Object ov : overlapping) {
+                if (ov instanceof String name && !name.isBlank()) {
+                    String ovCanonical = Profile.canonicalVendor(name);
+                    if (!ModelDeveloper.isUnprovenDeveloper(ovCanonical)) vendors.add(ovCanonical);
+                }
+            }
+        }
         if (ModelDeveloper.isUnprovenDeveloper(savedVendor)) {
             proven = false;
             String effective = details != null && details.get("effective_vendor") instanceof String e && !e.isBlank()
-                    ? Profile.canonicalVendor(e) : ModelDeveloper.of(model);
+                    ? Profile.canonicalVendor(e) : ModelDeveloper.of(profile, model, user);
             if (effective != null && !ModelDeveloper.isUnprovenDeveloper(effective)) {
                 vendors.add(effective);
             }
-            return false;
-        }
-        if (profile != null && model != null && !model.equals(profile.model())) {
-            String dev = ModelDeveloper.of(model);
-            if (dev != null && !ModelDeveloper.isUnprovenDeveloper(dev)) {
-                vendors.add(dev);
-                return proven;
+            String reportedDev = ModelDeveloper.of(profile, reported, user);
+            if (reportedDev != null && !ModelDeveloper.isUnprovenDeveloper(reportedDev)) {
+                vendors.add(reportedDev);
             }
             return false;
         }
+        String reportedDev = ModelDeveloper.of(profile, reported, user);
+        if (profile != null && model != null && !model.equals(profile.model())) {
+            String dev = ModelDeveloper.of(profile, model, user);
+            if (dev != null && !ModelDeveloper.isUnprovenDeveloper(dev)) {
+                vendors.add(dev);
+                if (reportedDev != null && !reportedDev.equals(dev)) {
+                    vendors.add(reportedDev);
+                    return false;
+                }
+                return proven;
+            }
+            if (reportedDev != null && !ModelDeveloper.isUnprovenDeveloper(reportedDev)) vendors.add(reportedDev);
+            return false;
+        }
         vendors.add(savedVendor);
+        String modelDev = ModelDeveloper.of(profile, model, user);
+        if (modelDev != null && !modelDev.equals(savedVendor)) {
+            vendors.add(modelDev);
+            proven = false;
+        }
+        if (reportedDev != null && !reportedDev.equals(savedVendor)) {
+            vendors.add(reportedDev);
+            proven = false;
+        }
         return proven;
     }
 
