@@ -20,11 +20,15 @@ final class ModelRoutingPlan {
             var prior=Json.parseObject(Files.readString(root.resolve(".oseer/runs").resolve(previousRun).resolve("task-run.json")));
             if(prior.get("writer_vendors") instanceof List<?> vendors)for(Object vendor:vendors)if(vendor instanceof String text)fixedVendors.add(text);
         }
+        var fixedWriters = new RoleResolver.Writers(fixedVendors, fixedProfiles, true,
+                "same_vendor_peer".equals(task.reviewAssurance()));
         for(var stage:stages)if(fixed(stage,roles,overlay)){
             var p=roles.peek(root,user,stage.name(),stage.role(),RoleResolver.Writers.NONE,workflow.rotationPositionOf(stage));
-            if(p!=null && !p.readOnly()){fixedVendors.add(p.vendor());fixedProfiles.add(p.name());}
+            if(p!=null && !p.readOnly()){
+                var effective = overlay.adapt(stage.name(), p, user.profiles());
+                fixedWriters = WorkflowAdmission.withPreviewWriter(fixedWriters, effective == null ? p : effective);
+            }
         }
-        var fixedWriters=new RoleResolver.Writers(fixedVendors,fixedProfiles,true,"same_vendor_peer".equals(task.reviewAssurance()));
         for(var stage:stages){
             boolean pinned=fixed(stage,roles,overlay);
             var configured=roles.peek(root,user,stage.name(),stage.role(),RoleResolver.Writers.NONE,workflow.rotationPositionOf(stage));
@@ -72,9 +76,10 @@ final class ModelRoutingPlan {
             if(configuredName==null || eligible.stream().noneMatch(p->p.name().equals(configuredName)))configured=eligible.getFirst();
             targets.add(new TaskRouting.Target(stage.name(),stage.role(),configured,List.copyOf(eligible),Map.copyOf(rejected),pinned));
         }
-        var defaultsVendors=new LinkedHashSet<String>(fixedVendors);var defaultsNames=new LinkedHashSet<String>(fixedProfiles);
-        for(var t:targets)if(t.profile()!=null&&!t.profile().readOnly()){defaultsVendors.add(t.profile().vendor());defaultsNames.add(t.profile().name());}
-        var defaultsWriters=new RoleResolver.Writers(defaultsVendors,defaultsNames,true,"same_vendor_peer".equals(task.reviewAssurance()));
+        var defaultsWriters = fixedWriters;
+        for(var t:targets)if(t.profile()!=null&&!t.profile().readOnly()){
+            defaultsWriters = WorkflowAdmission.withPreviewWriter(defaultsWriters, t.profile());
+        }
         var defaults=new ArrayList<TaskRouting.Target>();
         for(var t:targets){
             var selected=t.profile();var spec=user.policy().roles().get(t.role());
@@ -93,9 +98,11 @@ final class ModelRoutingPlan {
             var target=byStage.get(String.valueOf(entry.getKey()));
             if(target==null || target.candidates().stream().noneMatch(p->p.name().equals(entry.getValue())))return false;
         }
-        var merged=advice.merged(explicit);var vendors=new LinkedHashSet<String>(task.priorWriters());var names=new LinkedHashSet<String>();
-        for(var t:targets){var p=chosen(t,merged,user);if(p!=null&&!p.readOnly()){vendors.add(p.vendor());names.add(p.name());}}
-        var writers=new RoleResolver.Writers(vendors,names,true,"same_vendor_peer".equals(task.reviewAssurance()));
+        var merged=advice.merged(explicit);
+        var builtWriters = new RoleResolver.Writers(new LinkedHashSet<>(task.priorWriters()), Set.of(), true,
+                "same_vendor_peer".equals(task.reviewAssurance()));
+        for(var t:targets){var p=chosen(t,merged,user);if(p!=null&&!p.readOnly())builtWriters=WorkflowAdmission.withPreviewWriter(builtWriters,p);}
+        final var writers = builtWriters;
         for(var t:targets){var p=chosen(t,merged,user);if(p==null)return false;
             if(merged.problem(t.stage(),p,user.profiles(),user)!=null)return false;
             var role=user.policy().roles().get(t.role());

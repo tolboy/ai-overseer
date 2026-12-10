@@ -111,14 +111,25 @@ public final class RoleResolver {
     public static boolean judges(String role) { return JUDGING_ROLES.contains(role); }
 
     /**
-     * Why a named profile cannot be pinned to {@code role}, or null when the role matches
-     * and the profile is verified. The new-goal cast asks this before it shows the pin as
-     * the profile that would run.
+     * Static pin admission checks shared by live {@code resolvePinned} and new-goal preview:
+     * role match, connection availability, harness coding verification, effort capability,
+     * read-only judging, visual_qa vision verification, and profile verification.
      */
     public static String pinRejection(Profile profile, String role) {
         if (profile == null) return "unknown profile";
         if (role != null && !role.equals(profile.role())) return "role_mismatch";
+        if (profile.connectionRef() != null && (profile.apiConnection() == null
+                || !profile.apiConnection().enabled())) {
+            return "connection_unavailable";
+        }
+        if (profile.harness() != null && !profile.verified()) return "harness_coding_unproven";
+        if (dev.oseer.execution.EffortCapabilities.problem(profile) != null) {
+            return "role_effort_unsupported";
+        }
         if (judges(role) && !profile.readOnly()) return JUDGE_NOT_READ_ONLY;
+        if ("visual_qa".equals(role) && !profile.hasVerifiedVision()) {
+            return "vision_capability_unverified";
+        }
         if (!profile.verified()) return "profile_unverified";
         return null;
     }

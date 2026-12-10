@@ -534,7 +534,8 @@ public final class TaskLoop {
 
         String candidateFingerprint = git.sourceFingerprint(diffBaseCommit);
         summary.put("candidate_fingerprint", candidateFingerprint);
-        List<Map<String, Object>> currentCast = cast(root, workflow, user, task, reviewByRisk, roles, overlay);
+        List<Map<String, Object>> currentCast = cast(root, workflow, user, task, reviewByRisk, roles, overlay,
+                routingAvailable);
         summary.put("cast", currentCast);
 
         List<Map<String, Object>> effortWarnings = List.of();

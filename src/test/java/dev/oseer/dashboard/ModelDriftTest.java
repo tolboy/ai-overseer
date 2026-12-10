@@ -118,6 +118,116 @@ public final class ModelDriftTest implements Suite {
         check.eq("a stage the draft already skips is not a refusal", true, inactive.get("skipped"));
         check.eq("and names the condition the draft decided", "condition_not_met:visual_qa_required",
                 inactive.get("reason"));
+
+        // M3: new-goal Preview pinRejection also refuses vision_capability_unverified,
+        // connection_unavailable, and role_effort_unsupported, keeping model/effort visible.
+        Files.createDirectories(home.resolve("connections"));
+        Files.writeString(home.resolve("connections/disabled-conn.yaml"), """
+                version: 1
+                connection: disabled-conn
+                provider: openrouter
+                protocol: openai_chat
+                base_url: 'https://openrouter.ai/api/v1'
+                auth:
+                  type: api_key
+                  credential_ref: env:DISABLED_TEST_KEY
+                enabled: false
+                """);
+        Files.writeString(home.resolve("connections/enabled-conn.yaml"), """
+                version: 1
+                connection: enabled-conn
+                provider: openrouter
+                protocol: openai_chat
+                base_url: 'https://openrouter.ai/api/v1'
+                auth:
+                  type: api_key
+                  credential_ref: env:ENABLED_TEST_KEY
+                enabled: true
+                """);
+        Files.writeString(home.resolve("profiles/vqa-no-vision.yaml"), """
+                version: 1
+                profile: vqa-no-vision
+                role: visual_qa
+                vendor: anthropic
+                model: claude-opus-4-6
+                command: claude
+                args: ["--model", "{{model}}"]
+                read_only: true
+                capabilities:
+                  vision:
+                    delivery: workspace_file
+                    verification: required
+                prompt_template: prompts/visual-qa.md
+                json_schema: schemas/visual-qa.json
+                verification:
+                  probe: "describe a known image"
+                """);
+        Files.writeString(home.resolve("profiles/api-disabled-rev.yaml"), """
+                version: 1
+                profile: api-disabled-rev
+                role: reviewer
+                runner: api
+                connection: disabled-conn
+                model_vendor: anthropic
+                model: claude-sonnet-4-6
+                read_only: true
+                prompt_template: prompts/reviewer.md
+                json_schema: schemas/reviewer.json
+                enforce_schema: true
+                limits:
+                  wall_clock_minutes: 5
+                  max_output_tokens: 2048
+                verification:
+                  verified_on: "2026-10-29"
+                """);
+        Files.writeString(home.resolve("profiles/bad-effort-rev.yaml"), """
+                version: 1
+                profile: bad-effort-rev
+                role: reviewer
+                runner: api
+                connection: enabled-conn
+                model_vendor: anthropic
+                model: claude-sonnet-4-6
+                effort: high
+                read_only: true
+                prompt_template: prompts/reviewer.md
+                json_schema: schemas/reviewer.json
+                enforce_schema: true
+                limits:
+                  wall_clock_minutes: 5
+                  max_output_tokens: 2048
+                verification:
+                  verified_on: "2026-10-29"
+                """);
+        Files.writeString(home.resolve("policy.yaml"), """
+                version: 1
+                roles:
+                  implementer: { profiles: [codex-implement], strategy: first, require_independent_vendor: false }
+                  reviewer: { profiles: [claude-review], strategy: first, require_independent_vendor: true }
+                  visual_qa: { profiles: [vqa-no-vision], strategy: first, require_independent_vendor: true }
+                review:
+                  required_for_risk: [medium, high]
+                """);
+        UserConfig pinUser = UserConfig.load(home);
+
+        RunOverride vqaPin = RunOverride.fromArgs(new String[] {"--use", "look=vqa-no-vision"});
+        List<Map<String, Object>> vqaCast = CastPreview.of(pinUser, vqaPin, "high", Boolean.FALSE, Boolean.TRUE);
+        Map<String, Object> vqaRow = vqaCast.stream().filter(r -> "look".equals(r.get("stage"))).findFirst().orElseThrow();
+        check.eq("visual_qa pin without verified vision is unresolved", "vision_capability_unverified",
+                vqaRow.get("unresolved"));
+        check.eq("visual_qa pin still shows its model", "claude-opus-4-6", vqaRow.get("model"));
+
+        RunOverride connPin = RunOverride.fromArgs(new String[] {"--use", "review=api-disabled-rev"});
+        List<Map<String, Object>> connCast = CastPreview.of(pinUser, connPin, "high", Boolean.FALSE, Boolean.FALSE);
+        Map<String, Object> connRow = connCast.stream().filter(r -> "review".equals(r.get("stage"))).findFirst().orElseThrow();
+        check.eq("disabled connection pin is unresolved", "connection_unavailable", connRow.get("unresolved"));
+        check.eq("disabled connection pin still shows its model", "claude-sonnet-4-6", connRow.get("model"));
+
+        RunOverride effortPin = RunOverride.fromArgs(new String[] {"--use", "review=bad-effort-rev"});
+        List<Map<String, Object>> effortCast = CastPreview.of(pinUser, effortPin, "high", Boolean.FALSE, Boolean.FALSE);
+        Map<String, Object> effortRow = effortCast.stream().filter(r -> "review".equals(r.get("stage"))).findFirst().orElseThrow();
+        check.eq("unsupported saved effort pin is unresolved", "role_effort_unsupported", effortRow.get("unresolved"));
+        check.eq("unsupported effort pin still shows its effort", "high", effortRow.get("effort"));
         check.that("the skip wins over the wrong-role pin", inactive.get("refused") == null);
 
         List<Map<String, Object>> quick = CastPreview.of(user, RunOverride.NONE, "low", Boolean.FALSE, Boolean.FALSE);

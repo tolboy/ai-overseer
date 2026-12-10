@@ -97,6 +97,102 @@ public final class ModelRoutingLoopTest implements Suite {
         check.eq("continuation does not repay the implementer",List.of("alternate","review","review"),continuation.calls);
         check.eq("continuation identifies selection reuse","first",routing(resumed).get("selection_reused_from"));
         check.that("prior implementation judgement is reused",resumed.summaryReport().get("reused_judgements") instanceof Map<?,?>);
+
+        // M2: standby writer is NOT promised by Preview while a primary writer is eligible,
+        // matching live routing (ModelRoutingPlan.permitted).
+        Fixture standbyPreview = new Fixture();
+        Files.writeString(standbyPreview.home.resolve("profiles/rev-openai.yaml"),
+                "version: 1\nprofile: rev-openai\nrole: reviewer\nvendor: openai\nmodel: fixture-model\n"
+                + "runner: direct\ncommand: java\nargs: ['-version']\nread_only: true\n"
+                + "prompt_template: prompts/reviewer.md\njson_schema: schemas/reviewer.json\n"
+                + "verification: {verified_on: '2026-10-29'}\n");
+        Files.writeString(standbyPreview.home.resolve("policy.yaml"), """
+                version: 1
+                roles:
+                  implementer: {profiles: [primary, alternate], strategy: first, api_fallback_profiles: [alternate], fallback_standby: true}
+                  reviewer: {profiles: [rev-openai], strategy: first, require_independent_vendor: true}
+                review: {required_for_risk: [medium, high]}
+                workflow:
+                  stages:
+                    - {stage: implement, run: role, role: implementer, on_fail: stop}
+                    - {stage: gates, run: machine_gates, on_fail: stop}
+                    - {stage: review, run: role, role: reviewer, on_fail: stop, on_findings: stop}
+                """);
+        var standbyDry = standbyPreview.loop((u,p,t,targets,progress)->advice(Map.of("implement","alternate")))
+                .withOverride(new RunOverride(Map.of("review","rev-openai"),Map.of(),Map.of()))
+                .run(standbyPreview.loaded(), standbyPreview.user(), "standby-dry", true);
+        check.eq("preview does not promise standby writer while primary is eligible",
+                "independent_review_unavailable", standbyDry.summaryReport().get("would_stop"));
+        check.eq("preview emits no routing_warning for an inadmissible standby writer",
+                null, standbyDry.summaryReport().get("routing_warning"));
+        var standbyLive = standbyPreview.loop((u,p,t,targets,progress)->advice(Map.of("implement","alternate")))
+                .withOverride(new RunOverride(Map.of("review","rev-openai"),Map.of(),Map.of()))
+                .run(standbyPreview.loaded(), standbyPreview.user(), "standby-live", false);
+        check.that("live routing rejects the same standby roster", !standbyLive.ok());
+
+        // M2: strict_cost_cap disables live routing, so Preview and dispatchPreview must not
+        // rebuild the cast with routableAssignment.
+        Fixture strictCap = new Fixture();
+        Files.writeString(strictCap.home.resolve("profiles/rev-openai.yaml"),
+                "version: 1\nprofile: rev-openai\nrole: reviewer\nvendor: openai\nmodel: fixture-model\n"
+                + "runner: direct\ncommand: java\nargs: ['-version']\nread_only: true\n"
+                + "limits: { wall_clock_minutes: 5, max_cost_usd: 1.0 }\n"
+                + "prompt_template: prompts/reviewer.md\njson_schema: schemas/reviewer.json\n"
+                + "verification: {verified_on: '2026-10-29'}\n");
+        for (String pName : List.of("primary", "alternate")) {
+            Path pf = strictCap.home.resolve("profiles/" + pName + ".yaml");
+            Files.writeString(pf, Files.readString(pf) + "limits: { wall_clock_minutes: 5, max_cost_usd: 1.0 }\n");
+        }
+        Files.writeString(strictCap.home.resolve("policy.yaml"), """
+                version: 1
+                roles:
+                  implementer: {profiles: [primary, alternate], strategy: first}
+                  reviewer: {profiles: [rev-openai], strategy: first, require_independent_vendor: true}
+                review: {required_for_risk: [medium, high]}
+                workflow:
+                  stages:
+                    - {stage: implement, run: role, role: implementer, on_fail: stop}
+                    - {stage: gates, run: machine_gates, on_fail: stop}
+                    - {stage: review, run: role, role: reviewer, on_fail: stop, on_findings: stop}
+                """);
+        Files.writeString(strictCap.root.resolve(".oseer/tasks/task.yaml"),
+                Files.readString(strictCap.root.resolve(".oseer/tasks/task.yaml"))
+                        .replace("cost_cap: off", "cost_cap: strict, max_cost_usd: 10.0"));
+        var strictDry = strictCap.loop((u,p,t,targets,progress)->advice(Map.of("implement","alternate")))
+                .withOverride(new RunOverride(Map.of("review","rev-openai"),Map.of(),Map.of()))
+                .run(strictCap.loaded(), strictCap.user(), "strict-dry", true);
+        check.eq("strict_cost_cap preview stops instead of promising routed cast",
+                "independent_review_unavailable", strictDry.summaryReport().get("would_stop"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> strictCast = (List<Map<String, Object>>) strictDry.summaryReport().get("cast");
+        Map<String, Object> strictRevRow = strictCast.stream()
+                .filter(r -> "review".equals(r.get("stage"))).findFirst().orElseThrow();
+        check.eq("strict_cost_cap cast keeps review unresolved", null, strictRevRow.get("profile"));
+
+        // M2: WorkflowAdmission.withPreviewWriter uses effective writer developer (e.g. generic writer
+        // running anthropic model conflicts with anthropic reviewer in Preview).
+        Fixture genericWriterPrev = new Fixture();
+        Files.writeString(genericWriterPrev.home.resolve("profiles/local-anth.yaml"),
+                "version: 1\nprofile: local-anth\nrole: implementer\nvendor: local\n"
+                + "model: anthropic/claude-opus-4-6\nrunner: direct\ncommand: java\nargs: ['-version']\nread_only: false\n"
+                + "prompt_template: prompts/implementer.md\njson_schema: schemas/implementer.json\n"
+                + "verification: {verified_on: '2026-10-29'}\n");
+        Files.writeString(genericWriterPrev.home.resolve("policy.yaml"), """
+                version: 1
+                roles:
+                  implementer: {profiles: [local-anth], strategy: first}
+                  reviewer: {profiles: [dependent], strategy: first, require_independent_vendor: true}
+                review: {required_for_risk: [medium, high]}
+                workflow:
+                  stages:
+                    - {stage: implement, run: role, role: implementer, on_fail: stop}
+                    - {stage: gates, run: machine_gates, on_fail: stop}
+                    - {stage: review, run: role, role: reviewer, on_fail: stop, on_findings: stop}
+                """);
+        var genericDry = genericWriterPrev.loop((u,p,t,targets,progress)->advice(Map.of()))
+                .run(genericWriterPrev.loaded(), genericWriterPrev.user(), "generic-dry", true);
+        check.eq("generic writer running anthropic model conflicts with anthropic reviewer in preview",
+                "independent_review_unavailable", genericDry.summaryReport().get("would_stop"));
     }
     private static Map<?,?> routing(TaskLoop.Outcome result){return (Map<?,?>)result.summaryReport().get("task_routing");}
     private static TaskRouting.Result advice(Map<String,String> choices){return new TaskRouting.Result(new RunOverride(choices,Map.of(),Map.of()),

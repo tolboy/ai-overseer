@@ -64,9 +64,17 @@ final class WorkflowPreview {
     static List<Map<String, Object>> cast(Path root, Workflow workflow, UserConfig user,
                                            TaskSpec.ResolvedTask task, boolean reviewByRisk,
                                            RoleRunner roles, RunOverride overlay) {
+        boolean routingAvailable = !task.budget().strictCostCap() && modelSelectionEnabled(user);
+        return cast(root, workflow, user, task, reviewByRisk, roles, overlay, routingAvailable);
+    }
+
+    static List<Map<String, Object>> cast(Path root, Workflow workflow, UserConfig user,
+                                           TaskSpec.ResolvedTask task, boolean reviewByRisk,
+                                           RoleRunner roles, RunOverride overlay,
+                                           boolean routingAvailable) {
         List<Map<String, Object>> rows = castRows(root, workflow, user, task, reviewByRisk,
                 roles, overlay, null);
-        if (!readerUnresolved(rows, workflow, task) || !modelSelectionEnabled(user)) return rows;
+        if (!readerUnresolved(rows, workflow, task) || !routingAvailable) return rows;
         Map<String, String> assignment = WorkflowAdmission.routableAssignment(
                 root, workflow, user, task, reviewByRisk, roles, overlay);
         // The default peek left a reader empty. Show the writer pairing live routing can
@@ -96,7 +104,8 @@ final class WorkflowPreview {
                         workflow.rotationPositionOf(stage));
                 row.put("unresolved", why == null ? Map.of() : why);
             } else {
-                projectProfile(row, overlay.adapt(stage.name(), chosen, user.profiles()));
+                Profile effective = overlay.adapt(stage.name(), chosen, user.profiles());
+                projectProfile(row, effective);
                 putFallbacks(row, user, stage.role(), chosen.name());
                 // Named by the overlay is not the same as changed by it. A refused overlay
                 // is about to stop the run, and a row that still said "this run only" would
@@ -105,7 +114,7 @@ final class WorkflowPreview {
                     row.put("from_overlay",
                             overlay.problem(stage.name(), chosen, user.profiles(), user) == null);
                 }
-                written = withPreviewWriter(written, chosen);
+                written = withPreviewWriter(written, effective == null ? chosen : effective);
             }
             if (stage.fixWith() != null && !task.reviewOnly()
                     && ("fix".equals(stage.onFail()) || "fix".equals(stage.onFindings()))) {
@@ -148,7 +157,8 @@ final class WorkflowPreview {
 
     private static List<Map<String, Object>> dispatchPreview(Path root, UserConfig user, Roster roster) {
         List<Map<String, Object>> rows = dispatchRows(root, user, roster, null);
-        if (!readerUnresolved(rows, roster.workflow(), roster.task()) || !modelSelectionEnabled(user)) {
+        boolean routingAvailable = !roster.task().budget().strictCostCap() && modelSelectionEnabled(user);
+        if (!readerUnresolved(rows, roster.workflow(), roster.task()) || !routingAvailable) {
             return rows;
         }
         Map<String, String> assignment = WorkflowAdmission.routableAssignment(
@@ -186,7 +196,8 @@ final class WorkflowPreview {
                 row.put("unresolved", why == null ? Map.of() : why);
                 continue;
             }
-            projectProfile(row, overlay.adapt(stage.name(), chosen, user.profiles()));
+            Profile effective = overlay.adapt(stage.name(), chosen, user.profiles());
+            projectProfile(row, effective);
             putFallbacks(row, user, stage.role(), chosen.name());
             if (judgedBy != RoleResolver.Writers.NONE) {
                 row.put("judged_against", judgedBy.profiles().stream().sorted().toList());
@@ -199,7 +210,7 @@ final class WorkflowPreview {
                     row.put("message", problem);
                 }
             }
-            written = withPreviewWriter(written, chosen);
+            written = withPreviewWriter(written, effective == null ? chosen : effective);
         }
         return rows;
     }
@@ -234,8 +245,10 @@ final class WorkflowPreview {
         if (gap != null) problems.add(gap);
         gap = toolingGap(root, workflow, user, task, reviewByRisk, roles);
         if (gap != null) problems.add(gap);
-        gap = readerGap(root, workflow, user, task, reviewByRisk, roles);
-        if (gap != null) {
+        gap = readerGap(root, workflow, user, task, reviewByRisk, roles, overlay);
+        boolean routingAvailable = !task.budget().strictCostCap() && modelSelectionEnabled(user);
+        if (gap != null && !(routingAvailable && WorkflowAdmission.routingCanResolveReaderGap(
+                root, workflow, user, task, reviewByRisk, roles, overlay))) {
             gap = new LinkedHashMap<>(gap);
             gap.put("code", "independent_review_unavailable");
             problems.add(gap);
@@ -345,9 +358,10 @@ final class WorkflowPreview {
             String rejection = null;
             if (pinned != null && chosen != null) {
                 rejection = RoleResolver.pinRejection(chosen, stage.role());
-                // A wrong role or a writable judge cannot show a dispatch. An unverified
-                // pin still shows the model and effort, and stays unresolved.
-                if (rejection != null && !"profile_unverified".equals(rejection)) {
+                // A wrong role or a writable judge cannot show a dispatch. Other static
+                // rejections (unverified profile, missing vision, disabled connection,
+                // unsupported effort) keep model and effort visible while staying unresolved.
+                if ("role_mismatch".equals(rejection) || RoleResolver.JUDGE_NOT_READ_ONLY.equals(rejection)) {
                     row.put("profile", pinned);
                     row.put("unresolved", rejection);
                     row.put("refused", rejection);
@@ -358,7 +372,7 @@ final class WorkflowPreview {
             if (chosen == null && pinned == null && spec != null) {
                 for (String name : spec.profiles()) {
                     Profile candidate = user.profiles().get(name);
-                    if (candidate != null && candidate.verified() && stage.role().equals(candidate.role())) {
+                    if (candidate != null && RoleResolver.pinRejection(candidate, stage.role()) == null) {
                         chosen = candidate;
                         break;
                     }
@@ -371,7 +385,7 @@ final class WorkflowPreview {
                 continue;
             }
             projectProfile(row, overlay.adapt(stage.name(), chosen, user.profiles()));
-            if ("profile_unverified".equals(rejection)) row.put("unresolved", "profile_unverified");
+            if (rejection != null) row.put("unresolved", rejection);
             if (overlay.stages().contains(stage.name())) {
                 String problem = overlay.problem(stage.name(), chosen, user.profiles(), user);
                 row.put("from_overlay", problem == null);

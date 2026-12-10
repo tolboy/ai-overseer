@@ -120,7 +120,7 @@ final class LoopPreflight {
         }
 
         Map<String, Object> reader = selectModels && !task.reviewOnly()
-                ? null : readerGap(root, workflow, user, task, reviewByRisk, roles);
+                ? null : readerGap(root, workflow, user, task, reviewByRisk, roles, overlay);
         // A hard stop already recorded (scope, contract, cap) stays a refusal. An
         // independence gap the live router can still pair differently is only a warning.
         if (reader != null && dryRun && routingAvailable && summary.get("would_stop") == null

@@ -1,5 +1,6 @@
 package dev.oseer.run;
 
+import dev.oseer.config.ModelDeveloper;
 import dev.oseer.config.Policy;
 import dev.oseer.config.Profile;
 import dev.oseer.config.RunOverride;
@@ -36,6 +37,13 @@ final class WorkflowAdmission {
     static Map<String, Object> readerGap(Path root, Workflow workflow, UserConfig user,
                                                  TaskSpec.ResolvedTask task, boolean reviewByRisk,
                                                  RoleRunner roles) {
+        return readerGap(root, workflow, user, task, reviewByRisk, roles, RunOverride.NONE);
+    }
+
+    static Map<String, Object> readerGap(Path root, Workflow workflow, UserConfig user,
+                                                 TaskSpec.ResolvedTask task, boolean reviewByRisk,
+                                                 RoleRunner roles, RunOverride overlay) {
+        RunOverride applied = overlay == null ? RunOverride.NONE : overlay;
         RoleResolver.Writers wouldWrite = initialPreviewWriters(task);
         boolean hasReader = false;
         for (Workflow.Stage stage : workflow.stages()) {
@@ -49,7 +57,8 @@ final class WorkflowAdmission {
             Profile chosen = roles.peek(root, user, stage.name(), stage.role(),
                     judgedBy, position);
             if (chosen != null) {
-                wouldWrite = withPreviewWriter(wouldWrite, chosen);
+                Profile effective = applied.adapt(stage.name(), chosen, user.profiles());
+                wouldWrite = withPreviewWriter(wouldWrite, effective == null ? chosen : effective);
                 continue;
             }
             // A missing writer is a routing failure, not proof that the following readers
@@ -196,14 +205,12 @@ final class WorkflowAdmission {
         }
         if (spec == null || pool.size() < 2) return pool;
         List<Profile> starters = new ArrayList<>();
-        List<Profile> standby = new ArrayList<>();
         for (Profile profile : pool) {
-            if (spec.standby(profile.name())) standby.add(profile);
-            else starters.add(profile);
+            if (!spec.standby(profile.name())) starters.add(profile);
         }
-        if (starters.isEmpty()) return pool;
-        starters.addAll(standby);
-        return starters;
+        // Live routing (ModelRoutingPlan.permitted) refuses a standby writer whenever any
+        // non-standby writer is eligible, so preview must not promise one either.
+        return starters.isEmpty() ? pool : starters;
     }
 
     private static boolean readerFits(Path root, Workflow workflow, UserConfig user,
@@ -244,12 +251,35 @@ final class WorkflowAdmission {
 
     static RoleResolver.Writers withPreviewWriter(RoleResolver.Writers written,
                                                           Profile profile) {
-        if (profile.readOnly()) return written;
+        if (profile == null || profile.readOnly()) return written;
         Set<String> vendors = new HashSet<>(written.vendors());
         Set<String> profiles = new HashSet<>(written.profiles());
-        vendors.add(profile.vendor());
+        Set<String> models = new HashSet<>(written.models());
+        boolean known = written.known();
+        boolean modelsKnown = written.modelsKnown();
+        String effectiveModel = profile.model();
+        if (effectiveModel != null && !effectiveModel.isBlank()) {
+            models.add(effectiveModel.trim());
+        } else {
+            modelsKnown = false;
+        }
+        String savedVendor = profile.independenceVendor();
+        if (ModelDeveloper.isUnprovenDeveloper(savedVendor)) {
+            known = false;
+            String dev = ModelDeveloper.of(effectiveModel);
+            if (dev != null && !ModelDeveloper.isUnprovenDeveloper(dev)) {
+                vendors.add(dev);
+            }
+        } else {
+            String dev = effectiveModel != null ? ModelDeveloper.of(effectiveModel) : null;
+            if (dev != null && !ModelDeveloper.isUnprovenDeveloper(dev)) {
+                vendors.add(dev);
+            } else {
+                vendors.add(savedVendor);
+            }
+        }
         profiles.add(profile.name());
-        return new RoleResolver.Writers(vendors, profiles, written.known(), written.peerAllowed());
+        return new RoleResolver.Writers(vendors, profiles, known, written.peerAllowed(), models, modelsKnown);
     }
 
     /**
