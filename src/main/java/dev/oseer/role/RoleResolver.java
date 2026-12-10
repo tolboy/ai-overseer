@@ -234,12 +234,22 @@ public final class RoleResolver {
                               Writers writers, long rotation, Availability availability,
                               Set<String> exhausted, Set<String> vendorFailed,
                               Set<String> unavailable, Set<String> alreadyReviewed) {
+        return resolve(role, policy, profiles, writers, rotation, availability,
+                exhausted, vendorFailed, unavailable, alreadyReviewed, null, null, null);
+    }
+
+    public Resolution resolve(String role, Policy policy, Map<String, Profile> profiles,
+                              Writers writers, long rotation, Availability availability,
+                              Set<String> exhausted, Set<String> vendorFailed,
+                              Set<String> unavailable, Set<String> alreadyReviewed,
+                              String stage, dev.oseer.config.RunOverride overlay,
+                              dev.oseer.config.UserConfig user) {
         Policy.RoleSpec roleSpec = policy.roles().get(role);
         Map<String, String> rejected = new LinkedHashMap<>();
         List<Profile> eligible = new ArrayList<>();
         Map<String, String> assurances = new LinkedHashMap<>();
         for (Candidate candidate : candidates(role, policy, profiles, writers, availability,
-                exhausted, vendorFailed, unavailable, alreadyReviewed)) {
+                exhausted, vendorFailed, unavailable, alreadyReviewed, stage, overlay, user)) {
             if (!candidate.eligible()) { rejected.put(candidate.profile(), candidate.rejected()); continue; }
             eligible.add(profiles.get(candidate.profile()));
             assurances.put(candidate.profile(), candidate.assurance());
@@ -296,6 +306,16 @@ public final class RoleResolver {
                                       Writers writers, Availability availability, Set<String> exhausted,
                                       Set<String> vendorFailed, Set<String> unavailable,
                                       Set<String> alreadyReviewed) {
+        return candidates(role, policy, profiles, writers, availability, exhausted, vendorFailed,
+                unavailable, alreadyReviewed, null, null, null);
+    }
+
+    public List<Candidate> candidates(String role, Policy policy, Map<String, Profile> profiles,
+                                      Writers writers, Availability availability, Set<String> exhausted,
+                                      Set<String> vendorFailed, Set<String> unavailable,
+                                      Set<String> alreadyReviewed, String stage,
+                                      dev.oseer.config.RunOverride overlay,
+                                      dev.oseer.config.UserConfig user) {
         Policy.RoleSpec roleSpec = policy.roles().get(role);
         if (roleSpec == null) throw new IllegalArgumentException("role is not configured: " + role);
         Writers known = writers == null ? Writers.NONE : writers;
@@ -346,7 +366,7 @@ public final class RoleResolver {
                 verdicts.add(new Candidate(name, "vendor_failed_this_attempt", null));
                 continue;
             }
-            String assurance = assuranceOf(roleSpec, profile, profiles, known);
+            String assurance = effectiveAssurance(roleSpec, profile, stage, overlay, user, profiles, known);
             if (assurance.startsWith("refused:")) {
                 verdicts.add(new Candidate(name, assurance.substring("refused:".length()), null));
                 continue;
@@ -362,6 +382,32 @@ public final class RoleResolver {
             verdicts.add(new Candidate(name, null, assurance));
         }
         return List.copyOf(verdicts);
+    }
+
+    /**
+     * Effective-profile assurance shared across preview, routing, and live dispatch.
+     * Applies any deliverable stage overlay before measuring peer/independence assurance so
+     * a reviewer override to the writer's model is rejected in preview and a distinct
+     * reviewer override is admitted even when the saved reviewer matched the writer.
+     */
+    public static String effectiveAssurance(Policy.RoleSpec spec, Profile saved, String stage,
+                                            dev.oseer.config.RunOverride overlay,
+                                            dev.oseer.config.UserConfig user,
+                                            Map<String, Profile> profiles, Writers writers) {
+        Profile effective = (overlay != null && stage != null)
+                ? overlay.adapt(stage, saved, profiles, user) : saved;
+        if (effective == null) effective = saved;
+        Profile baseline = (profiles != null && profiles.containsKey(effective.name()))
+                ? profiles.get(effective.name()) : saved;
+        String developer = effective.independenceVendor();
+        if (effective.readOnly() && effective.model() != null
+                && !effective.model().equals(baseline.model())) {
+            developer = ModelDeveloper.of(effective, effective.model(), user);
+            if (developer == null || ModelDeveloper.ofProfile(effective) == null) {
+                return "refused:model_developer_unproven";
+            }
+        }
+        return assuranceOf(spec, effective, profiles, writers, developer, user);
     }
 
     /**

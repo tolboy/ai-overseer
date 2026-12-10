@@ -34,12 +34,12 @@ final class ModelRoutingPlan {
             var configured=roles.peek(root,user,stage.name(),stage.role(),RoleResolver.Writers.NONE,workflow.rotationPositionOf(stage));
             var rejected=new LinkedHashMap<String,String>();var pool=new ArrayList<Profile>();
             if(pinned){if(configured!=null)pool.add(configured);}
-            else for(var c:roles.routingCandidates(user,stage.role(),fixedWriters)){
+            else for(var c:roles.routingCandidates(user,stage.name(),stage.role(),fixedWriters)){
                 if(c.eligible())pool.add(user.profiles().get(c.profile()));else rejected.put(c.profile(),c.rejected());
             }
             var eligible=new ArrayList<Profile>();
             for(var original:pool){
-                var p=overlay.adapt(stage.name(),original,user.profiles());
+                var p=overlay.adapt(stage.name(),original,user.profiles(),user);
                 String problem=overlay.problem(stage.name(),original,user.profiles(),user);
                 if(problem!=null){rejected.put(p.name(),"effort_or_host_unsupported");continue;}
                 if(dev.oseer.execution.EffortCapabilities.problem(p)!=null){rejected.put(p.name(),"role_effort_unsupported");continue;}
@@ -48,7 +48,7 @@ final class ModelRoutingPlan {
                         || p.jsonSchema()!=null&&!Files.isRegularFile(user.resolve(p.jsonSchema()))){rejected.put(p.name(),"role_contract_missing");continue;}
                 if(stage.acquiresEvidence() && (p.vision()==null||!p.vision().acquires())){rejected.put(p.name(),"vision_acquisition_unavailable");continue;}
                 var spec=user.policy().roles().get(stage.role());
-                if(p.readOnly() && spec!=null && RoleResolver.assuranceOf(spec,p,user.profiles(),fixedWriters).startsWith("refused:")){
+                if(p.readOnly() && spec!=null && RoleResolver.effectiveAssurance(spec,original,stage.name(),overlay,user,user.profiles(),fixedWriters).startsWith("refused:")){
                     rejected.put(p.name(),"shares_vendor_with_writer");continue;
                 }
                 String identity=ModelCheck.configuration(p,user);
@@ -84,8 +84,8 @@ final class ModelRoutingPlan {
         for(var t:targets){
             var selected=t.profile();var spec=user.policy().roles().get(t.role());
             if(selected!=null&&selected.readOnly()&&!t.profilePinned()&&spec!=null
-                    && RoleResolver.assuranceOf(spec,selected,user.profiles(),defaultsWriters).startsWith("refused:"))
-                for(var alternative:t.candidates())if(!RoleResolver.assuranceOf(spec,alternative,user.profiles(),defaultsWriters).startsWith("refused:")){selected=alternative;break;}
+                    && RoleResolver.effectiveAssurance(spec,selected,t.stage(),overlay,user,user.profiles(),defaultsWriters).startsWith("refused:"))
+                for(var alternative:t.candidates())if(!RoleResolver.effectiveAssurance(spec,alternative,t.stage(),overlay,user,user.profiles(),defaultsWriters).startsWith("refused:")){selected=alternative;break;}
             defaults.add(new TaskRouting.Target(t.stage(),t.role(),selected,t.candidates(),t.rejected(),t.profilePinned()));
         }
         return new Prepared(List.copyOf(defaults),checks,null);
@@ -106,17 +106,17 @@ final class ModelRoutingPlan {
         for(var t:targets){var p=chosen(t,merged,user);if(p==null)return false;
             if(merged.problem(t.stage(),p,user.profiles(),user)!=null)return false;
             var role=user.policy().roles().get(t.role());
-            if(p.readOnly()&&role!=null&&RoleResolver.assuranceOf(role,p,user.profiles(),writers).startsWith("refused:"))return false;
+            if(p.readOnly()&&role!=null&&RoleResolver.effectiveAssurance(role,p,t.stage(),merged,user,user.profiles(),writers).startsWith("refused:"))return false;
             if(role!=null && p.name().equals(choices.get(t.stage())) && role.standby(p.name())
                     && t.candidates().stream().filter(candidate->!role.standby(candidate.name()))
-                    .anyMatch(candidate->!RoleResolver.assuranceOf(role,candidate,user.profiles(),writers).startsWith("refused:")))
+                    .anyMatch(candidate->!RoleResolver.effectiveAssurance(role,candidate,t.stage(),merged,user,user.profiles(),writers).startsWith("refused:")))
                 return false;
         }
         return true;
     }
     private static Profile chosen(TaskRouting.Target target,RunOverride overlay,UserConfig user){
         String pin=overlay.pinnedProfile(target.stage());
-        return overlay.adapt(target.stage(),pin==null?target.profile():user.profiles().get(pin),user.profiles());
+        return overlay.adapt(target.stage(),pin==null?target.profile():user.profiles().get(pin),user.profiles(),user);
     }
     private static boolean fixed(Workflow.Stage stage,RoleRunner roles,RunOverride overlay){
         return roles.pinnedForRouting(stage.name(),stage.role()) || overlay.toMap().get("host") instanceof Map<?,?> hosts&&hosts.containsKey(stage.name());

@@ -90,7 +90,7 @@ final class RoleAssignments {
     /**
      * Resolves a pinned profile against the same admission checks as the roster, minus rotation.
      */
-    RoleResolver.Resolution resolvePinned(String pinned, String role, UserConfig user,
+    RoleResolver.Resolution resolvePinned(String pinned, String stage, String role, UserConfig user,
                                           RoleResolver.Writers writers, boolean operatorChoice,
                                           RoleFailoverPolicy.Exclusions exclusions,
                                           RoleResolver.Availability availability) {
@@ -113,7 +113,8 @@ final class RoleAssignments {
         if (operatorChoice) {
             Policy.RoleSpec spec = user.policy() == null ? null : user.policy().roles().get(role);
             if (spec != null) {
-                String assurance = RoleResolver.assuranceOf(spec, profile, user.profiles(), writers);
+                String assurance = RoleResolver.effectiveAssurance(
+                        spec, profile, stage, overlay, user, user.profiles(), writers);
                 if (assurance.startsWith("refused:")) {
                     rejected.put(pinned, assurance.substring("refused:".length()));
                     throw new RoleResolver.Unresolvable("pinned profile cannot fill role " + role

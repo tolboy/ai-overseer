@@ -269,8 +269,14 @@ public final class RoleRunner {
 
     public List<RoleResolver.Candidate> routingCandidates(UserConfig user, String role,
                                                           RoleResolver.Writers writers) {
+        return routingCandidates(user, null, role, writers);
+    }
+
+    public List<RoleResolver.Candidate> routingCandidates(UserConfig user, String stage, String role,
+                                                          RoleResolver.Writers writers) {
         return new RoleResolver().candidates(role, user.policy(), user.profiles(), writers,
-                this::available, failover.exhaustedMutable(), Set.of(), failover.unavailableMutable(), alreadyReviewed);
+                this::available, failover.exhaustedMutable(), Set.of(), failover.unavailableMutable(),
+                alreadyReviewed, stage, assignments.overlay(), user);
     }
 
     public boolean pinnedForRouting(String stage, String role) {
@@ -304,13 +310,14 @@ public final class RoleRunner {
             RoleResolver.Writers known = writers == null ? RoleResolver.Writers.NONE : writers;
             String pinned = assignments.pinFor(stage, role, failover::isUsable);
             Profile selected = pinned != null
-                    ? assignments.resolvePinned(pinned, role, user, known,
+                    ? assignments.resolvePinned(pinned, stage, role, user, known,
                             assignments.pinnedByOperator(stage, role), failover.exclusions(), this::available).selected()
                     : new RoleResolver().resolve(role, user.policy(), user.profiles(), known,
                             stagePosition >= 0 ? stagePosition : RotationStore.nextRotation(root, role, true),
                             this::available, failover.exhaustedMutable(), Set.of(),
-                            failover.unavailableMutable(), alreadyReviewed).selected();
-            return assignments.overlay().adapt(stage, selected, user.profiles());
+                            failover.unavailableMutable(), alreadyReviewed,
+                            stage, assignments.overlay(), user).selected();
+            return assignments.overlay().adapt(stage, selected, user.profiles(), user);
         } catch (Exception nobody) {
             LOG.debug("peek found no profile for stage=" + stage + " role=" + role, nobody);
             return null;
@@ -349,13 +356,14 @@ public final class RoleRunner {
         RoleResolver.Writers known = writers == null ? RoleResolver.Writers.NONE : writers;
         String pinned = assignments.pinFor(stage, role, failover::isUsable);
         if (pinned != null) {
-            assignments.resolvePinned(pinned, role, user, known,
+            assignments.resolvePinned(pinned, stage, role, user, known,
                     assignments.pinnedByOperator(stage, role), failover.exclusions(), this::available);
             return;
         }
         new RoleResolver().resolve(role, user.policy(), user.profiles(), known,
                 Math.max(0, rotation), this::available, failover.exhaustedMutable(),
-                Set.of(), failover.unavailableMutable(), alreadyReviewed);
+                Set.of(), failover.unavailableMutable(), alreadyReviewed,
+                stage, assignments.overlay(), user);
     }
 
     // ------------------------------------------------------------------ execution overloads
@@ -683,11 +691,12 @@ public final class RoleRunner {
     private RoleResolver.Resolution resolveForAttempt(String pinned, String role, UserConfig user,
                                                       RoleResolver.Writers writers, long rotation) {
         return pinned != null
-                ? assignments.resolvePinned(pinned, role, user, writers,
+                ? assignments.resolvePinned(pinned, stageName, role, user, writers,
                         assignments.pinnedByOperator(stageName, role), failover.exclusions(), this::available)
                 : new RoleResolver().resolve(role, user.policy(), user.profiles(), writers, rotation,
                         this::available, failover.exhaustedMutable(),
-                        failover.vendorFailedMutable(), failover.unavailableMutable(), alreadyReviewed);
+                        failover.vendorFailedMutable(), failover.unavailableMutable(), alreadyReviewed,
+                        stageName, assignments.overlay(), user);
     }
 
     private record AdaptedCheck(RoleResolver.Unresolvable failure, RoleResolver.Resolution resolution) {}

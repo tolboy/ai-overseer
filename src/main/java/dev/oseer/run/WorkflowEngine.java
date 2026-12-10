@@ -570,6 +570,7 @@ final class WorkflowEngine {
         stampRouting(stage);
         if (dryRun) {
             if (result.failed()) previewStop(stage, result);
+            else candidateWriters.recordWriterOutcome(result.outcome());
             return visualReview ? StageOutcome.Preview.INSTANCE : result;
         }
         candidateWriters.recordWriterOutcome(result.outcome());

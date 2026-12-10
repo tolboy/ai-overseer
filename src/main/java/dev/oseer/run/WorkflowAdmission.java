@@ -189,12 +189,12 @@ final class WorkflowAdmission {
         Set<String> seen = new LinkedHashSet<>();
         Policy.RoleSpec spec = user.policy().roles().get(stage.role());
         for (RoleResolver.Candidate candidate : roles.routingCandidates(
-                user, stage.role(), RoleResolver.Writers.NONE)) {
+                user, stage.name(), stage.role(), RoleResolver.Writers.NONE)) {
             if (!candidate.eligible()) continue;
             Profile profile = user.profiles().get(candidate.profile());
             if (profile == null || profile.readOnly()) continue;
             if (overlay.problem(stage.name(), profile, user.profiles(), user) != null) continue;
-            Profile effective = overlay.adapt(stage.name(), profile, user.profiles());
+            Profile effective = overlay.adapt(stage.name(), profile, user.profiles(), user);
             if (effective == null || effective.readOnly() || !seen.add(effective.name())) continue;
             pool.add(effective);
         }
@@ -220,7 +220,8 @@ final class WorkflowAdmission {
         if (writerFixed(stage, roles, overlay)) {
             return admitted(root, user, stage, written, roles, overlay, position) != null;
         }
-        for (RoleResolver.Candidate candidate : roles.routingCandidates(user, stage.role(), written)) {
+        for (RoleResolver.Candidate candidate : roles.routingCandidates(
+                user, stage.name(), stage.role(), written)) {
             if (!candidate.eligible()) continue;
             Profile profile = user.profiles().get(candidate.profile());
             if (profile == null) continue;
