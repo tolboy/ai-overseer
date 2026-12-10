@@ -207,6 +207,17 @@ public final class ProcessRunner {
     }
 
     /**
+     * Streams the full stdout to {@code stdoutSink} with no capture truncation cap while
+     * keeping stderr bounded to {@link #DEFAULT_CAPTURE_BYTES}. Used for repository-wide
+     * Git inventories (such as {@code git ls-files -z}) that exceed 64 KiB on large trees.
+     */
+    public Result runStreamingStdout(List<String> command, Path workingDirectory, Duration timeout,
+                                     OutputStream stdoutSink) throws IOException, InterruptedException {
+        return runCaptured(command, workingDirectory, timeout, DEFAULT_CAPTURE_BYTES, null,
+                stdoutSink, null, Long.MAX_VALUE, false, null, null);
+    }
+
+    /**
      * Spools output up to DEFAULT_RAW_BYTES per stream. The returned strings are bounded
      * head-and-tail previews; reaching a raw limit is a separate failed outcome.
      * Opening a file or failing to finish its capture fails the call rather than presenting

@@ -2,6 +2,7 @@ package dev.oseer.git;
 
 import dev.oseer.process.ProcessRunner;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -605,13 +606,34 @@ public final class GitRepository {
         return result;
     }
 
+    /**
+     * Streams full stdout from Git with no 64 KiB preview cap so inventories such as
+     * {@code git ls-files -z} succeed on large repositories without truncation.
+     */
+    public ProcessRunner.Result gitStreaming(List<String> args) throws IOException, InterruptedException {
+        return gitStreaming(args, GIT_TIMEOUT);
+    }
+
+    public ProcessRunner.Result gitStreaming(List<String> args, Duration timeout)
+            throws IOException, InterruptedException {
+        ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+        ProcessRunner.Result result = processes.runStreamingStdout(gitCommand(args), root, timeout, stdout);
+        return new ProcessRunner.Result(result.command(), result.exitCode(), result.timedOut(),
+                result.durationMillis(), stdout.toString(StandardCharsets.UTF_8), result.stderr(),
+                false, result.stderrTruncated(), result.outputLimitExceeded(), result.stalled());
+    }
+
     private ProcessRunner.Result gitRaw(List<String> args) throws IOException, InterruptedException {
+        return processes.run(gitCommand(args), root, GIT_TIMEOUT);
+    }
+
+    private List<String> gitCommand(List<String> args) {
         List<String> command = new ArrayList<>();
         command.add("git");
         command.add("-c");
         command.add("safe.directory=" + root.toString().replace('\\', '/'));
         command.addAll(args);
-        return processes.run(command, root, GIT_TIMEOUT);
+        return command;
     }
 
     public static String sha256(Path... files) throws IOException {

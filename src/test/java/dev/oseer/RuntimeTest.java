@@ -204,6 +204,80 @@ public final class RuntimeTest implements Suite {
                     Files.writeString(source, originalSource);
                     Files.writeString(projectContract, originalContract);
                 }
+                // Simulate filesystems without unix:ctime (Windows): tracked source files must
+                // be held read-only during gate commands and restored writable afterward.
+                GateRunner.Outcome noCtimePass = new GateRunner(runner, null, file -> null)
+                        .run(loaded, "test-no-ctime-pass", null, null);
+                check.that("ordinary gate passes when unix:ctime is unavailable", noCtimePass.ok());
+                check.that("tracked source is restored writable after read-only gate",
+                        Files.isWritable(source));
+                Path backupNoCtime = Files.createTempFile("oseer-no-ctime-ref-", ".txt");
+                try {
+                    String directCmd = "cp -p src/value.txt '" + backupNoCtime + "' && "
+                            + "echo rewritten > src/value.txt && "
+                            + "cat '" + backupNoCtime + "' > src/value.txt && "
+                            + "touch -r '" + backupNoCtime + "' src/value.txt";
+                    Files.writeString(projectContract, originalContract.replace(
+                            "\"echo gate-ok\"",
+                            "\"" + directCmd + "\""));
+                    GateRunner.Outcome blockedRewrite = new GateRunner(runner, null, file -> null).run(
+                            new ConfigLoader().load(repository, "smoke"),
+                            "test-no-ctime-rewrite", null, null);
+                    check.that("in-place rewrite without unix:ctime earns no receipt",
+                            !blockedRewrite.ok());
+                    check.that("tracked source is restored writable after blocked rewrite",
+                            Files.isWritable(source));
+
+                    // Even if the command strips read-only to rewrite and restore bytes + mtime,
+                    // read-only drift catches it before attributes are restored.
+                    Files.deleteIfExists(backupNoCtime);
+                    String stripCmd = "cp -p src/value.txt '" + backupNoCtime + "' && "
+                            + "chmod u+w src/value.txt && "
+                            + "echo rewritten > src/value.txt && "
+                            + "cat '" + backupNoCtime + "' > src/value.txt && "
+                            + "touch -r '" + backupNoCtime + "' src/value.txt";
+                    Files.writeString(projectContract, originalContract.replace(
+                            "\"echo gate-ok\"",
+                            "\"" + stripCmd + "\""));
+                    GateRunner.Outcome strippedRewrite = new GateRunner(runner, null, file -> null).run(
+                            new ConfigLoader().load(repository, "smoke"),
+                            "test-no-ctime-strip-rewrite", null, null);
+                    check.that("chmod + rewrite-and-restore without unix:ctime earns no receipt",
+                            !strippedRewrite.ok());
+                    check.eq("chmod + rewrite-and-restore fails as mutated source",
+                            "acceptance_mutated_source", strippedRewrite.code());
+                    check.that("tracked source is writable again after stripped rewrite",
+                            Files.isWritable(source));
+                } finally {
+                    Files.deleteIfExists(backupNoCtime);
+                    Files.writeString(source, originalSource);
+                    Files.writeString(projectContract, originalContract);
+                }
+            } else {
+                // Windows: unix:ctime is unavailable; read-only source enforcement must block
+                // an in-place rewrite that restores original bytes and LastWriteTime.
+                try {
+                    String psCmd = "powershell -NoProfile -Command "
+                            + "\"$p='src/value.txt'; $t=(Get-Item $p).LastWriteTimeUtc; "
+                            + "$b=[System.IO.File]::ReadAllBytes($p); "
+                            + "[System.IO.File]::WriteAllText($p, 'rewritten'); "
+                            + "[System.IO.File]::WriteAllBytes($p, $b); "
+                            + "(Get-Item $p).LastWriteTimeUtc=$t\"";
+                    Files.writeString(projectContract, originalContract.replace(
+                            "\"echo gate-ok\"",
+                            "\"" + psCmd.replace("\"", "\\\"") + "\""));
+                    GateRunner.Outcome winRewrite = new GateRunner(runner).run(
+                            new ConfigLoader().load(repository, "smoke"),
+                            "test-win-restored-mtime-preserved", null, null);
+                    check.that("Windows in-place rewrite preserving mtime earns no receipt",
+                            !winRewrite.ok());
+                    check.that("Windows tracked source is restored writable after gate",
+                            Files.isWritable(source));
+                } finally {
+                    try { Files.setAttribute(source, "dos:readonly", false); } catch (Exception ignored) {}
+                    Files.writeString(source, originalSource);
+                    Files.writeString(projectContract, originalContract);
+                }
             }
             GateRunner.Outcome failedListing = new GateRunner(runner,
                     repo -> new ProcessRunner.Result(List.of("git", "ls-files", "-z"),
@@ -368,6 +442,7 @@ public final class RuntimeTest implements Suite {
         committedCandidateChecks(check, runner);
         rawDiffPathChecks(check, runner);
         untrackedExecutableChecks(check, runner);
+        largeTrackedInventoryPassesGate(check, runner);
     }
 
     /**
@@ -543,6 +618,40 @@ public final class RuntimeTest implements Suite {
                 check.that("NUL framing preserves newlines and metadata-like path contents",
                         !before.equals(git.sourceFingerprint(base)));
             }
+        } finally {
+            deleteTree(repository);
+        }
+    }
+
+    /**
+     * Repositories whose NUL-delimited {@code git ls-files -z} output exceeds ProcessRunner's
+     * 64 KiB preview cap must stream the complete inventory and pass ordinary gates.
+     */
+    private static void largeTrackedInventoryPassesGate(Check check, ProcessRunner runner) throws Exception {
+        Path repository = fixture();
+        try {
+            Path deep = repository.resolve("src/inventory-padding-segment-alpha-beta-gamma-delta-epsilon-zeta");
+            Files.createDirectories(deep);
+            // 900 files x ~80 bytes per path = ~72 KiB (> 64 KiB DEFAULT_CAPTURE_BYTES).
+            for (int i = 0; i < 900; i++) {
+                Files.writeString(deep.resolve(String.format("tracked-file-%04d.txt", i)), "ok\n");
+            }
+            command(repository, "git", "add", "src/inventory-padding-segment-alpha-beta-gamma-delta-epsilon-zeta");
+            command(repository, "git", "-c", "user.name=Overseer Tests", "-c", "user.email=oseer@example.invalid",
+                    "commit", "-m", "add large tracked inventory");
+
+            GitRepository git = new GitRepository(repository, runner);
+            ProcessRunner.Result capped = git.git(List.of("ls-files", "-z"));
+            check.that("fixture inventory exceeds default 64 KiB capture cap", capped.stdoutTruncated());
+            ProcessRunner.Result streamed = git.gitStreaming(List.of("ls-files", "-z"));
+            check.that("streaming ls-files captures full inventory without truncation",
+                    streamed.ok() && !streamed.stdoutTruncated()
+                            && streamed.stdout().length() > ProcessRunner.DEFAULT_CAPTURE_BYTES);
+
+            ConfigLoader.Loaded loaded = new ConfigLoader().load(repository, "smoke");
+            GateRunner.Outcome outcome = new GateRunner(runner).run(loaded, "test-large-inventory", null, null);
+            check.that("gate passes when git ls-files -z exceeds 64 KiB", outcome.ok());
+            check.eq("large inventory gate reports passed", "passed", outcome.code());
         } finally {
             deleteTree(repository);
         }
