@@ -61,6 +61,13 @@ public final class PipelineBoardPageTest implements Suite {
                     "prior.orderEdited");
             check.contains("a changed lineup drops the current preview", PipelineBoardUi.SCRIPT,
                     "if(lineupMoved){state.preview=null;invalidate()}");
+            check.contains("reload snapshots params before updating stages", PipelineBoardUi.SCRIPT,
+                    "const prevParams=hadChoice?JSON.stringify(params()):null;");
+            check.contains("reload invalidates preview when normalized params change", PipelineBoardUi.SCRIPT,
+                    "if(hadChoice&&prevParams!==JSON.stringify(params()))lineupMoved=true;");
+            check.contains("reset writes chosen entries only for role stages", PipelineBoardUi.SCRIPT,
+                    "state.chosen={};for(const s of state.stages)if(s.kind==='role')state.chosen[s.stage]=fresh(s);");
+            check.that("the board script contains no innerHTML", !PipelineBoardUi.SCRIPT.contains("innerHTML"));
             check.contains("reload compares the previous stage with the choice then in force",
                     PipelineBoardUi.SCRIPT, "effectLine(previousStage,prior)");
             check.that("reset does not depend on a cached lineup",

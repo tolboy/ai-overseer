@@ -213,14 +213,16 @@ final class PipelineBoardUi {
             $('board-start').addEventListener('click',async()=>{const p=state.preview;if(!p)return;$('board-start').disabled=true;status('Starting…');
             try{const j=await api('/api/launch/start',{preview_id:p.preview_id,confirm:true});state.preview=null;status('Started.');if(window.overseerOpenRun&&j.run_id)window.overseerOpenRun(j.run_id,j.id)}
             catch(e){status(e.message,true);$('board-start').disabled=false}});
-            $('board-reset').addEventListener('click',()=>{for(const s of state.stages)state.chosen[s.stage]=fresh(s);invalidate();render()});
+            $('board-reset').addEventListener('click',()=>{state.chosen={};for(const s of state.stages)if(s.kind==='role')state.chosen[s.stage]=fresh(s);invalidate();render()});
             for(const id of ['board-goal','board-project','board-scope','board-risk','board-in-place'])$(id).addEventListener('input',invalidate);
             async function load(){try{const r=await fetch('/api/pipeline',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);const d=await r.json();
             // Snapshot the stages and choices this preview was built from. Reset replaces
             // choices without a saved lineup, and a later reload must still see that change.
             const previous=state.stages.slice();const choices={};
             for(const name of Object.keys(state.chosen)){const prior=state.chosen[name];choices[name]={order:(prior.order||[]).slice(),model:Object.assign({},prior.model||{}),effort:Object.assign({},prior.effort||{}),orderEdited:!!prior.orderEdited}}
-            state.stages=d.stages||[];const next={};let lineupMoved=false;const hadChoice=Object.keys(choices).length>0;
+            const hadChoice=Object.keys(choices).length>0;
+            const prevParams=hadChoice?JSON.stringify(params()):null;
+            state.stages=d.stages||[];const next={};let lineupMoved=false;
             for(const s of state.stages){if(s.kind!=='role')continue;const known=new Set((s.slots||[]).map(x=>x.profile));
             const prior=choices[s.stage];const previousStage=previous.find(p=>p.stage===s.stage);
             if(!prior){const created=fresh(s);if(hadChoice||(previousStage&&effectLine(previousStage,created)!==effectLine(s,created)))lineupMoved=true;next[s.stage]=created;continue}
@@ -237,7 +239,9 @@ final class PipelineBoardUi {
             if(previousStage&&effectLine(previousStage,prior)!==effectLine(s,chosen))lineupMoved=true;
             next[s.stage]=chosen}
             for(const name of Object.keys(state.chosen))if(!next[name])lineupMoved=true;
-            state.chosen=next;if(lineupMoved){state.preview=null;invalidate()}
+            state.chosen=next;
+            if(hadChoice&&prevParams!==JSON.stringify(params()))lineupMoved=true;
+            if(lineupMoved){state.preview=null;invalidate()}
             if(!$('board-project').value&&d.project)$('board-project').value=d.project;render()}
             catch(e){$('board-pipeline').replaceChildren(el('p','b-cap','The pipeline is unavailable: '+e.message))}}
             function pill(j){const s=String(j.state||'');if(j.waiting||s==='waiting'||s==='awaiting_decision')return {cls:'waiting',text:'needs you'};
