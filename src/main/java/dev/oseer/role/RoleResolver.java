@@ -1,5 +1,6 @@
 package dev.oseer.role;
 
+import dev.oseer.config.ModelDeveloper;
 import dev.oseer.config.Policy;
 import dev.oseer.config.Profile;
 
@@ -34,27 +35,45 @@ public final class RoleResolver {
      *                    weaker assurance and a contract has to ask for it.
      */
     public record Writers(Set<String> vendors, Set<String> profiles, boolean known,
-                          boolean peerAllowed) {
-        public static final Writers NONE = new Writers(Set.of(), Set.of(), true, false);
+                          boolean peerAllowed, Set<String> models, boolean modelsKnown) {
+        public static final Writers NONE = new Writers(Set.of(), Set.of(), true, false, Set.of(), true);
+
+        public Writers(Set<String> vendors, Set<String> profiles, boolean known, boolean peerAllowed) {
+            this(vendors, profiles, known, peerAllowed, Set.of(), true);
+        }
 
         public Writers {
-            vendors = vendors.stream().map(Profile::canonicalVendor)
+            vendors = vendors.stream()
+                    .filter(v -> v != null && !v.isBlank())
+                    .map(Profile::canonicalVendor)
                     .collect(java.util.stream.Collectors.toUnmodifiableSet());
             profiles = Set.copyOf(profiles);
+            models = models == null ? Set.of() : models.stream()
+                    .filter(m -> m != null && !m.isBlank())
+                    .collect(java.util.stream.Collectors.toUnmodifiableSet());
         }
 
         /** The legacy single-vendor form: one implementer, provenance known. */
         public static Writers of(String implementerVendor) {
             if (implementerVendor == null || implementerVendor.isBlank()) return NONE;
-            return new Writers(Set.of(implementerVendor), Set.of(), true, false);
+            return new Writers(Set.of(implementerVendor), Set.of(),
+                    !ModelDeveloper.isUnprovenDeveloper(implementerVendor), false, Set.of(), true);
         }
 
         public Writers allowingPeer(boolean allowed) {
-            return new Writers(vendors, profiles, known, allowed);
+            return new Writers(vendors, profiles, known, allowed, models, modelsKnown);
+        }
+
+        public Writers withModels(Set<String> models, boolean modelsKnown) {
+            return new Writers(vendors, profiles, known, peerAllowed, models, modelsKnown);
         }
 
         public boolean contains(String vendor) {
             return vendor != null && vendors.contains(Profile.canonicalVendor(vendor));
+        }
+
+        public boolean hasGenericVendor() {
+            return vendors.stream().anyMatch(ModelDeveloper::isUnprovenDeveloper);
         }
     }
 
@@ -143,7 +162,9 @@ public final class RoleResolver {
         return reason != null && (reason.equals("same_vendor_as_writer")
                 || reason.equals("shares_vendor_with_writer")
                 || reason.equals("writer_provenance_unknown")
+                || reason.equals("model_developer_unproven")
                 || reason.equals("peer_not_allowed_by_task")
+                || reason.equals("peer_same_model_as_writer")
                 || reason.startsWith("peer_pair_invalid"));
     }
 
@@ -364,16 +385,39 @@ public final class RoleResolver {
         if (judges(spec.role()) && !profile.readOnly()) return "refused:" + JUDGE_NOT_READ_ONLY;
         if (!profile.readOnly()) return NONE;
         if (developer == null || developer.isBlank()) return "refused:model_developer_unproven";
-        if (!writers.known()) {
+        String vendor = Profile.canonicalVendor(developer);
+        boolean reviewerGeneric = ModelDeveloper.isUnprovenDeveloper(vendor);
+        // Check known writer overlap first: even when full provenance is unknown, a known
+        // writer must never be admitted as an unchallenged reader of its own work.
+        if (!reviewerGeneric && writers.contains(vendor)) {
+            if (spec.requireIndependentVendor()) return "refused:same_vendor_as_writer";
+            if ("plan_reviewer".equals(spec.role())) return SAME_VENDOR_UNVERIFIED;
+            if (!writers.known() || writers.hasGenericVendor()) {
+                return "refused:shares_vendor_with_writer";
+            }
+            return peerAssurance(spec, profile, profiles, writers, vendor);
+        }
+        // A generic reviewer (local, ollama, openrouter, custom, unknown) never proves
+        // independence from any writer. With no writers yet, admit as UNPROVEN.
+        if (reviewerGeneric) {
+            if (!writers.vendors().isEmpty() || !writers.known()) {
+                if (spec.requireIndependentVendor()) return "refused:model_developer_unproven";
+                return UNPROVEN;
+            }
+            return UNPROVEN;
+        }
+        if (!writers.known() || writers.hasGenericVendor()) {
             if ("plan_reviewer".equals(spec.role()) && spec.requireIndependentVendor()) {
                 return "refused:writer_provenance_unknown";
             }
             return UNPROVEN;
         }
-        String vendor = Profile.canonicalVendor(developer);
-        if (!writers.contains(vendor)) return INDEPENDENT;
-        if (spec.requireIndependentVendor()) return "refused:same_vendor_as_writer";
-        if ("plan_reviewer".equals(spec.role())) return SAME_VENDOR_UNVERIFIED;
+        return INDEPENDENT;
+    }
+
+    private static String peerAssurance(Policy.RoleSpec spec, Profile profile,
+                                        Map<String, Profile> profiles, Writers writers,
+                                        String vendor) {
         Policy.PeerPair pair = spec.peer();
         if (pair == null) return "refused:shares_vendor_with_writer";
         String invalid = pair.problem(profiles, spec.role());
@@ -388,6 +432,25 @@ public final class RoleResolver {
             return "refused:shares_vendor_with_writer";
         }
         if (!writers.peerAllowed()) return "refused:peer_not_allowed_by_task";
+        // Compare the effective reviewer model against the models the writer actually ran
+        // rather than relying only on the saved roster pair.
+        String reviewerModel = ModelDeveloper.normalizedModel(profile.model());
+        if (reviewerModel == null || !writers.modelsKnown()) {
+            return "refused:peer_same_model_as_writer";
+        }
+        if (!writers.models().isEmpty()) {
+            for (String written : writers.models()) {
+                if (reviewerModel.equals(ModelDeveloper.normalizedModel(written))) {
+                    return "refused:peer_same_model_as_writer";
+                }
+            }
+        } else {
+            Profile savedWriter = profiles.get(pair.implementer());
+            String savedWriterModel = savedWriter == null ? null : ModelDeveloper.normalizedModel(savedWriter.model());
+            if (savedWriterModel == null || reviewerModel.equals(savedWriterModel)) {
+                return "refused:peer_same_model_as_writer";
+            }
+        }
         return SAME_VENDOR_PEER;
     }
 }

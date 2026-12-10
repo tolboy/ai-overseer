@@ -122,8 +122,27 @@ public final class RoleResolverTest implements Suite {
         Policy.RoleSpec reviewer = policy.roles().get("reviewer");
         Profile local = profiles.get("local-only");
         RoleResolver.Writers openai = RoleResolver.Writers.of("openai");
-        check.eq("the saved local vendor is not in the writer set", RoleResolver.INDEPENDENT,
+        check.eq("a generic local reviewer cannot prove independence from a writer",
+                "refused:model_developer_unproven",
                 RoleResolver.assuranceOf(reviewer, local, profiles, openai));
+        check.eq("a local writer does not credit an anthropic reviewer as independent",
+                RoleResolver.UNPROVEN,
+                RoleResolver.assuranceOf(reviewer, profiles.get("claude"), profiles,
+                        RoleResolver.Writers.of("local")));
+        for (String generic : new String[] {"local", "ollama", "openrouter", "custom", "unknown"}) {
+            check.eq(generic + " writer never credits anthropic reviewer as independent",
+                    RoleResolver.UNPROVEN,
+                    RoleResolver.assuranceOf(reviewer, profiles.get("claude"), profiles,
+                            RoleResolver.Writers.of(generic)));
+        }
+        RoleResolver.Writers partialAnthropic = new RoleResolver.Writers(
+                java.util.Set.of("anthropic"), java.util.Set.of(), false, false);
+        check.eq("a known writer is still refused even when full provenance is unknown",
+                "refused:same_vendor_as_writer",
+                RoleResolver.assuranceOf(reviewer, profiles.get("claude"), profiles, partialAnthropic));
+        check.eq("another vendor over partial unknown provenance stays unproven",
+                RoleResolver.UNPROVEN,
+                RoleResolver.assuranceOf(reviewer, profiles.get("codex"), profiles, partialAnthropic));
         check.eq("the model that will run is the writer, so the reading is refused",
                 "refused:same_vendor_as_writer",
                 RoleResolver.assuranceOf(reviewer, local, profiles, openai, "openai"));
@@ -219,6 +238,34 @@ public final class RoleResolverTest implements Suite {
         check.eq("the declared pair is admitted", "codex", peer.selected().name());
         check.eq("as a same-vendor peer, never as independent", RoleResolver.SAME_VENDOR_PEER,
                 peer.assurance());
+        // B3: effective per-run models must differ, not merely the saved roster pair.
+        Policy.RoleSpec peerSpec = paired.roles().get("reviewer");
+        Profile overriddenReviewer = withWriter.get("codex").withModel("gpt-6-sol");
+        RoleResolver.Writers recordedWriter = openai.withModels(java.util.Set.of("gpt-6-sol"), true);
+        check.eq("reviewer overridden to writer model cannot earn same_vendor_peer",
+                "refused:peer_same_model_as_writer",
+                RoleResolver.assuranceOf(peerSpec, overriddenReviewer, withWriter, recordedWriter, "openai"));
+        RoleResolver.Writers writerOverriddenToReviewer = openai.withModels(java.util.Set.of("gpt-6-astra"), true);
+        check.eq("writer overridden to reviewer model cannot earn same_vendor_peer",
+                "refused:peer_same_model_as_writer",
+                RoleResolver.assuranceOf(peerSpec, withWriter.get("codex"), withWriter,
+                        writerOverriddenToReviewer, "openai"));
+        RoleResolver.Writers writerQualifiedSameModel = openai.withModels(
+                java.util.Set.of("openai/gpt-6-astra"), true);
+        check.eq("qualified prefix on writer model still matches reviewer model",
+                "refused:peer_same_model_as_writer",
+                RoleResolver.assuranceOf(peerSpec, withWriter.get("codex"), withWriter,
+                        writerQualifiedSameModel, "openai"));
+        RoleResolver.Writers writerModelUnknown = openai.withModels(java.util.Set.of(), false);
+        check.eq("unproven writer model cannot earn same_vendor_peer",
+                "refused:peer_same_model_as_writer",
+                RoleResolver.assuranceOf(peerSpec, withWriter.get("codex"), withWriter,
+                        writerModelUnknown, "openai"));
+        RoleResolver.Writers distinctOverride = openai.withModels(java.util.Set.of("gpt-6-x"), true);
+        check.eq("distinct effective models still earn same_vendor_peer",
+                RoleResolver.SAME_VENDOR_PEER,
+                RoleResolver.assuranceOf(peerSpec, withWriter.get("codex").withModel("gpt-6-y"),
+                        withWriter, distinctOverride, "openai"));
         check.rejects("but only when the task admits that weaker reading",
                 "peer_not_allowed_by_task", () ->
                 resolver.resolve("reviewer", paired, withWriter, openai.allowingPeer(false), 0,

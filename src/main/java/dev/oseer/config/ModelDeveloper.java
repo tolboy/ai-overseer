@@ -68,14 +68,33 @@ public final class ModelDeveloper {
     }
 
     /**
-     * Record the developer of a writer model override on the attempt row.
-     * A proven id replaces the saved vendor. An id that proves nothing drops the vendor
-     * and marks the attempt unproven so the writer set cannot be treated as known.
-     * A dispatch that did not override the model keeps the saved vendor.
+     * Record the developer of a writer or planner attempt on the attempt row.
+     *
+     * A generic channel (local, ollama, openrouter, custom, unknown, or blank) cannot prove
+     * which developer actually ran behind a wrapper or alias: provenance stays unproven
+     * ({@code developer_unproven: true}) even when the saved model equals the dispatched model,
+     * while any recognized model developer is still recorded on {@code vendor} so a reviewer
+     * from that developer is refused as same-vendor. On a trusted non-generic channel, an
+     * unchanged model keeps the saved vendor; a proven override records its developer, and an
+     * unproven override drops the vendor and marks the attempt unproven.
      */
     public static void applyWriterDeveloper(Map<String, Object> attempt, String savedModel,
                                             String dispatchedModel, String savedVendor) {
         if (attempt == null) return;
+        String effectiveModel = (dispatchedModel != null && !dispatchedModel.isBlank())
+                ? dispatchedModel : savedModel;
+        String reportedModel = attempt.get("model_reported") instanceof String r && !r.isBlank() ? r : null;
+        if (isUnprovenDeveloper(savedVendor)) {
+            String developer = of(effectiveModel);
+            if (developer == null && reportedModel != null) developer = of(reportedModel);
+            if (developer != null) {
+                attempt.put("vendor", developer);
+            } else {
+                attempt.remove("vendor");
+            }
+            attempt.put("developer_unproven", true);
+            return;
+        }
         boolean override = dispatchedModel != null && !dispatchedModel.equals(savedModel);
         if (!override) return;
         String developer = of(dispatchedModel);
@@ -93,9 +112,27 @@ public final class ModelDeveloper {
         if (vendor == null || vendor.isBlank()) return false;
         String id = vendor.trim().toLowerCase(Locale.ROOT);
         return switch (id) {
-            case "local", "ollama", "openrouter", "custom" -> true;
+            case "local", "ollama", "openrouter", "custom", "unknown" -> true;
             default -> false;
         };
+    }
+
+    /** True when the vendor is missing, blank, or a generic/wrapper label that proves no developer. */
+    public static boolean isUnprovenDeveloper(String vendor) {
+        return vendor == null || vendor.isBlank() || genericVendor(vendor);
+    }
+
+    /** Normalized model identifier for same-model peer comparisons (strips router and developer prefixes). */
+    public static String normalizedModel(String model) {
+        if (model == null || model.isBlank()) return null;
+        String trimmed = model.trim().toLowerCase(Locale.ROOT);
+        String[] parts = trimmed.split("/");
+        int index = 0;
+        while (index < parts.length - 1 && (router(parts[index]) || known(parts[index]) != null)) {
+            index++;
+        }
+        if (index == 0) return trimmed;
+        return String.join("/", java.util.Arrays.copyOfRange(parts, index, parts.length));
     }
 
     /**

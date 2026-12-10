@@ -1,6 +1,8 @@
 package dev.oseer.run;
 
 import dev.oseer.approval.ApprovalStore;
+import dev.oseer.config.ModelDeveloper;
+import dev.oseer.config.Profile;
 import dev.oseer.config.TaskSpec;
 import dev.oseer.json.Json;
 import dev.oseer.role.RoleResolver;
@@ -27,6 +29,8 @@ final class CandidateWriters {
     private final Map<String, Object> summary;
     private final Set<String> writerVendors = new LinkedHashSet<>();
     private final Set<String> writerProfiles = new LinkedHashSet<>();
+    private final Set<String> writerModels = new LinkedHashSet<>();
+    private boolean writerModelsKnown = true;
 
     // Keep the reported provenance spelling when inheriting an older receipt.
     private String writerProvenance = "recorded";
@@ -53,11 +57,24 @@ final class CandidateWriters {
     }
 
     void recordReusedWriter(Map<String, Object> standing) {
-        Object vendor = standing.get("vendor");
-        if (vendor == null) return;
-        writerVendors.add(String.valueOf(vendor));
-        Object profile = standing.get("profile");
-        if (profile != null) writerProfiles.add(String.valueOf(profile));
+        if (standing == null) return;
+        boolean unproven = Boolean.TRUE.equals(standing.get("developer_unproven"));
+        if (standing.get("vendor_attempts") instanceof List<?> attempts && !attempts.isEmpty()) {
+            unproven |= recordAttempts(attempts);
+        } else {
+            Object vendor = standing.get("vendor");
+            if (vendor instanceof String v && !v.isBlank()) {
+                String canonical = Profile.canonicalVendor(v);
+                if (ModelDeveloper.isUnprovenDeveloper(canonical)) unproven = true;
+                else writerVendors.add(canonical);
+            } else {
+                unproven = true;
+            }
+            Object profile = standing.get("profile");
+            if (profile instanceof String p && !p.isBlank()) writerProfiles.add(p);
+            recordRowModels(standing);
+        }
+        if (unproven) writerProvenance = "unknown_model_developer";
         publishWriters();
     }
 
@@ -85,7 +102,7 @@ final class CandidateWriters {
         return new RoleResolver.Writers(writerVendors, writerProfiles,
                 "recorded".equals(writerProvenance) || "derived_from_steps".equals(writerProvenance)
                         || "declared_prior_writers".equals(writerProvenance),
-                allowsSameVendorPeer(task));
+                allowsSameVendorPeer(task), writerModels, writerModelsKnown);
     }
 
     /**
@@ -103,22 +120,23 @@ final class CandidateWriters {
             wrote = true;
         }
         if (!wrote) return;
+        boolean unprovenDeveloper = Boolean.TRUE.equals(details.get("developer_unproven"));
         if (details.get("vendor_attempts") instanceof List<?> attempts && !attempts.isEmpty()) {
-            boolean unprovenDeveloper = false;
-            for (Object item : attempts) {
-                if (!(item instanceof Map<?, ?> attempt)) continue;
-                if (Boolean.TRUE.equals(attempt.get("developer_unproven"))) {
-                    unprovenDeveloper = true;
-                } else if (attempt.get("vendor") instanceof String vendor && !vendor.isBlank()) {
-                    writerVendors.add(vendor);
-                }
-                if (attempt.get("profile") instanceof String profile) writerProfiles.add(profile);
-            }
-            if (unprovenDeveloper) writerProvenance = "unknown_model_developer";
+            unprovenDeveloper |= recordAttempts(attempts);
         } else {
-            if (outcome.vendor() != null) writerVendors.add(outcome.vendor());
-            if (outcome.profile() != null) writerProfiles.add(outcome.profile());
+            Object effective = details.get("effective_vendor");
+            String vendor = effective instanceof String e && !e.isBlank() ? e : outcome.vendor();
+            if (vendor != null && !vendor.isBlank()) {
+                String canonical = Profile.canonicalVendor(vendor);
+                if (ModelDeveloper.isUnprovenDeveloper(canonical)) unprovenDeveloper = true;
+                else writerVendors.add(canonical);
+            } else {
+                unprovenDeveloper = true;
+            }
+            if (outcome.profile() != null && !outcome.profile().isBlank()) writerProfiles.add(outcome.profile());
+            recordRowModels(details);
         }
+        if (unprovenDeveloper) writerProvenance = "unknown_model_developer";
         // Deliberately no promotion here. A writer dispatched now accounts for the bytes
         // it just wrote and for nothing that was in the tree before it. Treating a known
         // new author as proof of the whole candidate is how an unexplained file becomes
@@ -126,9 +144,46 @@ final class CandidateWriters {
         publishWriters();
     }
 
+    private boolean recordAttempts(List<?> attempts) {
+        boolean unproven = false;
+        for (Object item : attempts) {
+            if (!(item instanceof Map<?, ?> attempt)) continue;
+            if (Boolean.TRUE.equals(attempt.get("developer_unproven"))) unproven = true;
+            if (attempt.get("vendor") instanceof String vendor && !vendor.isBlank()) {
+                String canonical = Profile.canonicalVendor(vendor);
+                if (ModelDeveloper.isUnprovenDeveloper(canonical)) {
+                    unproven = true;
+                } else {
+                    writerVendors.add(canonical);
+                }
+            } else {
+                unproven = true;
+            }
+            if (attempt.get("profile") instanceof String profile && !profile.isBlank()) {
+                writerProfiles.add(profile);
+            }
+            recordRowModels(attempt);
+        }
+        return unproven;
+    }
+
+    private void recordRowModels(Map<?, ?> row) {
+        boolean hasModelField = row.containsKey("model_reported") || row.containsKey("model")
+                || row.containsKey("model_requested");
+        boolean saw = false;
+        for (String key : List.of("model_reported", "model", "model_requested")) {
+            if (row.get(key) instanceof String model && !model.isBlank()) {
+                writerModels.add(model.trim());
+                saw = true;
+            }
+        }
+        if (hasModelField && !saw) writerModelsKnown = false;
+    }
+
     private void publishWriters() {
         summary.put("writer_vendors", vendors());
         summary.put("writer_profiles", List.copyOf(new TreeSet<>(writerProfiles)));
+        if (!writerModels.isEmpty()) summary.put("writer_models", List.copyOf(new TreeSet<>(writerModels)));
         summary.put("writer_provenance", writerProvenance);
     }
 
@@ -211,13 +266,23 @@ final class CandidateWriters {
         // the unknown one this is trying to improve on.
         Set<String> vendorsFound = new LinkedHashSet<>();
         Set<String> profilesFound = new LinkedHashSet<>();
+        boolean sawGeneric = false;
         if (match.get("writer_vendors") instanceof List<?> vendorsListed) {
-            for (Object vendor : vendorsListed) vendorsFound.add(String.valueOf(vendor));
+            for (Object vendor : vendorsListed) {
+                String canonical = Profile.canonicalVendor(String.valueOf(vendor));
+                if (ModelDeveloper.isUnprovenDeveloper(canonical)) sawGeneric = true;
+                else vendorsFound.add(canonical);
+            }
         }
         if (match.get("writer_profiles") instanceof List<?> profilesListed) {
             for (Object profile : profilesListed) profilesFound.add(String.valueOf(profile));
         }
-        if (vendorsFound.isEmpty()) return false;
+        if (match.get("writer_models") instanceof List<?> modelsListed) {
+            for (Object model : modelsListed) {
+                if (model instanceof String m && !m.isBlank()) writerModels.add(m.trim());
+            }
+        }
+        if (vendorsFound.isEmpty() && !sawGeneric) return false;
         writerVendors.addAll(vendorsFound);
         writerProfiles.addAll(profilesFound);
         if (measuredOnly) {
@@ -228,7 +293,7 @@ final class CandidateWriters {
             return true;
         }
         // The prior run's own word for how well it knew its writers, not a better one.
-        writerProvenance = String.valueOf(match.get("writer_provenance"));
+        writerProvenance = sawGeneric ? "unknown_model_developer" : String.valueOf(match.get("writer_provenance"));
         if (match.get("run_id") != null) {
             summary.put("writers_inherited_from", String.valueOf(match.get("run_id")));
         }
@@ -321,38 +386,56 @@ final class CandidateWriters {
             return;
         }
         if (prior.get("writer_vendors") instanceof List<?> vendorsListed) {
-            for (Object vendor : vendorsListed) writerVendors.add(String.valueOf(vendor));
+            boolean sawGeneric = false;
+            for (Object vendor : vendorsListed) {
+                String canonical = Profile.canonicalVendor(String.valueOf(vendor));
+                if (ModelDeveloper.isUnprovenDeveloper(canonical)) sawGeneric = true;
+                else writerVendors.add(canonical);
+            }
             if (prior.get("writer_profiles") instanceof List<?> profilesListed) {
                 for (Object profile : profilesListed) writerProfiles.add(String.valueOf(profile));
+            }
+            if (prior.get("writer_models") instanceof List<?> modelsListed) {
+                for (Object model : modelsListed) {
+                    if (model instanceof String m && !m.isBlank()) writerModels.add(m.trim());
+                }
             }
             // An unknown prior stays unknown however many vendors it managed to name:
             // the names are of runs that wrote, not of whatever was in the tree before
             // them, and that gap is exactly what `unknown` is the word for.
             String recorded = prior.get("writer_provenance") instanceof String text ? text : "recorded";
-            writerProvenance = recorded.startsWith("unknown") || "declared_prior_writers".equals(recorded)
+            writerProvenance = sawGeneric ? "unknown_model_developer"
+                    : recorded.startsWith("unknown") || "declared_prior_writers".equals(recorded)
                     ? recorded : "recorded";
         } else {
             boolean anyWriter = false;
+            boolean unprovenDeveloper = false;
             if (prior.get("steps") instanceof List<?> rows) {
                 for (Object row : rows) {
                     if (!(row instanceof Map<?, ?> step)) continue;
-                    if (!"implementer".equals(step.get("step")) || step.get("vendor") == null) continue;
+                    if (!"implementer".equals(step.get("step"))) continue;
+                    boolean hasAttempts = step.get("vendor_attempts") instanceof List<?> list && !list.isEmpty();
+                    if (!hasAttempts && step.get("vendor") == null
+                            && !Boolean.TRUE.equals(step.get("developer_unproven"))) continue;
                     anyWriter = true;
-                    writerVendors.add(String.valueOf(step.get("vendor")));
-                    if (step.get("profile") != null) writerProfiles.add(String.valueOf(step.get("profile")));
-                    if (step.get("vendor_attempts") instanceof List<?> attempts) {
-                        for (Object item : attempts) {
-                            if (item instanceof Map<?, ?> attempt && attempt.get("vendor") != null) {
-                                writerVendors.add(String.valueOf(attempt.get("vendor")));
-                                if (attempt.get("profile") != null) {
-                                    writerProfiles.add(String.valueOf(attempt.get("profile")));
-                                }
-                            }
+                    if (Boolean.TRUE.equals(step.get("developer_unproven"))) unprovenDeveloper = true;
+                    if (hasAttempts) {
+                        unprovenDeveloper |= recordAttempts((List<?>) step.get("vendor_attempts"));
+                    } else {
+                        if (step.get("vendor") instanceof String v && !v.isBlank()) {
+                            String canonical = Profile.canonicalVendor(v);
+                            if (ModelDeveloper.isUnprovenDeveloper(canonical)) unprovenDeveloper = true;
+                            else writerVendors.add(canonical);
+                        } else {
+                            unprovenDeveloper = true;
                         }
+                        if (step.get("profile") instanceof String p && !p.isBlank()) writerProfiles.add(p);
+                        recordRowModels(step);
                     }
                 }
             }
-            writerProvenance = anyWriter || !candidatePresent ? "derived_from_steps"
+            writerProvenance = unprovenDeveloper ? "unknown_model_developer"
+                    : anyWriter || !candidatePresent ? "derived_from_steps"
                     : "unknown_preexisting_candidate";
         }
         Object now = summary.get("candidate_fingerprint");

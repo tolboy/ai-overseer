@@ -253,10 +253,21 @@ final class RoleReportBuilder {
             throws IOException {
         report.put("vendor_attempts", attempts);
         report.put("attempts_cost_usd", spent);
+        String outcomeVendor = profile.vendor();
+        if (!profile.readOnly() || "planner".equals(role)) {
+            boolean anyUnproven = false;
+            String lastVendor = null;
+            for (Map<String, Object> row : attempts) {
+                if (Boolean.TRUE.equals(row.get("developer_unproven"))) anyUnproven = true;
+                if (row.get("vendor") instanceof String v && !v.isBlank()) lastVendor = v;
+            }
+            if (anyUnproven) report.put("developer_unproven", true);
+            if (lastVendor != null) outcomeVendor = lastVendor;
+        }
         RoleAttemptEvidence.includeFailovers(report, roleFailovers);
         Path path = ledger.writeReport("role-" + reportStem, report);
         ledger.append("role_run", report);
-        return new RoleRunner.Outcome(ok, code, role, profile.name(), profile.vendor(),
+        return new RoleRunner.Outcome(ok, code, role, profile.name(), outcomeVendor,
                 resolution.rejected(), path, report);
     }
 

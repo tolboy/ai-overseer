@@ -106,5 +106,37 @@ public final class ReceiptCoverageTest implements Suite {
                 unknownSummary.get("writer_vendors"));
         check.that("and the provenance stays unknown",
                 String.valueOf(unknownSummary.get("writer_provenance")).startsWith("unknown"));
+
+        // B2: generic writer whose saved model equals the dispatched model still resolves
+        // developer and keeps provenance unknown so other reviewers are not credited independent.
+        java.util.Map<String, Object> sameModelGeneric = new java.util.LinkedHashMap<>();
+        sameModelGeneric.put("vendor", "local");
+        dev.oseer.config.ModelDeveloper.applyWriterDeveloper(
+                sameModelGeneric, "anthropic/claude-opus-4-6", "anthropic/claude-opus-4-6", "local");
+        check.eq("saved-model generic writer records model developer", "anthropic",
+                sameModelGeneric.get("vendor"));
+        check.eq("and keeps developer_unproven true on generic channel", true,
+                sameModelGeneric.get("developer_unproven"));
+
+        java.util.Map<String, Object> aliasGeneric = new java.util.LinkedHashMap<>();
+        aliasGeneric.put("vendor", "local");
+        dev.oseer.config.ModelDeveloper.applyWriterDeveloper(
+                aliasGeneric, "gateway-alias", "gateway-alias", "local");
+        check.eq("gateway alias on generic writer drops generic vendor", null, aliasGeneric.get("vendor"));
+        check.eq("and marks developer_unproven true", true, aliasGeneric.get("developer_unproven"));
+
+        // Reused writer row must honor vendor_attempts and developer_unproven rather than raw vendor.
+        java.util.Map<String, Object> reusedSummary = new java.util.LinkedHashMap<>();
+        CandidateWriters reusedWriters = new CandidateWriters(java.nio.file.Path.of("."), "r3", null, "base",
+                reusedSummary);
+        java.util.Map<String, Object> reusedStanding = new java.util.LinkedHashMap<>();
+        reusedStanding.put("vendor", "local");
+        reusedStanding.put("profile", "local-impl");
+        reusedStanding.put("vendor_attempts", java.util.List.of(sameModelGeneric));
+        reusedWriters.recordReusedWriter(reusedStanding);
+        check.eq("reused generic writer records anthropic from vendor_attempts",
+                java.util.List.of("anthropic"), reusedSummary.get("writer_vendors"));
+        check.that("reused generic writer keeps provenance unknown",
+                !reusedWriters.readersAvoid().known());
     }
 }

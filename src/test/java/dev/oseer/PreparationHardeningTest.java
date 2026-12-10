@@ -516,6 +516,41 @@ public final class PreparationHardeningTest implements Suite {
         boolean claimedReuse = freshSkipped instanceof List<?> rows && rows.stream().anyMatch(row ->
                 row instanceof Map<?, ?> map && "contract_reused".equals(map.get("reason")));
         check.that("a newly drafted contract is not labelled contract_reused", !claimedReuse);
+
+        // B2: generic-vendor planners (saved model or gateway alias) resolve developer from
+        // recorded vendor_attempts and never credit a strict plan_reviewer as independent.
+        writePlannerProfile(home, "plan-local", "local", "plan");
+        Path planLocalYaml = home.resolve("profiles/plan-local.yaml");
+        String baseLocalPlanner = Files.readString(planLocalYaml).replace(
+                "\"--prompt-file\", \"{{prompt_file}}\"",
+                "\"--prompt-file\", \"{{prompt_file}}\", \"--model\", \"{{model}}\"");
+        Files.writeString(planLocalYaml, baseLocalPlanner + "model: anthropic/claude-opus-4-6\n");
+        writePlanReviewerProfile(home, "rev-anthropic-strict", "anthropic", "plan-review-pass",
+                sandbox.resolve("local-plan-rev.count"), 1);
+        writePolicy(home, List.of("plan-local"), List.of("rev-anthropic-strict"), true, "stub-impl", "rev-code");
+
+        Path localPlanOverrideProj = sandbox.resolve("local-planner-anthropic");
+        scaffoldProject(localPlanOverrideProj);
+        DoCommand.Outcome localPlanSameDev = new DoCommand(new ProcessRunner())
+                .run(new DoCommand.Options(localPlanOverrideProj, GOAL, "app", "low", "hello", "ov-local-plan-anth",
+                        "HEAD", true, false, false, false, false, true, null, "always"),
+                        UserConfig.load(home));
+        check.that("generic planner running anthropic model refuses strict anthropic plan_reviewer",
+                !localPlanSameDev.ok());
+        check.eq("reports independent_review_unavailable", "independent_review_unavailable",
+                localPlanSameDev.code());
+
+        Files.writeString(planLocalYaml, baseLocalPlanner + "model: gateway-alias\n");
+        Path localPlanAliasProj = sandbox.resolve("local-planner-alias");
+        scaffoldProject(localPlanAliasProj);
+        DoCommand.Outcome localPlanAlias = new DoCommand(new ProcessRunner())
+                .run(new DoCommand.Options(localPlanAliasProj, GOAL, "app", "low", "hello", "ov-local-plan-alias",
+                        "HEAD", true, false, false, false, false, true, null, "always"),
+                        UserConfig.load(home));
+        check.that("generic planner with gateway alias refuses strict anthropic plan_reviewer",
+                !localPlanAlias.ok());
+        check.eq("gateway alias planner reports independent_review_unavailable",
+                "independent_review_unavailable", localPlanAlias.code());
     }
 
     private String setupAmendmentProject(Path project, String runId) throws Exception {

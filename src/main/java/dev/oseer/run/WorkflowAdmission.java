@@ -234,7 +234,7 @@ final class WorkflowAdmission {
     }
 
     static boolean allowsSameVendorPeer(TaskSpec.ResolvedTask task) {
-        return !task.reviewOnly() && "same_vendor_peer".equals(task.reviewAssurance());
+        return task != null && !task.reviewOnly() && "same_vendor_peer".equals(task.reviewAssurance());
     }
 
     static RoleResolver.Writers initialPreviewWriters(TaskSpec.ResolvedTask task) {

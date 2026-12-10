@@ -1004,6 +1004,92 @@ public final class RoleRunnerTest implements Suite {
                 + unprovenReading.code() + ")", unprovenReading.ok());
         check.eq("and stays unproven rather than independent", "unproven",
                 unprovenReading.details().get("independence"));
+
+        // B2: a generic local writer with a saved gateway alias marks developer_unproven
+        // and never credits an Anthropic reviewer as independent.
+        Files.writeString(implYaml, Files.readString(implYaml) + "model: gateway-alias\n");
+        UserConfig aliasUser = UserConfig.load(home);
+        RoleRunner.Outcome aliasWrote = new RoleRunner(new ProcessRunner())
+                .atStage("implement")
+                .run(loaded, aliasUser, "implementer", "generic-alias-writer",
+                        dev.oseer.role.RoleResolver.Writers.NONE, null, List.of(), false,
+                        RoleRunner.UNSTAGED);
+        check.that("generic writer with saved gateway alias writes", aliasWrote.ok());
+        List<Map<String, Object>> aliasAttempts = objects(aliasWrote.details().get("vendor_attempts"));
+        check.eq("gateway alias attempt drops generic vendor", null, aliasAttempts.get(0).get("vendor"));
+        check.eq("gateway alias attempt marks developer_unproven", true,
+                aliasAttempts.get(0).get("developer_unproven"));
+        RoleRunner.Outcome aliasReview = new RoleRunner(new ProcessRunner())
+                .atStage("review")
+                .run(loaded, aliasUser, "reviewer", "anthropic-after-local",
+                        dev.oseer.role.RoleResolver.Writers.of("local"), null, List.of(), false,
+                        RoleRunner.UNSTAGED);
+        check.that("anthropic reviewer after local writer runs", aliasReview.ok());
+        check.eq("local writer + anthropic reviewer is unproven, never independent", "unproven",
+                aliasReview.details().get("independence"));
+
+        // B3: per-run override on either side of a declared same_vendor_peer pair cannot earn
+        // same_vendor_peer when the effective models match.
+        writeProfile(home, "peer-openai-impl", "implementer", "openai",
+                "impl", false, "implementer", "role, task_id, status, summary, files_changed");
+        Path peerImplYaml = home.resolve("profiles/peer-openai-impl.yaml");
+        Files.writeString(peerImplYaml, Files.readString(peerImplYaml).replace(
+                "\"--prompt-file\", \"{{prompt_file}}\"",
+                "\"--prompt-file\", \"{{prompt_file}}\", \"--model\", \"{{model}}\"")
+                + "model: gpt-6-sol\n");
+        writeProfile(home, "peer-openai-rev", "reviewer", "openai",
+                "review", true, "reviewer", "role, task_id, status, verdict, summary, findings");
+        Path peerRevYaml = home.resolve("profiles/peer-openai-rev.yaml");
+        Files.writeString(peerRevYaml, Files.readString(peerRevYaml).replace(
+                "\"--prompt-file\", \"{{prompt_file}}\"",
+                "\"--prompt-file\", \"{{prompt_file}}\", \"--model\", \"{{model}}\"")
+                + "model: gpt-6-astra\n");
+        Files.writeString(home.resolve("policy.yaml"), """
+                version: 1
+                roles:
+                  implementer:
+                    profiles: [peer-openai-impl]
+                    strategy: first
+                    require_independent_vendor: false
+                  reviewer:
+                    profiles: [peer-openai-rev]
+                    strategy: first
+                    require_independent_vendor: false
+                    same_vendor_peer: { implementer: peer-openai-impl, reviewer: peer-openai-rev }
+                review:
+                  required_for_risk: [medium, high]
+                """);
+        UserConfig peerUser = UserConfig.load(home);
+        RoleResolver.Writers peerWriterSol = new RoleResolver.Writers(
+                Set.of("openai"), Set.of("peer-openai-impl"), true, true, Set.of("gpt-6-sol"), true);
+        RoleRunner.Outcome peerRevOverridden = new RoleRunner(new ProcessRunner())
+                .atStage("review")
+                .overlay(dev.oseer.config.RunOverride.fromArgs(
+                        new String[] {"--model", "review=gpt-6-sol"}))
+                .run(loaded, peerUser, "reviewer", "peer-rev-same-model", peerWriterSol, null,
+                        List.of(), false, RoleRunner.UNSTAGED);
+        check.that("peer reviewer overridden to writer model is refused", !peerRevOverridden.ok());
+        check.eq("refusal names peer_same_model_as_writer", "peer_same_model_as_writer",
+                peerRevOverridden.rejected().get("peer-openai-rev"));
+
+        RoleRunner.Outcome peerWriterRanAstra = new RoleRunner(new ProcessRunner())
+                .atStage("implement")
+                .overlay(dev.oseer.config.RunOverride.fromArgs(
+                        new String[] {"--model", "implement=gpt-6-astra"}))
+                .run(loaded, peerUser, "implementer", "peer-writer-astra",
+                        RoleResolver.Writers.NONE, null, List.of(), false, RoleRunner.UNSTAGED);
+        check.that("peer writer overridden to gpt-6-astra runs", peerWriterRanAstra.ok());
+        List<Map<String, Object>> peerWriterAttempts = objects(peerWriterRanAstra.details().get("vendor_attempts"));
+        String actualWriterModel = String.valueOf(peerWriterAttempts.get(0).get("model_requested"));
+        RoleResolver.Writers peerWriterAstra = new RoleResolver.Writers(
+                Set.of("openai"), Set.of("peer-openai-impl"), true, true, Set.of(actualWriterModel), true);
+        RoleRunner.Outcome peerRevDefault = new RoleRunner(new ProcessRunner())
+                .atStage("review")
+                .run(loaded, peerUser, "reviewer", "peer-writer-same-model", peerWriterAstra, null,
+                        List.of(), false, RoleRunner.UNSTAGED);
+        check.that("peer reviewer matching overridden writer model is refused", !peerRevDefault.ok());
+        check.eq("writer-side override refusal names peer_same_model_as_writer", "peer_same_model_as_writer",
+                peerRevDefault.rejected().get("peer-openai-rev"));
     }
 
     private void turnCeilingChecks(Check check, Path project, Path home) throws Exception {

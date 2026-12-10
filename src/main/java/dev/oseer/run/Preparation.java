@@ -2,6 +2,7 @@ package dev.oseer.run;
 
 import dev.oseer.config.ConfigException;
 import dev.oseer.config.ConfigLoader;
+import dev.oseer.config.ModelDeveloper;
 import dev.oseer.config.PlannerDraft;
 import dev.oseer.config.Profile;
 import dev.oseer.config.ProjectConfig;
@@ -451,15 +452,8 @@ public final class Preparation {
                 return fail(DRAFT_INVALID, invalid.getMessage(), outcome, spent, reviewRounds);
             }
 
+            plannerProvenanceKnown &= recordPlannerEvidence(outcome, user, plannerVendors, plannerProfiles);
             String plannerVendor = canonicalVendorOf(outcome, user);
-            if (outcome.profile() != null && !outcome.profile().isBlank()) {
-                plannerProfiles.add(outcome.profile());
-            }
-            if (plannerVendor == null || plannerVendor.isBlank()) {
-                plannerProvenanceKnown = false;
-            } else {
-                plannerVendors.add(plannerVendor);
-            }
             RoleResolver.Writers plannerWriters = new RoleResolver.Writers(
                     plannerVendors, plannerProfiles, plannerProvenanceKnown, false);
             PreparationWriterEvidence.record(root, runId, taskId, written.file(), plannerWriters);
@@ -593,15 +587,8 @@ public final class Preparation {
         }
         Map<String, Object> preview = null;
         if (reviewsPlans(user)) {
+            plannerProvenanceKnown &= recordPlannerEvidence(outcome, user, plannerVendors, plannerProfiles);
             String plannerVendor = canonicalVendorOf(outcome, user);
-            if (outcome.profile() != null && !outcome.profile().isBlank()) {
-                plannerProfiles.add(outcome.profile());
-            }
-            if (plannerVendor == null || plannerVendor.isBlank()) {
-                plannerProvenanceKnown = false;
-            } else {
-                plannerVendors.add(plannerVendor);
-            }
             RoleResolver.Writers plannerWriters = new RoleResolver.Writers(
                     plannerVendors, plannerProfiles, plannerProvenanceKnown, false);
             gate.grant(1);
@@ -684,17 +671,91 @@ public final class Preparation {
         if (effort != null) row.put("effort", effort);
     }
 
-    private static String canonicalVendorOf(RoleRunner.Outcome outcome, UserConfig user) {
-        if (outcome == null) return null;
+    /**
+     * Collects effective planner developer evidence from recorded {@code vendor_attempts}
+     * (including failovers and {@code developer_unproven}), falling back to dry-run details
+     * when no live attempts ran. Returns true only when every attempt proved a non-generic developer.
+     */
+    private static boolean recordPlannerEvidence(RoleRunner.Outcome outcome, UserConfig user,
+                                                 Set<String> vendors, Set<String> profiles) {
+        if (outcome == null) return false;
+        Map<String, Object> details = outcome.details();
+        if (details != null && details.get("vendor_attempts") instanceof List<?> attempts && !attempts.isEmpty()) {
+            boolean proven = !Boolean.TRUE.equals(details.get("developer_unproven"));
+            for (Object item : attempts) {
+                if (!(item instanceof Map<?, ?> attempt)) continue;
+                if (attempt.get("profile") instanceof String p && !p.isBlank()) profiles.add(p);
+                if (Boolean.TRUE.equals(attempt.get("developer_unproven"))) proven = false;
+                if (attempt.get("vendor") instanceof String v && !v.isBlank()) {
+                    String canonical = Profile.canonicalVendor(v);
+                    if (ModelDeveloper.isUnprovenDeveloper(canonical)) proven = false;
+                    else vendors.add(canonical);
+                } else {
+                    proven = false;
+                }
+            }
+            return proven;
+        }
+        if (outcome.profile() != null && !outcome.profile().isBlank()) profiles.add(outcome.profile());
+        boolean proven = details == null || !Boolean.TRUE.equals(details.get("developer_unproven"));
         Profile profile = (outcome.profile() != null && user != null)
                 ? user.profiles().get(outcome.profile()) : null;
-        if (profile != null && profile.independenceVendor() != null && !profile.independenceVendor().isBlank()) {
-            return profile.independenceVendor();
+        String savedVendor = profile != null && profile.independenceVendor() != null
+                && !profile.independenceVendor().isBlank()
+                ? profile.independenceVendor() : Profile.canonicalVendor(outcome.vendor());
+        String model = details != null && details.get("model") instanceof String m && !m.isBlank()
+                ? m : (profile != null ? profile.model() : null);
+        if (ModelDeveloper.isUnprovenDeveloper(savedVendor)) {
+            proven = false;
+            String effective = details != null && details.get("effective_vendor") instanceof String e && !e.isBlank()
+                    ? Profile.canonicalVendor(e) : ModelDeveloper.of(model);
+            if (effective != null && !ModelDeveloper.isUnprovenDeveloper(effective)) {
+                vendors.add(effective);
+            }
+            return false;
         }
-        if (outcome.vendor() != null && !outcome.vendor().isBlank()) {
-            return Profile.canonicalVendor(outcome.vendor());
+        if (profile != null && model != null && !model.equals(profile.model())) {
+            String dev = ModelDeveloper.of(model);
+            if (dev != null && !ModelDeveloper.isUnprovenDeveloper(dev)) {
+                vendors.add(dev);
+                return proven;
+            }
+            return false;
         }
-        return null;
+        vendors.add(savedVendor);
+        return proven;
+    }
+
+    private static String canonicalVendorOf(RoleRunner.Outcome outcome, UserConfig user) {
+        if (outcome == null) return null;
+        Map<String, Object> details = outcome.details();
+        if (details != null && details.get("vendor_attempts") instanceof List<?> attempts && !attempts.isEmpty()) {
+            String last = null;
+            for (Object item : attempts) {
+                if (item instanceof Map<?, ?> attempt && attempt.get("vendor") instanceof String v && !v.isBlank()) {
+                    last = Profile.canonicalVendor(v);
+                }
+            }
+            if (last != null) return last;
+            return null;
+        }
+        if (details != null && details.get("effective_vendor") instanceof String effective && !effective.isBlank()) {
+            return Profile.canonicalVendor(effective);
+        }
+        Profile profile = (outcome.profile() != null && user != null)
+                ? user.profiles().get(outcome.profile()) : null;
+        String savedVendor = profile != null && profile.independenceVendor() != null
+                && !profile.independenceVendor().isBlank()
+                ? profile.independenceVendor() : Profile.canonicalVendor(outcome.vendor());
+        String model = details != null && details.get("model") instanceof String m && !m.isBlank()
+                ? m : (profile != null ? profile.model() : null);
+        if (ModelDeveloper.isUnprovenDeveloper(savedVendor)
+                || (profile != null && model != null && !model.equals(profile.model()))) {
+            String dev = ModelDeveloper.of(model);
+            if (dev != null) return dev;
+            if (ModelDeveloper.isUnprovenDeveloper(savedVendor)) return null;
+        }
+        return savedVendor;
     }
 
     private static String reviewFailureCode(RoleRunner.Outcome review) {

@@ -521,6 +521,20 @@ public final class RoleRunner {
             }
 
             if (dryRun) {
+                if (!profile.readOnly() || "planner".equals(role)) {
+                    Profile saved = resolution.selected();
+                    String savedVendor = saved == null ? profile.independenceVendor() : saved.independenceVendor();
+                    Map<String, Object> dryAttempt = new LinkedHashMap<>();
+                    dryAttempt.put("vendor", savedVendor);
+                    dev.oseer.config.ModelDeveloper.applyWriterDeveloper(dryAttempt,
+                            saved == null ? null : saved.model(), profile.model(), savedVendor);
+                    if (Boolean.TRUE.equals(dryAttempt.get("developer_unproven"))) {
+                        report.put("developer_unproven", true);
+                    }
+                    if (dryAttempt.get("vendor") instanceof String effective && !effective.isBlank()) {
+                        report.put("effective_vendor", effective);
+                    }
+                }
                 return RoleReportBuilder.dryRunOutcome(ledger, role, evidenceName, profile, resolution, report);
             }
 
@@ -541,11 +555,11 @@ public final class RoleRunner {
 
             Map<String, Object> attemptRow = RoleAttemptEvidence.receipt(
                     attempt, profile, result, inheritsUnfinishedWork);
-            if (!profile.readOnly()) {
+            if (!profile.readOnly() || "planner".equals(role)) {
                 Profile saved = resolution.selected();
+                String savedVendor = saved == null ? profile.independenceVendor() : saved.independenceVendor();
                 dev.oseer.config.ModelDeveloper.applyWriterDeveloper(attemptRow,
-                        saved == null ? null : saved.model(), profile.model(),
-                        saved == null ? profile.vendor() : saved.vendor());
+                        saved == null ? null : saved.model(), profile.model(), savedVendor);
             }
             boolean charged = !Boolean.FALSE.equals(result.evidence().get("vendor_turn_started"));
             if (!charged) {
