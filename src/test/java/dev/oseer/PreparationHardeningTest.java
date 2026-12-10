@@ -436,6 +436,30 @@ public final class PreparationHardeningTest implements Suite {
         check.that("and plan-review", alwaysCast.stream().anyMatch(row ->
                 "plan-review".equals(row.get("stage")) && "rev-alt".equals(row.get("profile"))));
 
+        // M4: --prepare always --draft-only --dry-run on an existing contract preserves the
+        // preparation cast (prepare and plan-review) through finishDraftOnly.
+        DoCommand.Outcome alwaysDraftDry = new DoCommand(new ProcessRunner())
+                .withOverride(bootstrapOverride)
+                .run(new DoCommand.Options(fullProj, GOAL, "app", "low", "hello", "ov-always-draft-dry",
+                        "HEAD", true, true, false, false, false, true, null, "always"),
+                        UserConfig.load(home));
+        check.that("prepare always --draft-only --dry-run on existing contract succeeds", alwaysDraftDry.ok());
+        List<Map<String, Object>> draftDryCast =
+                (List<Map<String, Object>>) alwaysDraftDry.report().get("cast");
+        check.that("draft-only dry-run keeps prepare in cast", draftDryCast != null && draftDryCast.stream().anyMatch(row ->
+                "prepare".equals(row.get("stage")) && "plan-alt".equals(row.get("profile"))));
+        check.that("draft-only dry-run keeps plan-review in cast", draftDryCast != null && draftDryCast.stream().anyMatch(row ->
+                "plan-review".equals(row.get("stage")) && "rev-alt".equals(row.get("profile"))));
+
+        // Live --prepare auto reuse with bootstrap overrides also succeeds (not only dryRun=true).
+        DoCommand.Outcome liveReuse = new DoCommand(new ProcessRunner())
+                .withOverride(bootstrapOverride)
+                .run(new DoCommand.Options(fullProj, GOAL, "app", "low", "hello", "ov-reuse-live",
+                        "HEAD", true, false, false, false, false, false, null, "auto"),
+                        UserConfig.load(home));
+        check.that("live auto reuse admits bootstrap overrides",
+                !"run_override_invalid".equals(liveReuse.code()));
+
         // 4. Operator pin cannot waive strict independence.
         Path samePinProj = sandbox.resolve("override-same-pin");
         scaffoldProject(samePinProj);
@@ -516,6 +540,32 @@ public final class PreparationHardeningTest implements Suite {
         boolean claimedReuse = freshSkipped instanceof List<?> rows && rows.stream().anyMatch(row ->
                 row instanceof Map<?, ?> map && "contract_reused".equals(map.get("reason")));
         check.that("a newly drafted contract is not labelled contract_reused", !claimedReuse);
+        boolean markedNoPlanner = freshSkipped instanceof List<?> rows && rows.stream().anyMatch(row ->
+                row instanceof Map<?, ?> map && "prepare".equals(map.get("stage"))
+                        && "planner_not_configured".equals(map.get("reason")));
+        check.that("fresh auto without planner marks prepare skipped as planner_not_configured", markedNoPlanner);
+
+        // M4: --prepare auto --use prepare=... with no planner configured is consistent in Preview and Start.
+        Path freshWithPin = sandbox.resolve("auto-no-planner-pin");
+        scaffoldProject(freshWithPin);
+        DoCommand.Outcome freshPinDry = new DoCommand(new ProcessRunner())
+                .withOverride(RunOverride.fromArgs(new String[] {"--use", "prepare=plan-alt"}))
+                .run(new DoCommand.Options(freshWithPin, GOAL, "app", "low", "hello", "ov-no-planner-pin-dry",
+                        "HEAD", true, true, false, false, false, false, null, "auto"),
+                        UserConfig.load(home));
+        check.that("auto no-planner preview admits --use prepare", freshPinDry.ok());
+        List<Map<String, Object>> pinDrySkipped =
+                (List<Map<String, Object>>) freshPinDry.report().get("skipped_stages");
+        check.that("auto no-planner preview marks prepare skipped",
+                pinDrySkipped != null && pinDrySkipped.stream().anyMatch(row ->
+                        "prepare".equals(row.get("stage")) && "planner_not_configured".equals(row.get("reason"))));
+        DoCommand.Outcome freshPinLive = new DoCommand(new ProcessRunner())
+                .withOverride(RunOverride.fromArgs(new String[] {"--use", "prepare=plan-alt"}))
+                .run(new DoCommand.Options(freshWithPin, GOAL, "app", "low", "hello", "ov-no-planner-pin-live",
+                        "HEAD", true, false, false, false, false, false, null, "auto"),
+                        UserConfig.load(home));
+        check.that("auto no-planner live start also admits --use prepare",
+                !"run_override_invalid".equals(freshPinLive.code()));
 
         // B2: generic-vendor planners (saved model or gateway alias) resolve developer from
         // recorded vendor_attempts and never credit a strict plan_reviewer as independent.

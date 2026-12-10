@@ -269,6 +269,7 @@ public final class DoCommand {
     private Outcome runOwned(Options options, UserConfig user, Path requested, Path root,
                              Isolation.Placement placement, String backend, String taskId, String runId,
                              String isolateFrom, WorktreeLease.Scope execution) throws Exception {
+        pendingPreparationCast = List.of();
         if (!Files.isRegularFile(root.resolve(".oseer/project.yaml"))) {
             try {
                 new ProjectInitializer().initialize(root, options.baseRef());
@@ -684,6 +685,23 @@ public final class DoCommand {
         report.put("scope", scope);
         report.put("risk", risk);
         report.put("lands", false);
+        if (options.dryRun()) report.put("dry_run", true);
+        if (!pendingPreparationCast.isEmpty()) {
+            List<Map<String, Object>> cast = new ArrayList<>();
+            for (Map<String, Object> row : pendingPreparationCast) {
+                cast.add(new LinkedHashMap<>(row));
+            }
+            report.put("cast", cast);
+        }
+        if (!dispatchPlanner && "auto".equals(options.prepare())) {
+            String skipReason = drafted.existed() ? "contract_reused" : "planner_not_configured";
+            List<Map<String, Object>> skipped = new ArrayList<>();
+            skipped.add(Map.of("stage", Preparation.STAGE_PREPARE, "reason", skipReason));
+            if (Preparation.reviewsPlans(user)) {
+                skipped.add(Map.of("stage", Preparation.STAGE_PLAN_REVIEW, "reason", skipReason));
+            }
+            report.put("skipped_stages", skipped);
+        }
         if (preparationPlan != null) {
             report.put("budget_plan", preparationPlan.toMap(preparationCap, user.policy().repairReserve()));
         }
@@ -764,9 +782,11 @@ public final class DoCommand {
             }
             report.put("cast", cast);
         }
-        // A new contract drafted because no planner was configured was not reused.
-        if (preparation != null && "auto".equals(preparation.mode()) && !preparation.includedInPlan()
-                && drafted != null && drafted.existed()) {
+        // Report the actual skip reason for an auto preparation that did not dispatch a planner:
+        // reused existing contract vs no planner configured on a fresh draft.
+        if (preparation != null && "auto".equals(preparation.mode()) && !preparation.includedInPlan()) {
+            String skipReason = (drafted != null && drafted.existed())
+                    ? "contract_reused" : "planner_not_configured";
             List<Map<String, Object>> skipped = new ArrayList<>();
             if (report.get("skipped_stages") instanceof List<?> rows) {
                 for (Object row : rows) {
@@ -777,9 +797,9 @@ public final class DoCommand {
                     }
                 }
             }
-            skipped.add(Map.of("stage", Preparation.STAGE_PREPARE, "reason", "contract_reused"));
+            skipped.add(Map.of("stage", Preparation.STAGE_PREPARE, "reason", skipReason));
             if (Preparation.reviewsPlans(user)) {
-                skipped.add(Map.of("stage", Preparation.STAGE_PLAN_REVIEW, "reason", "contract_reused"));
+                skipped.add(Map.of("stage", Preparation.STAGE_PLAN_REVIEW, "reason", skipReason));
             }
             report.put("skipped_stages", skipped);
         }
