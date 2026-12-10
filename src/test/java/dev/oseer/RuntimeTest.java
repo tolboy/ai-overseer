@@ -179,6 +179,48 @@ public final class RuntimeTest implements Suite {
                 Files.writeString(source, originalSource);
                 Files.writeString(projectContract, originalContract);
             }
+            if (!dev.oseer.core.Platform.isWindows()) {
+                Path backup = Files.createTempFile("oseer-mtime-ref-", ".txt");
+                try {
+                    // Rewrite in-place, restore original bytes, and preserve mtime via touch -r.
+                    String cmd = "cp -p src/value.txt '" + backup + "' && "
+                            + "echo rewritten > src/value.txt && "
+                            + "cat '" + backup + "' > src/value.txt && "
+                            + "touch -r '" + backup + "' src/value.txt";
+                    Files.writeString(projectContract, originalContract.replace(
+                            "\"echo gate-ok\"",
+                            "\"" + cmd + "\""));
+                    GateRunner.Outcome mtimePreserved = new GateRunner(runner).run(
+                            new ConfigLoader().load(repository, "smoke"),
+                            "test-restored-mtime-preserved", null, null);
+                    check.that("a rewrite-and-restore preserving mtime earns no receipt",
+                            !mtimePreserved.ok());
+                    check.eq("mtime-preserving rewrite-and-restore fails as mutated source",
+                            "acceptance_mutated_source", mtimePreserved.code());
+                    check.eq("mtime-preserving restore names the drifted source file",
+                            "src/value.txt", mtimePreserved.data().get("source_stamp_drift"));
+                } finally {
+                    Files.deleteIfExists(backup);
+                    Files.writeString(source, originalSource);
+                    Files.writeString(projectContract, originalContract);
+                }
+            }
+            GateRunner.Outcome failedListing = new GateRunner(runner,
+                    repo -> new ProcessRunner.Result(List.of("git", "ls-files", "-z"),
+                            1, false, 1, "", "ls-files denied", false, false))
+                    .run(loaded, "test-ls-files-failed", null, null);
+            check.that("failed tracked-file listing fails closed with no receipt",
+                    !failedListing.ok());
+            check.eq("failed tracked-file listing reports acceptance_source_unverifiable",
+                    "acceptance_source_unverifiable", failedListing.code());
+            GateRunner.Outcome truncatedListing = new GateRunner(runner,
+                    repo -> new ProcessRunner.Result(List.of("git", "ls-files", "-z"),
+                            0, false, 1, "src/value.txt\0", "", true, false))
+                    .run(loaded, "test-ls-files-truncated", null, null);
+            check.that("truncated tracked-file listing fails closed with no receipt",
+                    !truncatedListing.ok());
+            check.eq("truncated tracked-file listing reports acceptance_source_unverifiable",
+                    "acceptance_source_unverifiable", truncatedListing.code());
             GateRunner.Outcome passed = new GateRunner(runner).run(loaded, "test-pass");
             check.eq("a passing gate binds the fingerprint it checked",
                     passed.data().get("source_fingerprint_before"),

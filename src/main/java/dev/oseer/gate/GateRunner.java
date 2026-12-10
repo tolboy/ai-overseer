@@ -8,9 +8,13 @@ import dev.oseer.ledger.EvidenceLedger;
 import dev.oseer.process.ProcessRunner;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
@@ -26,7 +30,13 @@ import java.util.TreeSet;
 
 /** Deterministic preflight and acceptance gates. No model participates in routing decisions. */
 public final class GateRunner {
+    @FunctionalInterface
+    public interface TrackedFiles {
+        ProcessRunner.Result list(GitRepository git) throws IOException, InterruptedException;
+    }
+
     private final ProcessRunner processes;
+    private final TrackedFiles trackedFiles;
     private Path home;
 
     private record Kind(String phase, String reportName, String eventType) {}
@@ -36,7 +46,14 @@ public final class GateRunner {
 
     private static final Kind REPRODUCTION = new Kind("reproduction", "reproduction-gate", "reproduction_gate");
 
-    public GateRunner(ProcessRunner processes) { this.processes = processes; }
+    public GateRunner(ProcessRunner processes) {
+        this(processes, git -> git.git(List.of("ls-files", "-z")));
+    }
+
+    public GateRunner(ProcessRunner processes, TrackedFiles trackedFiles) {
+        this.processes = processes;
+        this.trackedFiles = Objects.requireNonNull(trackedFiles, "trackedFiles");
+    }
 
     /**
      * The operator home this gate writes measurements into. Must be passed by the caller;
@@ -165,9 +182,17 @@ public final class GateRunner {
             }
             String sourceBefore = diagnoseFlakes
                     ? (baselineSource == null ? git.sourceFingerprint(mergeBase) : baselineSource) : null;
-            // Content hashes miss a command that rewrites a file and puts the old bytes back.
-            // Per-file mtime and size catch that restore. Candidate files are hashed as well.
-            Map<String, String> stampsBefore = sourceStamps(git, loaded.root(), mergeBase);
+            // Content hashes catch byte changes; nanosecond mtime, unix:ctime, and fileKey
+            // catch a command that rewrites a file and restores the original bytes and mtime.
+            StampSnapshot stampsBefore = sourceStamps(git, loaded.root(), mergeBase);
+            if (stampsBefore.error() != null) {
+                Map<String, Object> report = base(loaded, contractHash, mergeBase,
+                        List.copyOf(git.changedPaths(mergeBase)), List.of(),
+                        "could not verify project source before command " + index + ": " + stampsBefore.error());
+                report.put("commands", commands);
+                return finish(ledger, kind, false, kind.phase() + "_source_unverifiable", report);
+            }
+            waitPastClockTick(stampsBefore.newestTime());
             ProcessRunner.Result result = processes.run(shell(command), loaded.root(), remaining);
             totalMillis += result.durationMillis();
             Map<String, Object> evidence = commandEvidence(index, command, result);
@@ -185,9 +210,17 @@ public final class GateRunner {
             Set<String> afterPaths = git.changedPaths(mergeBase);
             List<String> violations = git.outsideScope(OverseerTree.sourcePaths(afterPaths),
                     loaded.resolved().scopePaths());
+            StampSnapshot stampsAfter = sourceStamps(git, loaded.root(), mergeBase);
+            if (stampsAfter.error() != null) {
+                Map<String, Object> report = base(loaded, contractHash, mergeBase,
+                        List.copyOf(afterPaths), violations,
+                        "could not verify project source after command " + index + ": " + stampsAfter.error());
+                report.put("commands", commands);
+                return finish(ledger, kind, false, kind.phase() + "_source_unverifiable", report);
+            }
             if (baselineSource != null) {
                 String afterSource = git.sourceFingerprint(mergeBase);
-                String drifted = stampDrift(stampsBefore, sourceStamps(git, loaded.root(), mergeBase));
+                String drifted = stampDrift(stampsBefore.stamps(), stampsAfter.stamps());
                 if (!baselineSource.equals(afterSource) || drifted != null) {
                     String message = kind.equals(ACCEPTANCE)
                             ? "an acceptance command changed project source, so the receipt does not cover the rewritten tree"
@@ -267,7 +300,15 @@ public final class GateRunner {
                         return finish(ledger, kind, false, "blast_radius_after_command", report);
                     }
                     boolean sameSource = sourceBefore.equals(git.sourceFingerprint(mergeBase));
-                    String drifted = stampDrift(stampsBefore, sourceStamps(git, loaded.root(), mergeBase));
+                    StampSnapshot retryStamps = sourceStamps(git, loaded.root(), mergeBase);
+                    if (retryStamps.error() != null) {
+                        Map<String, Object> report = base(loaded, contractHash, mergeBase, List.copyOf(afterPaths),
+                                List.of(), "could not verify project source after diagnostic retry: "
+                                        + retryStamps.error());
+                        report.put("commands", commands);
+                        return finish(ledger, kind, false, kind.phase() + "_source_unverifiable", report);
+                    }
+                    String drifted = stampDrift(stampsBefore.stamps(), retryStamps.stamps());
                     if (drifted != null) sameSource = false;
                     if (baselineSource != null && !sameSource) {
                         String message = kind.equals(ACCEPTANCE)
@@ -528,25 +569,52 @@ public final class GateRunner {
         return pl.equals(nl) || pl.endsWith("/" + nl);
     }
 
+    private record StampSnapshot(Map<String, String> stamps, Instant newestTime, String error) {
+        static StampSnapshot failed(String error) {
+            return new StampSnapshot(Map.of(), null, error);
+        }
+    }
+
     /**
-     * Candidate source is hashed. Other tracked files are stamped by mtime and size so a
-     * rewrite that restores the old bytes still fails the receipt. Gitignored build output
-     * and Overseer evidence are not part of the stamp.
+     * Candidate and tracked source files are stamped by SHA-256 content hash, size,
+     * nanosecond mtime, POSIX ctime, and fileKey. Hashing every tracked file catches
+     * byte edits even without metadata drift; ctime and fileKey catch a rewrite that
+     * restores both the original bytes and mtime (e.g. touch -r / cp -p). If tracked
+     * files cannot be listed or stamped, fail closed so no receipt is issued.
      */
-    private static Map<String, String> sourceStamps(GitRepository git, Path root, String mergeBase)
+    private StampSnapshot sourceStamps(GitRepository git, Path root, String mergeBase)
             throws IOException, InterruptedException {
         Map<String, String> stamps = new TreeMap<>();
+        Instant[] newest = new Instant[1];
         for (String path : OverseerTree.sourcePaths(git.changedPaths(mergeBase))) {
             if (oseerPath(path)) continue;
-            stamps.put(path, stampOf(root.resolve(path), true));
+            try {
+                stamps.put(path, stampOf(root.resolve(path), newest));
+            } catch (Exception unreadable) {
+                return StampSnapshot.failed("could not stamp " + path + ": " + unreadable.getMessage());
+            }
         }
-        ProcessRunner.Result listed = git.git(List.of("ls-files", "-z"));
-        if (!listed.ok()) return stamps;
+        ProcessRunner.Result listed;
+        try {
+            listed = trackedFiles.list(git);
+        } catch (IOException failed) {
+            return StampSnapshot.failed(failed.getMessage());
+        }
+        if (listed == null || !listed.ok() || listed.stdoutTruncated()) {
+            String reason = listed == null ? "git ls-files returned no result"
+                    : listed.stdoutTruncated() ? "git ls-files output truncated"
+                    : "git ls-files failed (exit " + listed.exitCode() + ")";
+            return StampSnapshot.failed(reason);
+        }
         for (String path : listed.stdout().split("\0", -1)) {
             if (path.isBlank() || stamps.containsKey(path) || oseerPath(path)) continue;
-            stamps.put(path, stampOf(root.resolve(path), false));
+            try {
+                stamps.put(path, stampOf(root.resolve(path), newest));
+            } catch (Exception unreadable) {
+                return StampSnapshot.failed("could not stamp " + path + ": " + unreadable.getMessage());
+            }
         }
-        return stamps;
+        return new StampSnapshot(stamps, newest[0], null);
     }
 
     private static boolean oseerPath(String path) {
@@ -554,19 +622,66 @@ public final class GateRunner {
         return normalized.equals(".oseer") || normalized.startsWith(".oseer/");
     }
 
-    private static String stampOf(Path file, boolean hash) {
-        try {
-            if (!Files.exists(file)) return "missing";
-            BasicFileAttributes attrs = Files.readAttributes(file, BasicFileAttributes.class);
-            String stamp = attrs.lastModifiedTime().toMillis() + ":" + attrs.size();
-            if (hash && attrs.isRegularFile()) {
-                stamp += ":" + HexFormat.of().formatHex(
-                        MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
-            }
-            return stamp;
-        } catch (Exception unreadable) {
-            return "unreadable";
+    private static String stampOf(Path file, Instant[] newest) throws Exception {
+        if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return "missing";
+        BasicFileAttributes attrs = Files.readAttributes(file, BasicFileAttributes.class,
+                LinkOption.NOFOLLOW_LINKS);
+        Instant mtime = attrs.lastModifiedTime().toInstant();
+        Instant ctime = readCtime(file);
+        Instant clock = ctime != null ? ctime : mtime;
+        if (newest[0] == null || clock.isAfter(newest[0])) newest[0] = clock;
+        String contentHash;
+        if (attrs.isRegularFile()) {
+            contentHash = sha256File(file);
+        } else if (attrs.isSymbolicLink()) {
+            contentHash = sha256Text("symlink:" + Files.readSymbolicLink(file));
+        } else if (attrs.isDirectory()) {
+            contentHash = "dir";
+        } else {
+            contentHash = "other";
         }
+        return contentHash + ":" + attrs.size() + ":" + mtime + ":"
+                + (ctime == null ? "-" : ctime) + ":" + attrs.fileKey();
+    }
+
+    private static Instant readCtime(Path file) throws IOException {
+        try {
+            Object raw = Files.getAttribute(file, "unix:ctime", LinkOption.NOFOLLOW_LINKS);
+            return raw instanceof FileTime time ? time.toInstant() : null;
+        } catch (UnsupportedOperationException | IllegalArgumentException unsupported) {
+            return null;
+        }
+    }
+
+    private static String sha256File(Path file) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        byte[] buffer = new byte[8192];
+        try (InputStream in = Files.newInputStream(file)) {
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                digest.update(buffer, 0, read);
+            }
+        }
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    private static String sha256Text(String value) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        return HexFormat.of().formatHex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    /**
+     * Ensures the kernel's coarse filesystem clock (typically 1-10ms) has advanced past a
+     * just-written source file's ctime before a gate command runs, so an in-place rewrite
+     * plus touch -r cannot land inside the same timestamp tick.
+     */
+    private static void waitPastClockTick(Instant newest) throws InterruptedException {
+        if (newest == null) return;
+        Instant now = Instant.now();
+        // Ignore future-dated timestamps rather than blocking.
+        if (newest.isAfter(now.plusMillis(50))) return;
+        long waitMs = Duration.between(now, newest.plusMillis(15)).toMillis();
+        if (waitMs > 0) Thread.sleep(Math.min(20L, waitMs));
     }
 
     private static String stampDrift(Map<String, String> before, Map<String, String> after) {
