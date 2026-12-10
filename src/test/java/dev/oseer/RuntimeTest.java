@@ -20,6 +20,17 @@ import java.util.Set;
 public final class RuntimeTest implements Suite {
     @Override public String name() { return "runtime"; }
 
+    private static void checkWindowsBlockedWrite(Check check, GateRunner.Outcome outcome,
+                                                 Path source, String originalSource) throws Exception {
+        // Without unix:ctime the guard holds source read-only. The shell fails
+        // before it can change the bytes, so there is no post-write drift to report.
+        check.that("a blocked source write cannot pass the gate", !outcome.ok());
+        check.eq("a blocked Windows source write reports command failure", "command_failed", outcome.code());
+        check.eq("the Windows gate protected the source bytes", originalSource, Files.readString(source));
+        check.eq("the Windows gate restored the DOS read-only attribute", false,
+                Files.getAttribute(source, "dos:readonly"));
+    }
+
     @Override public void run(Check check) throws Exception {
         ProcessRunner runner = new ProcessRunner();
         ProcessRunner.Result captured = runner.run(shell("echo hello"), Path.of("."), Duration.ofSeconds(10), 1024);
@@ -138,8 +149,12 @@ public final class RuntimeTest implements Suite {
                 GateRunner.Outcome mutatingBaseline = new GateRunner(runner).runBaseline(
                         new ConfigLoader().load(repository, "smoke"),
                         "test-mutating-baseline", null, null);
-                check.eq("a baseline command may not alter even in-scope project source",
-                        "baseline_mutated_source", mutatingBaseline.code());
+                if (dev.oseer.core.Platform.isWindows()) {
+                    checkWindowsBlockedWrite(check, mutatingBaseline, source, originalSource);
+                } else {
+                    check.eq("a baseline command may not alter even in-scope project source",
+                            "baseline_mutated_source", mutatingBaseline.code());
+                }
                 check.that("the mutating baseline still leaves a failure report",
                         Files.isRegularFile(mutatingBaseline.report()));
             } finally {
@@ -153,13 +168,17 @@ public final class RuntimeTest implements Suite {
                 GateRunner.Outcome mutatingAcceptance = new GateRunner(runner).run(
                         new ConfigLoader().load(repository, "smoke"),
                         "test-mutating-acceptance", null, null);
-                check.eq("an acceptance command that rewrites source is not a receipt",
-                        "acceptance_mutated_source", mutatingAcceptance.code());
-                check.that("the receipt names both source fingerprints",
-                        mutatingAcceptance.data().get("source_fingerprint_before") != null
-                                && mutatingAcceptance.data().get("source_fingerprint_after") != null
-                                && !mutatingAcceptance.data().get("source_fingerprint_before")
-                                        .equals(mutatingAcceptance.data().get("source_fingerprint_after")));
+                if (dev.oseer.core.Platform.isWindows()) {
+                    checkWindowsBlockedWrite(check, mutatingAcceptance, source, originalSource);
+                } else {
+                    check.eq("an acceptance command that rewrites source is not a receipt",
+                            "acceptance_mutated_source", mutatingAcceptance.code());
+                    check.that("the receipt names both source fingerprints",
+                            mutatingAcceptance.data().get("source_fingerprint_before") != null
+                                    && mutatingAcceptance.data().get("source_fingerprint_after") != null
+                                    && !mutatingAcceptance.data().get("source_fingerprint_before")
+                                            .equals(mutatingAcceptance.data().get("source_fingerprint_after")));
+                }
             } finally {
                 Files.writeString(source, originalSource);
                 Files.writeString(projectContract, originalContract);
@@ -171,10 +190,14 @@ public final class RuntimeTest implements Suite {
                 GateRunner.Outcome restored = new GateRunner(runner).run(
                         new ConfigLoader().load(repository, "smoke"),
                         "test-restored-acceptance", null, null);
-                check.eq("a check that rewrites source and restores it earns no receipt",
-                        "acceptance_mutated_source", restored.code());
-                check.that("the restored bytes are still named as drift",
-                        restored.data().get("source_stamp_drift") != null);
+                if (dev.oseer.core.Platform.isWindows()) {
+                    checkWindowsBlockedWrite(check, restored, source, originalSource);
+                } else {
+                    check.eq("a check that rewrites source and restores it earns no receipt",
+                            "acceptance_mutated_source", restored.code());
+                    check.that("the restored bytes are still named as drift",
+                            restored.data().get("source_stamp_drift") != null);
+                }
             } finally {
                 Files.writeString(source, originalSource);
                 Files.writeString(projectContract, originalContract);
