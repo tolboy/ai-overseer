@@ -9,6 +9,8 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -60,22 +62,46 @@ public final class ServerReadinessTest implements Suite {
 
     /** Interrupting the wait cancels it; it is not recorded as a server that never came up. */
     private static void interruptIsACancellation(Check check) throws Exception {
-        int port = freePort();
-        java.util.concurrent.atomic.AtomicReference<Throwable> thrown = new java.util.concurrent.atomic.AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        CountDownLatch requestReceived = new CountDownLatch(1);
+        CountDownLatch releaseServer = new CountDownLatch(1);
+        server.createContext("/", exchange -> {
+            requestReceived.countDown();
+            try {
+                releaseServer.await();
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+            } finally {
+                exchange.close();
+            }
+        });
+        int port = server.getAddress().getPort();
+        AtomicReference<Throwable> thrown = new AtomicReference<>();
         Thread waiter = new Thread(() -> {
             try {
-                ServerReadiness.await(url(port), Duration.ofSeconds(20));
+                ServerReadiness.await(url(port), Duration.ofSeconds(30));
             } catch (Throwable failure) {
                 thrown.set(failure);
             }
-        });
-        waiter.start();
-        Thread.sleep(300);
-        waiter.interrupt();
-        waiter.join(10_000);
-        check.that("the wait ends promptly on an interrupt", !waiter.isAlive());
-        check.that("with an InterruptedException, not a not-ready result",
-                thrown.get() instanceof InterruptedException);
+        }, "readiness-interrupt-test");
+        waiter.setDaemon(true);
+        server.start();
+        try {
+            waiter.start();
+            boolean probing = requestReceived.await(10, TimeUnit.SECONDS);
+            check.that("the HTTP probe reaches the server before interruption", probing);
+            if (!probing) return;
+            waiter.interrupt();
+            waiter.join(10_000);
+            check.that("the wait ends promptly on an interrupt", !waiter.isAlive());
+            check.that("with an InterruptedException, not a not-ready result",
+                    thrown.get() instanceof InterruptedException);
+        } finally {
+            releaseServer.countDown();
+            server.stop(0);
+            waiter.interrupt();
+            waiter.join(1_000);
+        }
     }
 
     /** A dev server that binds its port 1.5 s after it was started, the way a cold one does. */
