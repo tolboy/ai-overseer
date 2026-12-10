@@ -189,20 +189,42 @@ public final class ReceiptCoverageTest implements Suite {
                 KeptWriterTree.writerWorkProblem(priorWithReviewerAtFirst,
                         editedUser.policy().workflow(), editedUser, task) != null);
 
-        // B2: a direct writer profile labeled Google whose served model_reported identifies
-        // Anthropic must mark provenance conflicting/unknown and record both developers so
-        // neither Anthropic nor Google receives independent credit in live review or continuation.
+        // B2: configuration conflicts remain unproven even without telemetry.
         java.util.Map<String, Object> mismatchAttempt = new java.util.LinkedHashMap<>();
         mismatchAttempt.put("profile", "google-impl");
         mismatchAttempt.put("vendor", "google");
-        mismatchAttempt.put("model_requested", "gemini-2.5-pro");
-        mismatchAttempt.put("model_reported", "claude-opus-4-6");
+        mismatchAttempt.put("model_requested", "claude-opus-4-6");
         dev.oseer.config.ModelDeveloper.applyWriterDeveloper(
-                mismatchAttempt, "gemini-2.5-pro", "gemini-2.5-pro", "google");
-        check.eq("saved-vendor vs model_reported mismatch marks developer_unproven",
+                mismatchAttempt, "gemini-2.5-pro", "claude-opus-4-6", "google");
+        check.eq("saved-vendor vs requested-model mismatch marks developer_unproven",
                 true, mismatchAttempt.get("developer_unproven"));
-        check.eq("and records known overlapping developers",
+        check.eq("and records both configured developers",
                 java.util.List.of("google", "anthropic"), mismatchAttempt.get("overlapping_vendors"));
+
+        // A receipt can mirror the response in its legacy model field as well.
+        java.util.Map<String, Object> telemetryAttempt = new java.util.LinkedHashMap<>();
+        telemetryAttempt.put("profile", "google-impl");
+        telemetryAttempt.put("vendor", "google");
+        telemetryAttempt.put("model_requested", "gemini-2.5-pro");
+        telemetryAttempt.put("model_reported", "claude-opus-4-6");
+        telemetryAttempt.put("model", "claude-opus-4-6");
+        dev.oseer.config.ModelDeveloper.applyWriterDeveloper(
+                telemetryAttempt, "gemini-2.5-pro", "gemini-2.5-pro", "google");
+        check.eq("response telemetry does not change the writer developer", "google", telemetryAttempt.get("vendor"));
+        check.eq("response telemetry does not downgrade configured provenance",
+                null, telemetryAttempt.get("developer_unproven"));
+        java.util.Map<String, Object> telemetrySummary = new java.util.LinkedHashMap<>();
+        CandidateWriters telemetryWriters = new CandidateWriters(java.nio.file.Path.of("."), "r-b2-telemetry",
+                task, "base", telemetrySummary);
+        telemetryWriters.recordWriterOutcome(new dev.oseer.role.RoleRunner.Outcome(true, "ok", "implementer",
+                "google-impl", "google", java.util.Map.of(), null,
+                java.util.Map.of("read_only", false, "vendor_attempts", java.util.List.of(telemetryAttempt))));
+        check.eq("only the configured developer contributes to writer overlap",
+                java.util.List.of("google"), telemetrySummary.get("writer_vendors"));
+        check.eq("only the requested model is used for peer comparison",
+                java.util.List.of("gemini-2.5-pro"), telemetrySummary.get("writer_models"));
+        check.that("known developer remains known with mismatched response telemetry",
+                telemetryWriters.readersAvoid().known());
 
         java.util.Map<String, Object> liveSummary = new java.util.LinkedHashMap<>();
         CandidateWriters liveWriters = new CandidateWriters(java.nio.file.Path.of("."), "r-b2-live", task,
@@ -251,7 +273,7 @@ public final class ReceiptCoverageTest implements Suite {
                 """, "openai-rev.yaml");
         java.util.Map<String, dev.oseer.config.Profile> revProfiles = java.util.Map.of(
                 "anth-rev", anthRev, "google-rev", googleRev, "openai-rev", openaiRev);
-        check.eq("anthropic reviewer is refused as same_vendor_as_writer after google->claude mismatch",
+        check.eq("anthropic reviewer is refused as same_vendor_as_writer after configured developer mismatch",
                 "refused:same_vendor_as_writer",
                 dev.oseer.role.RoleResolver.assuranceOf(reqIndep, anthRev, revProfiles, liveWriters.readersAvoid()));
         check.eq("google reviewer is also refused as same_vendor_as_writer",

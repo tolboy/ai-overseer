@@ -629,37 +629,8 @@ public final class RoleRunner {
             } else if ("role_reported_blocked".equals(result.code()) && result.artifact() != null) {
                 report.put("blocked_account", RoleReportBuilder.blockedAccount(result.artifact()));
             }
-            boolean outcomeOk = result.ok();
-            String outcomeCode = result.code();
-            // Verify the reviewer's served model before crediting same_vendor_peer or independent:
-            // an alias that resolved at runtime to the writer's exact model (or developer) must
-            // not earn peer or independent credit.
-            if (profile.readOnly() && attemptRow.get("model_reported") instanceof String reported
-                    && !reported.isBlank()) {
-                String servedCheck = servedReviewerAssurance(spec, profile, user, effectiveWriters, reported,
-                        resolution.assurance());
-                if (servedCheck != null && servedCheck.startsWith("refused:")) {
-                    String refusal = servedCheck.substring("refused:".length());
-                    report.put("independence", RoleResolver.UNPROVEN);
-                    report.put("served_model_assurance_refused", refusal);
-                    resolution = new RoleResolver.Resolution(
-                            resolution.selected(), resolution.rejected(), RoleResolver.UNPROVEN);
-                    if (outcomeOk) {
-                        outcomeOk = false;
-                        outcomeCode = refusal;
-                        report.put("failure", refusal);
-                        report.put("message", "served reviewer model " + reported
-                                + " failed independence check: " + servedCheck);
-                    }
-                } else if (RoleResolver.UNPROVEN.equals(servedCheck)
-                        && !RoleResolver.UNPROVEN.equals(resolution.assurance())) {
-                    report.put("independence", RoleResolver.UNPROVEN);
-                    resolution = new RoleResolver.Resolution(
-                            resolution.selected(), resolution.rejected(), RoleResolver.UNPROVEN);
-                }
-            }
             recordFailoverChain(report, attempts);
-            return RoleReportBuilder.persistRoleOutcome(ledger, reportStem, outcomeOk, outcomeCode,
+            return RoleReportBuilder.persistRoleOutcome(ledger, reportStem, result.ok(), result.code(),
                     role, profile, resolution, report, attempts, spent, roleFailovers);
         }
     }
@@ -758,42 +729,6 @@ public final class RoleRunner {
             }
         }
         return new AdaptedCheck(null, resolution);
-    }
-
-    private static String servedReviewerAssurance(Policy.RoleSpec spec, Profile profile, UserConfig user,
-                                                  RoleResolver.Writers writers, String modelReported,
-                                                  String priorAssurance) {
-        if (spec == null || profile == null || !profile.readOnly()
-                || modelReported == null || modelReported.isBlank()) {
-            return null;
-        }
-        String reportedDev = ModelDeveloper.of(profile, modelReported, user);
-        if (reportedDev != null) {
-            String served = RoleResolver.assuranceOf(
-                    spec, profile.withModel(modelReported), user.profiles(), writers, reportedDev, user);
-            if (served.startsWith("refused:")) return served;
-            String savedDev = ModelDeveloper.ofProfile(profile);
-            if (savedDev != null && !reportedDev.equals(savedDev)) {
-                return RoleResolver.UNPROVEN;
-            }
-            return served;
-        }
-        if (RoleResolver.SAME_VENDOR_PEER.equals(priorAssurance)) {
-            if (!writers.models().isEmpty()) {
-                for (String written : writers.models()) {
-                    if (ModelDeveloper.samePeerModel(modelReported, written, profile, user)) {
-                        return "refused:peer_same_model_as_writer";
-                    }
-                }
-            } else if (spec.peer() != null) {
-                Profile savedWriter = user.profiles().get(spec.peer().implementer());
-                if (savedWriter != null && savedWriter.model() != null
-                        && ModelDeveloper.samePeerModel(modelReported, savedWriter.model(), profile, user)) {
-                    return "refused:peer_same_model_as_writer";
-                }
-            }
-        }
-        return null;
     }
 
     private Profile admitAndCapWallClock(Path root, UserConfig user, Profile profile,

@@ -1091,7 +1091,7 @@ public final class RoleRunnerTest implements Suite {
         check.eq("writer-side override refusal names peer_same_model_as_writer", "peer_same_model_as_writer",
                 peerRevDefault.rejected().get("peer-openai-rev"));
 
-        // B3: alias-vs-concrete pre-dispatch refusal and served-model post-dispatch refusal.
+        // B3: reject a known alias before dispatch; response metadata never decides review assurance.
         writeProfile(home, "peer-claude-impl", "implementer", "anthropic",
                 "impl", false, "implementer", "role, task_id, status, summary, files_changed");
         Path claudeImplYaml = home.resolve("profiles/peer-claude-impl.yaml");
@@ -1136,26 +1136,24 @@ public final class RoleRunnerTest implements Suite {
         check.eq("native alias refusal names peer_same_model_as_writer", "peer_same_model_as_writer",
                 aliasRefused.rejected().get("peer-claude-rev"));
 
-        // When a reviewer alias passes pre-dispatch (e.g. fable with no catalog target) but its
-        // receipt reports the writer's exact served model, refuse the verdict and never credit peer.
-        RoleRunner.Outcome servedSameModel = new RoleRunner(new ProcessRunner())
-                .atStage("review")
-                .overlay(dev.oseer.config.RunOverride.fromArgs(
-                        new String[] {"--model", "review=fable"}))
-                .withExecutors((profile, processes, git) -> request ->
-                        new dev.oseer.execution.RoleExecutor.Result(true, "role_completed",
-                                Duration.ofMillis(10), "",
-                                Map.of("role", "reviewer", "task_id", "hello", "status", "ok",
-                                        "verdict", "approve", "summary", "looks good", "findings", List.of()),
-                                Map.of("model_reported", "claude-opus-4-6")))
-                .run(loaded, claudePeerUser, "reviewer", "peer-claude-served-same", claudeWriterOpus, null,
-                        List.of(), false, RoleRunner.UNSTAGED);
-        check.that("served reviewer receipt matching writer exact model is not credited",
-                !servedSameModel.ok());
-        check.eq("served reviewer same-model refusal code is peer_same_model_as_writer",
-                "peer_same_model_as_writer", servedSameModel.code());
-        check.eq("served reviewer same-model independence is unproven, never same_vendor_peer",
-                RoleResolver.UNPROVEN, servedSameModel.details().get("independence"));
+        for (String reported : List.of("", "claude-sonnet-4-6", "claude-opus-4-6", "gpt-5")) {
+            Map<String, Object> evidence = reported.isBlank() ? Map.of() : Map.of("model_reported", reported);
+            RoleRunner.Outcome peer = new RoleRunner(new ProcessRunner())
+                    .atStage("review")
+                    .withExecutors((profile, processes, git) -> request ->
+                            new dev.oseer.execution.RoleExecutor.Result(true, "role_completed",
+                                    Duration.ofMillis(10), "",
+                                    Map.of("role", "reviewer", "task_id", "hello", "status", "ok",
+                                            "verdict", "approve", "summary", "looks good", "findings", List.of()),
+                                    evidence))
+                    .run(loaded, claudePeerUser, "reviewer", "peer-claude-report-" + reported,
+                            claudeWriterOpus, null, List.of(), false, RoleRunner.UNSTAGED);
+            check.that("the configured peer verdict is accepted (reported model: " + reported + ")", peer.ok());
+            check.eq("same-developer peer never becomes independent (reported model: " + reported + ")",
+                    RoleResolver.SAME_VENDOR_PEER, peer.details().get("independence"));
+            check.eq("the reported model is still optional telemetry",
+                    reported.isBlank() ? null : reported, peer.details().get("model_reported"));
+        }
     }
 
     private void turnCeilingChecks(Check check, Path project, Path home) throws Exception {

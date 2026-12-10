@@ -706,13 +706,6 @@ public final class Preparation {
                         }
                     }
                 }
-                if (attempt.get("model_reported") instanceof String reported && !reported.isBlank()) {
-                    String reportedDev = ModelDeveloper.of(reported);
-                    if (reportedDev != null && !ModelDeveloper.isUnprovenDeveloper(reportedDev)) {
-                        vendors.add(reportedDev);
-                        if (canonical != null && !reportedDev.equals(canonical)) proven = false;
-                    }
-                }
             }
             return proven;
         }
@@ -723,10 +716,10 @@ public final class Preparation {
         String savedVendor = profile != null && profile.independenceVendor() != null
                 && !profile.independenceVendor().isBlank()
                 ? profile.independenceVendor() : Profile.canonicalVendor(outcome.vendor());
-        String model = details != null && details.get("model") instanceof String m && !m.isBlank()
+        Object requested = details == null ? null : details.get("model_requested");
+        Object configured = requested != null ? requested : (details == null ? null : details.get("model"));
+        String model = configured instanceof String m && !m.isBlank()
                 ? m : (profile != null ? profile.model() : null);
-        String reported = details != null && details.get("model_reported") instanceof String r && !r.isBlank()
-                ? r : null;
         if (details != null && details.get("overlapping_vendors") instanceof List<?> overlapping) {
             for (Object ov : overlapping) {
                 if (ov instanceof String name && !name.isBlank()) {
@@ -742,34 +735,20 @@ public final class Preparation {
             if (effective != null && !ModelDeveloper.isUnprovenDeveloper(effective)) {
                 vendors.add(effective);
             }
-            String reportedDev = ModelDeveloper.of(profile, reported, user);
-            if (reportedDev != null && !ModelDeveloper.isUnprovenDeveloper(reportedDev)) {
-                vendors.add(reportedDev);
-            }
             return false;
         }
-        String reportedDev = ModelDeveloper.of(profile, reported, user);
         if (profile != null && model != null && !model.equals(profile.model())) {
             String dev = ModelDeveloper.of(profile, model, user);
             if (dev != null && !ModelDeveloper.isUnprovenDeveloper(dev)) {
                 vendors.add(dev);
-                if (reportedDev != null && !reportedDev.equals(dev)) {
-                    vendors.add(reportedDev);
-                    return false;
-                }
                 return proven;
             }
-            if (reportedDev != null && !ModelDeveloper.isUnprovenDeveloper(reportedDev)) vendors.add(reportedDev);
             return false;
         }
         vendors.add(savedVendor);
         String modelDev = ModelDeveloper.of(profile, model, user);
         if (modelDev != null && !modelDev.equals(savedVendor)) {
             vendors.add(modelDev);
-            proven = false;
-        }
-        if (reportedDev != null && !reportedDev.equals(savedVendor)) {
-            vendors.add(reportedDev);
             proven = false;
         }
         return proven;
@@ -796,7 +775,9 @@ public final class Preparation {
         String savedVendor = profile != null && profile.independenceVendor() != null
                 && !profile.independenceVendor().isBlank()
                 ? profile.independenceVendor() : Profile.canonicalVendor(outcome.vendor());
-        String model = details != null && details.get("model") instanceof String m && !m.isBlank()
+        Object requested = details == null ? null : details.get("model_requested");
+        Object configured = requested != null ? requested : (details == null ? null : details.get("model"));
+        String model = configured instanceof String m && !m.isBlank()
                 ? m : (profile != null ? profile.model() : null);
         if (ModelDeveloper.isUnprovenDeveloper(savedVendor)
                 || (profile != null && model != null && !model.equals(profile.model()))) {

@@ -65,7 +65,7 @@ final class CandidateWriters {
             unproven |= recordSingleRowVendor(standing, standing.get("vendor"));
             Object profile = standing.get("profile");
             if (profile instanceof String p && !p.isBlank()) writerProfiles.add(p);
-            recordRowModels(standing);
+            recordRowModels(standing, true);
         }
         if (unproven) writerProvenance = "unknown_model_developer";
         publishWriters();
@@ -121,7 +121,7 @@ final class CandidateWriters {
             String vendor = effective instanceof String e && !e.isBlank() ? e : outcome.vendor();
             unprovenDeveloper |= recordSingleRowVendor(details, vendor);
             if (outcome.profile() != null && !outcome.profile().isBlank()) writerProfiles.add(outcome.profile());
-            recordRowModels(details);
+            recordRowModels(details, true);
         }
         if (unprovenDeveloper) writerProvenance = "unknown_model_developer";
         // Deliberately no promotion here. A writer dispatched now accounts for the bytes
@@ -140,16 +140,12 @@ final class CandidateWriters {
             if (attempt.get("profile") instanceof String profile && !profile.isBlank()) {
                 writerProfiles.add(profile);
             }
-            recordRowModels(attempt);
+            recordRowModels(attempt, false);
         }
         return unproven;
     }
 
-    /**
-     * Records a row's vendor, any {@code overlapping_vendors}, and any developer proven by
-     * {@code model_reported}. A mismatch between the recorded vendor and {@code model_reported}
-     * adds both developers as known overlap and marks provenance unproven.
-     */
+    /** Records the dispatched vendor and any configured overlap. */
     private boolean recordSingleRowVendor(Map<?, ?> row, Object rawVendor) {
         boolean unproven = false;
         String canonical = null;
@@ -172,29 +168,20 @@ final class CandidateWriters {
                 }
             }
         }
-        if (row.get("model_reported") instanceof String reported && !reported.isBlank()) {
-            String reportedDev = ModelDeveloper.of(reported);
-            if (reportedDev != null && !ModelDeveloper.isUnprovenDeveloper(reportedDev)) {
-                writerVendors.add(reportedDev);
-                if (canonical != null && !reportedDev.equals(canonical)) {
-                    unproven = true;
-                }
-            }
-        }
         return unproven;
     }
 
-    private void recordRowModels(Map<?, ?> row) {
-        boolean hasModelField = row.containsKey("model_reported") || row.containsKey("model")
-                || row.containsKey("model_requested");
-        boolean saw = false;
-        for (String key : List.of("model_reported", "model", "model_requested")) {
-            if (row.get(key) instanceof String model && !model.isBlank()) {
-                writerModels.add(model.trim());
-                saw = true;
-            }
+    private void recordRowModels(Map<?, ?> row, boolean roleReport) {
+        // A vendor attempt's legacy "model" field can mirror the response, not the request.
+        // On a role report or step it is the configured model; keep that legacy fallback.
+        String key = row.containsKey("model_requested") ? "model_requested" : "model";
+        if ("model".equals(key) && !roleReport) {
+            writerModelsKnown = false;
+        } else if (row.get(key) instanceof String model && !model.isBlank()) {
+            writerModels.add(model.trim());
+        } else if (row.containsKey(key)) {
+            writerModelsKnown = false;
         }
-        if (hasModelField && !saw) writerModelsKnown = false;
     }
 
     private void publishWriters() {
@@ -441,7 +428,7 @@ final class CandidateWriters {
                     } else {
                         unprovenDeveloper |= recordSingleRowVendor(step, step.get("vendor"));
                         if (step.get("profile") instanceof String p && !p.isBlank()) writerProfiles.add(p);
-                        recordRowModels(step);
+                        recordRowModels(step, true);
                     }
                 }
             }

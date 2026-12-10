@@ -190,11 +190,9 @@ public final class ModelDeveloper {
      * while any recognized model developer is still recorded so a reviewer from that developer
      * is refused as same-vendor.
      *
-     * On a non-generic channel, served-model evidence ({@code model_reported}) and requested
-     * model identity are checked against the saved vendor. If {@code model_reported} or the
-     * effective model maps to a different developer than the saved vendor, all implicated
-     * developers are recorded in {@code overlapping_vendors} and provenance is marked unproven
-     * ({@code developer_unproven: true}) so no reviewer receives {@code independent} credit.
+     * Check the dispatched profile and requested model for developer conflicts. Conflicting
+     * developers are recorded in {@code overlapping_vendors} and remain unproven.
+     * {@code model_reported} is telemetry and does not participate in this decision.
      */
     public static void applyWriterDeveloper(Map<String, Object> attempt, String savedModel,
                                             String dispatchedModel, String savedVendor) {
@@ -207,38 +205,31 @@ public final class ModelDeveloper {
         if (attempt == null) return;
         String effectiveModel = (dispatchedModel != null && !dispatchedModel.isBlank())
                 ? dispatchedModel : savedModel;
-        String reportedModel = attempt.get("model_reported") instanceof String r && !r.isBlank() ? r : null;
         String effectiveDev = of(profile, effectiveModel, user);
-        String reportedDev = of(profile, reportedModel, user);
         String savedCanonical = savedVendor == null || savedVendor.isBlank()
                 ? null : Profile.canonicalVendor(savedVendor);
 
         Set<String> implicated = new LinkedHashSet<>();
         if (savedCanonical != null && !isUnprovenDeveloper(savedCanonical)) implicated.add(savedCanonical);
         if (effectiveDev != null && !isUnprovenDeveloper(effectiveDev)) implicated.add(effectiveDev);
-        if (reportedDev != null && !isUnprovenDeveloper(reportedDev)) implicated.add(reportedDev);
 
         if (isUnprovenDeveloper(savedCanonical)) {
-            if (reportedDev != null) attempt.put("vendor", reportedDev);
-            else if (effectiveDev != null) attempt.put("vendor", effectiveDev);
+            if (effectiveDev != null) attempt.put("vendor", effectiveDev);
             else attempt.remove("vendor");
-            if (implicated.size() > 1) attempt.put("overlapping_vendors", List.copyOf(implicated));
             attempt.put("developer_unproven", true);
             return;
         }
         boolean override = dispatchedModel != null && !dispatchedModel.equals(savedModel);
         if (override) {
             if (effectiveDev == null) {
-                if (reportedDev != null) attempt.put("vendor", reportedDev);
-                else attempt.remove("vendor");
+                attempt.remove("vendor");
                 if (!implicated.isEmpty()) attempt.put("overlapping_vendors", List.copyOf(implicated));
                 attempt.put("developer_unproven", true);
                 return;
             }
-            boolean conflict = (reportedDev != null && !reportedDev.equals(effectiveDev))
-                    || (known(savedCanonical) != null && !effectiveDev.equals(savedCanonical));
+            boolean conflict = known(savedCanonical) != null && !effectiveDev.equals(savedCanonical);
             if (conflict) {
-                attempt.put("vendor", reportedDev != null ? reportedDev : effectiveDev);
+                attempt.put("vendor", effectiveDev);
                 attempt.put("overlapping_vendors", List.copyOf(implicated));
                 attempt.put("developer_unproven", true);
                 return;
@@ -248,10 +239,9 @@ public final class ModelDeveloper {
             attempt.remove("developer_unproven");
             return;
         }
-        boolean conflict = (reportedDev != null && !reportedDev.equals(savedCanonical))
-                || (effectiveDev != null && !effectiveDev.equals(savedCanonical));
+        boolean conflict = effectiveDev != null && !effectiveDev.equals(savedCanonical);
         if (conflict) {
-            attempt.put("vendor", reportedDev != null ? reportedDev : effectiveDev);
+            attempt.put("vendor", effectiveDev);
             attempt.put("overlapping_vendors", List.copyOf(implicated));
             attempt.put("developer_unproven", true);
             return;
