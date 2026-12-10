@@ -65,7 +65,40 @@ public final class ClaudeAgyCatalogTest implements Suite {
         var cards = (List<Map<String, Object>>) service.list().get("vendors");
         var anthropic = cards.stream().filter(card -> "cli-provider-anthropic".equals(card.get("id"))).findFirst().orElseThrow();
         var ids = ((List<Map<String, Object>>) anthropic.get("models")).stream().map(m -> m.get("id")).toList();
-        check.that("the Claude card offers the CLI's aliases", ids.containsAll(List.of("opus", "sonnet")));
+        check.that("the Claude card offers the CLI's aliases", ids.containsAll(List.of("fable", "opus", "sonnet")));
+        // M6: verified native Anthropic reviewer accepts catalog-offered alias (including fable and
+        // any custom alias listed in the refreshed Claude CLI catalog).
+        Path claudeReviewFile = home.resolve("profiles/claude-review.yaml");
+        Files.writeString(claudeReviewFile, Files.readString(claudeReviewFile)
+                + "verification:\n  verified_on: \"2026-10-29\"\n");
+        var verifiedHome = dev.oseer.config.UserConfig.load(home);
+        var claudeReview = verifiedHome.profiles().get("claude-review");
+        check.eq("verified native Anthropic reviewer accepts fable", null,
+                dev.oseer.config.RunOverride.fromArgs(new String[] {"--model", "review=fable"})
+                        .problem("review", claudeReview, verifiedHome.profiles(), verifiedHome));
+        Path catalogFile = home.resolve("vendors/cli-provider-anthropic-catalog.json");
+        if (Files.isRegularFile(catalogFile)) {
+            Files.writeString(catalogFile, Files.readString(catalogFile)
+                    .replace("\"fable\"", "\"fable\",\"catalog_custom_alias\"")
+                    .replace("\"id\":\"fable\"", "\"id\":\"fable\"},{\"id\":\"catalog_custom_alias\",\"label\":\"custom\""));
+        }
+        check.eq("verified native Anthropic reviewer accepts another alias advertised by Claude CLI catalog", null,
+                dev.oseer.config.RunOverride.fromArgs(new String[] {"--model", "review=catalog_custom_alias"})
+                        .problem("review", claudeReview, verifiedHome.profiles(), verifiedHome));
+        dev.oseer.config.Profile genericRev = dev.oseer.config.Profile.parse("""
+                version: 1
+                profile: generic-rev
+                role: reviewer
+                vendor: local
+                command: runner
+                args: ["--model", "{{model}}"]
+                read_only: true
+                verification:
+                  verified_on: "2026-10-29"
+                """, "generic-rev.yaml");
+        check.that("multi-developer/generic reviewer still refuses catalog-only Claude alias",
+                dev.oseer.config.RunOverride.fromArgs(new String[] {"--model", "review=catalog_custom_alias"})
+                        .problem("review", genericRev, Map.of("generic-rev", genericRev), verifiedHome) != null);
         var antigravity = cards.stream().filter(card -> "cli-provider-antigravity".equals(card.get("id"))).findFirst().orElseThrow();
         var agyIds = ((List<Map<String, Object>>) antigravity.get("models")).stream().map(m -> m.get("id")).toList();
         check.that("the Antigravity card offers its Gemini models", agyIds.contains("gemini-4-neon-high"));

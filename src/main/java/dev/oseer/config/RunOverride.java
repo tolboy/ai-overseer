@@ -185,6 +185,10 @@ public final class RunOverride {
      * already refused those before a vendor was paid.
      */
     public Profile adapt(String stage, Profile chosen, Map<String, Profile> roster) {
+        return adapt(stage, chosen, roster, null);
+    }
+
+    public Profile adapt(String stage, Profile chosen, Map<String, Profile> roster, UserConfig user) {
         if (chosen == null || stage == null) return chosen;
         String key = stageKey(stage);
         Profile next = chosen;
@@ -193,7 +197,7 @@ public final class RunOverride {
             if (hosted != null) next = hosted;
         }
         String model = modelByStage.get(key);
-        if (model != null && !model.equals(next.model()) && modelReaches(next, model)) {
+        if (model != null && !model.equals(next.model()) && modelReaches(next, model, user)) {
             next = next.withModel(model);
         }
         String effort = effortByStage.get(key);
@@ -211,6 +215,10 @@ public final class RunOverride {
      * from configuration alone must never be discovered after the implementer has run.
      */
     public String problem(String stage, Profile chosen, Map<String, Profile> roster) {
+        return deliveryProblem(stage, chosen, roster, null);
+    }
+
+    private String deliveryProblem(String stage, Profile chosen, Map<String, Profile> roster, UserConfig user) {
         if (chosen == null || stage == null) return null;
         String key = stageKey(stage);
         Profile next = chosen;
@@ -221,7 +229,7 @@ public final class RunOverride {
         }
         String model = modelByStage.get(key);
         if (model != null && !model.equals(next.model())) {
-            if (!modelReaches(next, model)) return modelRefusal(key, next, model);
+            if (!modelReaches(next, model, user)) return modelRefusal(key, next, model, user);
             next = next.withModel(model);
         }
         String effort = effortByStage.get(key);
@@ -233,11 +241,11 @@ public final class RunOverride {
 
     /** Current catalog constraints apply to explicit overrides as well as Jev recommendations. */
     public String problem(String stage, Profile chosen, Map<String,Profile> roster, UserConfig user) {
-        String deliveryProblem=problem(stage,chosen,roster);
-        if(deliveryProblem!=null || chosen==null || user==null)return deliveryProblem;
+        String deliveryProblem=deliveryProblem(stage,chosen,roster,user);
+        if(deliveryProblem!=null || chosen==null || stage==null || user==null)return deliveryProblem;
         String effort=effortByStage.get(stageKey(stage));
         if(effort==null)return null;
-        Profile effective=adapt(stage,chosen,roster);
+        Profile effective=adapt(stage,chosen,roster,user);
         var capabilities=new dev.oseer.execution.EffortCapabilities(user.home(),user);
         var levels=capabilities.levels(effective);
         boolean known=!levels.isEmpty() || "model_catalog".equals(capabilities.describe(effective).get("source"));
@@ -271,9 +279,13 @@ public final class RunOverride {
      * local still carry the model they were given, and the same developer check applies.
      */
     public static boolean modelReaches(Profile profile, String model) {
+        return modelReaches(profile, model, null);
+    }
+
+    public static boolean modelReaches(Profile profile, String model, UserConfig user) {
         if (profile == null || model == null || !MODEL_ID.matcher(model).matches()) return false;
         if (!modelChannelOpen(profile)) return false;
-        return ModelDeveloper.overrideProblem(profile, model) == null;
+        return ModelDeveloper.overrideProblem(profile, model, user) == null;
     }
 
     /**
@@ -293,13 +305,17 @@ public final class RunOverride {
      * Shared by the preflight refusal and the board's model note.
      */
     public static String whyModelMisses(Profile profile, String model) {
+        return whyModelMisses(profile, model, null);
+    }
+
+    public static String whyModelMisses(Profile profile, String model, UserConfig user) {
         if (profile == null) return null;
         if ("api".equals(profile.runner()) || "opencode".equals(profile.harness())) {
             return "this profile pins its model in the verification fingerprint, so a per-run model "
                     + "fails dispatch and can change the model developer on a gateway";
         }
         if (model != null && MODEL_ID.matcher(model).matches()) {
-            String developer = ModelDeveloper.overrideProblem(profile, model);
+            String developer = ModelDeveloper.overrideProblem(profile, model, user);
             if (developer != null) return developer;
         }
         if (!modelChannelOpen(profile)) {
@@ -311,8 +327,8 @@ public final class RunOverride {
         return null;
     }
 
-    private static String modelRefusal(String stage, Profile profile, String model) {
-        String why = whyModelMisses(profile, model);
+    private static String modelRefusal(String stage, Profile profile, String model, UserConfig user) {
+        String why = whyModelMisses(profile, model, user);
         if (why == null) why = model + " is not a model id";
         return "--model " + stage + "=" + model + " cannot reach the vendor: " + why;
     }

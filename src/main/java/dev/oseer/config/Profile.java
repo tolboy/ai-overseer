@@ -248,10 +248,10 @@ public record Profile(
     @Override public boolean verified() {
         // A hand-written stamp cannot make a coding harness eligible. Tool-loop proof is separate.
         if (harness != null) return verified && apiSettings != null
-                && java.util.Objects.equals(apiSettings.verificationFingerprint(), apiFingerprint())
+                && matchesVerificationFingerprint(apiSettings.verificationFingerprint())
                 && CodingAttestation.valid(this);
         return verified && (apiSettings == null || (apiConnection() != null
-                && java.util.Objects.equals(apiSettings.verificationFingerprint(), apiFingerprint())));
+                && matchesVerificationFingerprint(apiSettings.verificationFingerprint())));
     }
 
     /** An explicit native probe may test a stale or absent stamp without authorizing routing. */
@@ -317,7 +317,7 @@ public record Profile(
                 runner, boundEndpoint, connection.apiKeyEnv(), verificationProbe,
                 verificationChecks, verified, mcpConfig, verificationExpect, harness, settings, cliService, stallSeconds, authMode);
         boolean checked = verified
-                && bound.apiFingerprint().equals(settings.verificationFingerprint());
+                && bound.matchesVerificationFingerprint(settings.verificationFingerprint());
         return new Profile(name, role, vendor, model, effort, command, args, readOnly,
                 wallClockMinutes, maxCostUsd, promptTemplate, jsonSchema, enforceSchema,
                 requiredArtifactFields, quotaSignatures, promptDelivery, attachmentFlag, vision,
@@ -327,10 +327,45 @@ public record Profile(
 
     /** Changes to model, endpoint, adapter or output bound invalidate API verification. */
     public String apiFingerprint() {
+        return apiFingerprintForVendor(independenceVendor());
+    }
+
+    /**
+     * Whether {@code stamped} matches this profile's current verification fingerprint, or a
+     * pre-canonicalization stamp calculated under an alias spelling of the same developer
+     * (e.g. {@code mistral} vs {@code mistralai}) with every other input unchanged.
+     */
+    public boolean matchesVerificationFingerprint(String stamped) {
+        if (stamped == null || stamped.isBlank() || apiConnection() == null) return false;
+        String current = apiFingerprint();
+        if (stamped.equals(current)) return true;
+        for (String legacy : legacyVendorAliases(independenceVendor())) {
+            if (stamped.equals(apiFingerprintForVendor(legacy))) return true;
+        }
+        return false;
+    }
+
+    private static List<String> legacyVendorAliases(String canonical) {
+        if (canonical == null) return List.of();
+        return switch (canonical.toLowerCase(java.util.Locale.ROOT)) {
+            case "mistralai" -> List.of("mistral");
+            case "meta-llama" -> List.of("llama");
+            case "z-ai" -> List.of("zhipu", "zai", "zai-org");
+            case "google" -> List.of("gemini", "agy", "antigravity");
+            case "deepseek" -> List.of("deepseek-ai");
+            case "minimax" -> List.of("minimaxai");
+            case "x-ai" -> List.of("xai", "grok");
+            case "anthropic" -> List.of("claude");
+            case "openai" -> List.of("codex");
+            default -> List.of();
+        };
+    }
+
+    private String apiFingerprintForVendor(String vendorIdentity) {
         if (apiConnection() == null) return null;
         String contract = String.join("\n", harness == null ? "api-chat-v1" : "harness-" + harness + "-v1",
                 "api-context-v1", apiConnection().fingerprint(),
-                role, model, independenceVendor(), Integer.toString(maxOutputTokens()),
+                role, model, vendorIdentity, Integer.toString(maxOutputTokens()),
                 String.valueOf(promptTemplate), String.valueOf(jsonSchema),
                 Boolean.toString(enforceSchema), requiredArtifactFields.toString(),
                 apiResourceDigest(promptTemplate), apiResourceDigest(jsonSchema));

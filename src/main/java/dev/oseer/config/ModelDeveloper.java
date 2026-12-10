@@ -1,5 +1,10 @@
 package dev.oseer.config;
 
+import dev.oseer.json.Json;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -29,10 +34,26 @@ public final class ModelDeveloper {
         return developerOfLeaf(parts[parts.length - 1].toLowerCase(Locale.ROOT));
     }
 
+    /**
+     * Known developer of {@code model} on {@code profile}, consulting verified native Claude CLI
+     * catalog metadata when an unqualified alias is advertised by the installed CLI. Multi-developer
+     * channels (API, OpenCode, generic/local) never use this fallback.
+     */
+    public static String of(Profile profile, String model, UserConfig user) {
+        String resolved = of(model);
+        if (resolved != null) return resolved;
+        if (nativeClaudeCatalogAlias(profile, model, user)) return "anthropic";
+        return null;
+    }
+
     /** Known developer of the profile's saved vendor, or null when that vendor proves none. */
     public static String ofProfile(Profile profile) {
         if (profile == null || profile.modelVendor() == null) return null;
         return known(profile.modelVendor());
+    }
+
+    public static String overrideProblem(Profile profile, String model) {
+        return overrideProblem(profile, model, null);
     }
 
     /**
@@ -45,9 +66,9 @@ public final class ModelDeveloper {
      * a developer. A proven override on that generic profile is allowed and recorded as the
      * model developer, not as the generic vendor.
      */
-    public static String overrideProblem(Profile profile, String model) {
+    public static String overrideProblem(Profile profile, String model, UserConfig user) {
         if (profile == null || model == null) return null;
-        String modelDeveloper = of(model);
+        String modelDeveloper = of(profile, model, user);
         String profileDeveloper = ofProfile(profile);
         if (modelDeveloper != null && profileDeveloper != null && !modelDeveloper.equals(profileDeveloper)) {
             return "model " + model + " is developed by " + modelDeveloper
@@ -65,6 +86,29 @@ public final class ModelDeveloper {
                     + ", so a writer override on a generic vendor is refused";
         }
         return null;
+    }
+
+    private static boolean nativeClaudeCatalogAlias(Profile profile, String model, UserConfig user) {
+        if (profile == null || user == null || user.home() == null || model == null || model.isBlank()) {
+            return false;
+        }
+        if (model.contains("/")) return false;
+        if (!profile.verified() || !"anthropic".equals(ofProfile(profile))) return false;
+        if (profile.connectionRef() != null || profile.harness() != null) return false;
+        if (!"direct".equals(profile.runner()) && !"orca".equals(profile.runner())) return false;
+        Path cache = user.home().resolve("vendors").resolve("cli-provider-anthropic-catalog.json");
+        if (!Files.isRegularFile(cache)) return false;
+        try {
+            Map<String, Object> catalog = Json.parseObject(Files.readString(cache));
+            if (!"available".equals(catalog.get("status"))) return false;
+            if (!(catalog.get("models") instanceof List<?> models)) return false;
+            for (Object entry : models) {
+                if (entry instanceof Map<?, ?> row && model.equals(row.get("id"))) return true;
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
+        return false;
     }
 
     /**
@@ -222,14 +266,15 @@ public final class ModelDeveloper {
                 && Character.isDigit(id.charAt(dashed.length() + 1));
     }
 
-    /** Claude names that are real model ids, not provider aliases with a family prefix. */
+    /** Claude names that are real model ids or native Claude CLI aliases, not arbitrary provider aliases. */
     private static boolean claudeFamily(String id) {
-        if (id.equals("claude") || id.equals("opus") || id.equals("sonnet") || id.equals("haiku")) return true;
+        if (id.equals("claude") || id.equals("opus") || id.equals("sonnet")
+                || id.equals("haiku") || id.equals("fable")) return true;
         if (id.startsWith("claude-") && id.length() > "claude-".length()
                 && Character.isDigit(id.charAt("claude-".length()))) {
             return true;
         }
-        for (String name : new String[] {"opus", "sonnet", "haiku"}) {
+        for (String name : new String[] {"opus", "sonnet", "haiku", "fable"}) {
             String compound = "claude-" + name;
             if (id.equals(compound)) return true;
             String versioned = compound + "-";

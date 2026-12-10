@@ -449,7 +449,7 @@ public final class RoleRunner {
                         spent, roleInvocationId, roleFailovers, failover.exhaustedMutable());
             }
 
-            Profile chosen = assignments.overlay().adapt(stageName, resolution.selected(), user.profiles());
+            Profile chosen = assignments.overlay().adapt(stageName, resolution.selected(), user.profiles(), user);
             AdaptedCheck checked = checkAdaptedProfile(role, chosen, resolution, user, spec, effectiveWriters);
             if (checked.failure() != null) {
                 return RoleReportBuilder.unresolved(ledger, role, user, attempts, checked.failure(),
@@ -665,7 +665,7 @@ public final class RoleRunner {
                                               UserConfig user, Policy.RoleSpec spec,
                                               RoleResolver.Writers writers) {
         String overlayProblem = assignments.overlay().problem(
-                stageName, resolution.selected(), user.profiles());
+                stageName, resolution.selected(), user.profiles(), user);
         if (overlayProblem != null
                 || failover.exhaustedMutable().contains(chosen.name())
                 || failover.unavailableMutable().contains(chosen.name())
@@ -693,7 +693,7 @@ public final class RoleRunner {
         // assurance from the model that will run, because the saved vendor column did not change.
         if (chosen.readOnly() && resolution.selected() != null && chosen.model() != null
                 && !chosen.model().equals(resolution.selected().model())) {
-            String developer = ModelDeveloper.of(chosen.model());
+            String developer = ModelDeveloper.of(chosen, chosen.model(), user);
             if (developer == null || ModelDeveloper.ofProfile(chosen) == null) {
                 return new AdaptedCheck(new RoleResolver.Unresolvable(
                         "the model developer cannot be proven for " + chosen.model()

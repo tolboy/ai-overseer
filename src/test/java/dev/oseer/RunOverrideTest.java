@@ -494,6 +494,14 @@ public final class RunOverrideTest implements Suite {
         check.eq("a well-formed claude id still reaches", null,
                 RunOverride.fromArgs(new String[] {"--model", "review=claude-opus-4-6-thinking"})
                         .problem("review", carries, Map.of()));
+        check.eq("fable native Claude alias resolves to anthropic", "anthropic",
+                dev.oseer.config.ModelDeveloper.of("fable"));
+        check.eq("fable reaches a native Anthropic reviewer", null,
+                RunOverride.fromArgs(new String[] {"--model", "review=fable"})
+                        .problem("review", carries, Map.of()));
+        check.eq("opus/sonnet/haiku native Claude aliases reach a native Anthropic reviewer", null,
+                RunOverride.fromArgs(new String[] {"--model", "review=haiku"})
+                        .problem("review", carries, Map.of()));
         check.eq("sonnet-4 is a family id", null,
                 RunOverride.fromArgs(new String[] {"--model", "review=sonnet-4"})
                         .problem("review", carries, Map.of()));
