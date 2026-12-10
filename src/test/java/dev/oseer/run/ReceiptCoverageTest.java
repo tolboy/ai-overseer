@@ -284,5 +284,22 @@ public final class ReceiptCoverageTest implements Suite {
         check.eq("continuation still denies independent credit to third-party reviewer",
                 dev.oseer.role.RoleResolver.UNPROVEN,
                 dev.oseer.role.RoleResolver.assuranceOf(reqIndep, openaiRev, revProfiles, contWriters.readersAvoid()));
+
+        // M1: HostDesktopBlock must preserve internal whitespace inside quoted shell filters.
+        dev.oseer.role.RoleRunner.Outcome doubleSpaceBlocked = new dev.oseer.role.RoleRunner.Outcome(
+                false, "role_reported_blocked", "implementer", "impl", "implvendor",
+                java.util.Map.of(), null,
+                java.util.Map.of("blocked_account", java.util.Map.of(
+                        "summary", "Screen capture unavailable, Win32 error 6.",
+                        "commands_run", java.util.List.of(
+                                "dotnet test --filter \"Name=Foo  Bar\" (exit 1): Win32 error 6"))));
+        check.eq("quoted filter with two spaces does not match single-space baseline",
+                null, HostDesktopBlock.classify(doubleSpaceBlocked, java.util.Map.of(
+                        "baseline_ok", true,
+                        "baseline_commands", java.util.List.of("dotnet test --filter \"Name=Foo Bar\"")), true));
+        check.that("quoted filter with exact verbatim whitespace matches baseline after outer trim",
+                HostDesktopBlock.classify(doubleSpaceBlocked, java.util.Map.of(
+                        "baseline_ok", true,
+                        "baseline_commands", java.util.List.of("  dotnet test --filter \"Name=Foo  Bar\"  ")), true) != null);
     }
 }

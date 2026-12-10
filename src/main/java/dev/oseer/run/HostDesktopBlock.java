@@ -170,9 +170,9 @@ final class HostDesktopBlock {
         return true;
     }
 
-    /** Exact command comparison: collapses surrounding/internal runs of whitespace only, preserving case and punctuation. */
+    /** Exact verbatim command comparison: strips outer report whitespace only so quoted argument whitespace stays significant. */
     private static String normalizeCommand(String raw) {
-        return raw == null ? "" : raw.strip().replaceAll("\\s+", " ");
+        return raw == null ? "" : raw.strip();
     }
 
     private static ParsedCommand parseCommand(String raw) {

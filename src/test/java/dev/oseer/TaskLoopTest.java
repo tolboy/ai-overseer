@@ -7664,6 +7664,16 @@ public final class TaskLoopTest implements Suite {
                 TaskLoop.hostDesktopBlock(blocked("Screen capture unavailable, Win32 error 6.",
                         List.of(deskFail, "pytest -k rc=1 (exit 0)")),
                         green, true) != null);
+        check.that("quoted filter differing by internal whitespace does not match the baseline",
+                TaskLoop.hostDesktopBlock(blocked("Screen capture unavailable, Win32 error 6.",
+                        List.of("dotnet test --filter \"Name=Foo  Bar\" (exit 1): screen capture unavailable, Win32 error 6")),
+                        Map.of("baseline_ok", true, "baseline_commands",
+                                List.of("dotnet test --filter \"Name=Foo Bar\"")), true) == null);
+        check.that("quoted filter with exact verbatim whitespace still matches the baseline",
+                TaskLoop.hostDesktopBlock(blocked("Screen capture unavailable, Win32 error 6.",
+                        List.of("  dotnet test --filter \"Name=Foo  Bar\" (exit 1): screen capture unavailable, Win32 error 6")),
+                        Map.of("baseline_ok", true, "baseline_commands",
+                                List.of("dotnet test --filter \"Name=Foo  Bar\"  ")), true) != null);
 
         Map<String, Object> wrongReason = new java.util.LinkedHashMap<>(pending.toMap());
         wrongReason.put("reason", "implementer_failed");
