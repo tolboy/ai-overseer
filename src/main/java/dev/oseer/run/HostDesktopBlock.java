@@ -39,7 +39,7 @@ final class HostDesktopBlock {
      */
     private static final Pattern POSITIVE = Pattern.compile(
             "win32 error 6\\b|\\berror[ _]?(code )?6\\b|invalid[ _]handle|error_invalid_handle"
-                    + "|headless|no display|cannot open display|display (is )?not set"
+                    + "|(?<!-)\\bheadless\\b|no display|cannot open display|display (is )?not set"
                     + "|no desktop|desktop unavailable|interactive desktop"
                     + "|screen[ -]?capture[^\\n.]{0,48}(unavailable|not supported|unsupported)",
             Pattern.CASE_INSENSITIVE);
@@ -63,6 +63,20 @@ final class HostDesktopBlock {
                     + "|\\bnon-?zero\\b|\\bpanic\\b|\\bassertion\\b",
             Pattern.CASE_INSENSITIVE);
 
+    /**
+     * Separates a recorded command line from its exit/rc status and diagnostic text.
+     * Anchored on a trailing delimiter (colon/dash + whitespace) or end-of-line so tokens
+     * like {@code --filter ExitCodeTest} or {@code --filter rc=1} inside arguments stay part
+     * of the command body.
+     */
+    private static final Pattern STATUS_MARKER = Pattern.compile(
+            "(?:^|\\s)\\(?\\s*(?:"
+                    + "\\bexit(?:ed)?(?:\\s+(?:code|status|with))?\\s*[:=]?\\s*(?:-?\\d+)\\b"
+                    + "|\\brc\\s*[:=]\\s*(?:-?\\d+)\\b"
+                    + ")\\s*\\)?(?:\\s*[:\\-—](?:\\s+|$)|\\s*$)",
+            Pattern.CASE_INSENSITIVE);
+
+    private record ParsedCommand(String command, String statusAndDiagnostic) {}
     /** Commas and the words and/but start a new claim, so one sentence can carry two failures. */
     private static final Pattern CLAUSE = Pattern.compile(
             "\\s*,\\s*|\\s+\\band\\b\\s+|\\s+\\bbut\\b\\s+", Pattern.CASE_INSENSITIVE);
@@ -98,14 +112,13 @@ final class HostDesktopBlock {
         if (account.get("remaining_risks") instanceof List<?> risks) {
             for (Object risk : risks) addClauses(clauses, risk);
         }
-        // A command the account ran is evidence too. A failing check it names that is not
-        // a desktop cause means the stop was not "only the desktop".
+        // A command the account ran is evidence too. Only its status/diagnostic portion is
+        // checked as prose so command-line flags (such as --headless) never fabricate a
+        // desktop cause; the command body itself must match a baseline row verbatim.
         List<String> failingCommands = new ArrayList<>();
-        addCommands(clauses, account.get("commands_run"));
-        collectFailing(failingCommands, account.get("commands_run"));
+        processCommands(clauses, failingCommands, account.get("commands_run"));
         if (outcome.details() != null && outcome.details().get("commands_run") != account.get("commands_run")) {
-            addCommands(clauses, outcome.details().get("commands_run"));
-            collectFailing(failingCommands, outcome.details().get("commands_run"));
+            processCommands(clauses, failingCommands, outcome.details().get("commands_run"));
         }
         List<String> desktop = new ArrayList<>();
         for (String clause : clauses) {
@@ -143,49 +156,57 @@ final class HostDesktopBlock {
         if (summary.get("baseline_commands") instanceof List<?> commands) {
             for (Object command : commands) {
                 if (command instanceof String text) {
-                    String body = commandBody(text);
-                    if (!body.isEmpty()) baseline.add(body);
+                    String normalized = normalizeCommand(text);
+                    if (!normalized.isEmpty()) baseline.add(normalized);
                 }
             }
         }
         if (baseline.isEmpty() || failingCommands.isEmpty()) return false;
         java.util.Set<String> recorded = new java.util.LinkedHashSet<>(baseline);
         for (String failing : failingCommands) {
-            String body = commandBody(failing);
-            if (body.isEmpty() || !recorded.contains(body)) return false;
+            String normalized = normalizeCommand(failing);
+            if (normalized.isEmpty() || !recorded.contains(normalized)) return false;
         }
         return true;
     }
 
-    /** The command itself, without the exit note that follows it. */
-    private static String commandBody(String raw) {
-        String text = raw == null ? "" : raw.strip();
-        int exit = text.toLowerCase(Locale.ROOT).indexOf("exit");
-        if (exit > 0) text = text.substring(0, exit);
-        return text.replaceAll("[():,]", " ").replaceAll("\\s+", " ").strip().toLowerCase(Locale.ROOT);
+    /** Exact command comparison: collapses surrounding/internal runs of whitespace only, preserving case and punctuation. */
+    private static String normalizeCommand(String raw) {
+        return raw == null ? "" : raw.strip().replaceAll("\\s+", " ");
     }
 
-    private static void collectFailing(List<String> into, Object commands) {
+    private static ParsedCommand parseCommand(String raw) {
+        String text = raw == null ? "" : raw.strip();
+        java.util.regex.Matcher matcher = STATUS_MARKER.matcher(text);
+        if (matcher.find()) {
+            String command = normalizeCommand(text.substring(0, matcher.start()));
+            String statusAndDiagnostic = text.substring(matcher.start()).strip();
+            return new ParsedCommand(command, statusAndDiagnostic);
+        }
+        return new ParsedCommand("", text);
+    }
+
+    private static void processCommands(List<String> clauses, List<String> failingCommands, Object commands) {
         if (commands instanceof String text) {
-            if (commandFailed(text)) into.add(text);
+            processCommand(clauses, failingCommands, text);
         } else if (commands instanceof List<?> list) {
             for (Object command : list) {
-                if (command instanceof String text && commandFailed(text)) into.add(text);
+                if (command instanceof String text) processCommand(clauses, failingCommands, text);
             }
+        }
+    }
+
+    private static void processCommand(List<String> clauses, List<String> failingCommands, String raw) {
+        ParsedCommand parsed = parseCommand(raw);
+        addClauses(clauses, parsed.statusAndDiagnostic());
+        if (commandFailed(parsed.statusAndDiagnostic())) {
+            failingCommands.add(parsed.command());
         }
     }
 
     private static boolean commandFailed(String text) {
         String withoutNothing = NOTHING_FAILED.matcher(text).replaceAll(" ");
         return FAILURE.matcher(withoutNothing).find() || COMMAND_FAILURE.matcher(text).find();
-    }
-
-    private static void addCommands(List<String> into, Object commands) {
-        if (commands instanceof String text) {
-            addClauses(into, text);
-        } else if (commands instanceof List<?> list) {
-            for (Object command : list) addClauses(into, command);
-        }
     }
 
     private static void addClauses(List<String> into, Object text) {

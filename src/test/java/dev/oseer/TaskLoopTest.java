@@ -7474,8 +7474,8 @@ public final class TaskLoopTest implements Suite {
         // The classifier itself: a mixed account, a red baseline, an empty tree.
         // A green baseline with no recorded command is not coverage. The failing command
         // has to be the same command the baseline passed, not a shorter or longer filter.
-        String desk = "screen capture unavailable win32 error 6";
-        String deskFail = desk + " exit 1";
+        String desk = "dotnet test --filter ScreenCapture";
+        String deskFail = desk + " (exit 1): screen capture unavailable, Win32 error 6";
         Map<String, Object> green = Map.of("baseline_ok", true, "baseline_commands",
                 List.of("test -f src/result.txt", desk));
         check.that("desktop only, with the baseline command identified: environment",
@@ -7579,6 +7579,50 @@ public final class TaskLoopTest implements Suite {
         check.that("a failing command on the outcome, not the account, still vetoes",
                 TaskLoop.hostDesktopBlock(new RoleRunner.Outcome(false, "role_reported_blocked", "implementer",
                         "loop-impl", "implvendor", Map.of(), null, details), green, true) == null);
+
+        // M1: command line flags (e.g. --headless) are not diagnostic text; baseline matching is
+        // exact (case-preserving, no punctuation stripping, no cut at 'exit', rc= in filters preserved).
+        Map<String, Object> ranHeadless = Map.of("baseline_ok", true, "baseline_commands",
+                List.of("playwright test --headless"));
+        check.that("--headless flag on a failing command without a desktop diagnostic does not classify",
+                TaskLoop.hostDesktopBlock(blocked("Playwright check failed.",
+                        List.of("playwright test --headless (exit 1)")), ranHeadless, true) == null);
+        check.that("--headless flag beside a generic error does not classify",
+                TaskLoop.hostDesktopBlock(blocked("Created src/result.txt.",
+                        List.of("playwright test --headless (exit 1): test failed")), ranHeadless, true) == null);
+        check.that("filters differing only by case do not match the baseline",
+                TaskLoop.hostDesktopBlock(blocked("Screen capture unavailable, Win32 error 6.",
+                        List.of("dotnet test --filter Foo (exit 1): screen capture unavailable, Win32 error 6")),
+                        Map.of("baseline_ok", true, "baseline_commands", List.of("dotnet test --filter foo")),
+                        true) == null);
+        check.that("filters differing by punctuation do not match the baseline",
+                TaskLoop.hostDesktopBlock(blocked("Screen capture unavailable, Win32 error 6.",
+                        List.of("dotnet test --filter A:B (exit 1): screen capture unavailable, Win32 error 6")),
+                        Map.of("baseline_ok", true, "baseline_commands", List.of("dotnet test --filter A,B")),
+                        true) == null);
+        check.that("the word exit inside a filter does not truncate baseline matching",
+                TaskLoop.hostDesktopBlock(blocked("Screen capture unavailable, Win32 error 6.",
+                        List.of("dotnet test --filter ExitCodeTest (exit 1): screen capture unavailable, Win32 error 6")),
+                        Map.of("baseline_ok", true, "baseline_commands",
+                                List.of("dotnet test --filter ExitCodeTest")), true) != null);
+        check.that("a different filter after exit does not match a shorter baseline",
+                TaskLoop.hostDesktopBlock(blocked("Screen capture unavailable, Win32 error 6.",
+                        List.of("dotnet test --filter ExitCodeTest (exit 1): screen capture unavailable, Win32 error 6")),
+                        Map.of("baseline_ok", true, "baseline_commands",
+                                List.of("dotnet test --filter ExitOtherTest")), true) == null);
+        check.that("rc=1 status marker still matches the baseline command",
+                TaskLoop.hostDesktopBlock(blocked("Screen capture unavailable, Win32 error 6.",
+                        List.of("dotnet test (rc=1): Win32 error 6")),
+                        ranDotnet, true) != null);
+        check.that("rc=1 inside a filter does not break command parsing or baseline matching",
+                TaskLoop.hostDesktopBlock(blocked("Screen capture unavailable, Win32 error 6.",
+                        List.of("pytest -k rc=1 (rc=1): Win32 error 6")),
+                        Map.of("baseline_ok", true, "baseline_commands", List.of("pytest -k rc=1")),
+                        true) != null);
+        check.that("rc=1 inside a passing command filter does not falsely mark it failed",
+                TaskLoop.hostDesktopBlock(blocked("Screen capture unavailable, Win32 error 6.",
+                        List.of(deskFail, "pytest -k rc=1 (exit 0)")),
+                        green, true) != null);
 
         Map<String, Object> wrongReason = new java.util.LinkedHashMap<>(pending.toMap());
         wrongReason.put("reason", "implementer_failed");
