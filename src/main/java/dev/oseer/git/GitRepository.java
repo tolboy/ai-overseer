@@ -6,6 +6,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -112,9 +113,18 @@ public final class GitRepository {
         return fingerprint(mergeBase, true);
     }
 
+    /**
+     * Fingerprint format version. Bumped when symlink hashing switched from following the
+     * referent's bytes to hashing the link target, so older receipts cannot authorize a
+     * kept-tree continuation when link identity is unproven.
+     */
+    private static final String FINGERPRINT_VERSION = "v2";
+
     private String fingerprint(String mergeBase, boolean sourceOnly)
             throws IOException, InterruptedException {
         MessageDigest digest = sha256();
+        digest.update(FINGERPRINT_VERSION.getBytes(StandardCharsets.UTF_8));
+        digest.update((byte) 0);
         // Raw metadata catches deletion, rename and mode/status changes. File bytes catch
         // edits to already-dirty and binary files without decoding a binary patch as text.
         //
@@ -149,14 +159,19 @@ public final class GitRepository {
                     digest.update(mode.getBytes(StandardCharsets.UTF_8));
                 }
             }
-            if (Files.isRegularFile(file)) {
+            if (Files.isSymbolicLink(file)) {
+                // Hash the link target, never the referent's bytes: retargeting a symlink
+                // between two identical files still produces a different Git tree.
+                digest.update((byte) 4);
+                digest.update(Files.readSymbolicLink(file).toString().getBytes(StandardCharsets.UTF_8));
+            } else if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
                 digest.update((byte) 1);
                 digest.update(Files.readAllBytes(file));
             } else {
                 digest.update((byte) 2);
             }
         }
-        return HexFormat.of().formatHex(digest.digest());
+        return FINGERPRINT_VERSION + ":" + HexFormat.of().formatHex(digest.digest());
     }
 
     /**

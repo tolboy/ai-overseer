@@ -8174,6 +8174,96 @@ public final class TaskLoopTest implements Suite {
                 .count();
         check.that("machine gates ran again after the repair", gatePasses >= 2);
         check.eq("the original writer was not paid on the continuation", 1, counted(recheckCount));
+
+        // Symlink retargeting between identical-byte files must invalidate both kept-tree
+        // continuation and final settlement after a passing gate; unversioned legacy receipts
+        // must also be rejected when link identity is unproven.
+        if (!WINDOWS) {
+            Path sym = baselineProject(sandbox, "desk-symlink", true);
+            Files.writeString(sym.resolve("src/target-a.txt"), "identical-bytes\n");
+            Files.writeString(sym.resolve("src/target-b.txt"), "identical-bytes\n");
+            Path symLink = sym.resolve("src/link.txt");
+            Files.createSymbolicLink(symLink, Path.of("target-a.txt"));
+            dev.oseer.git.GitRepository symGit = new dev.oseer.git.GitRepository(sym, new ProcessRunner());
+            symGit.git(List.of("add", "src/target-a.txt", "src/target-b.txt", "src/link.txt"));
+            symGit.git(List.of("-c", "user.name=Overseer Tests", "-c", "user.email=oseer@example.invalid",
+                    "commit", "-m", "add symlink targets"));
+            writeProfiles(home, sandbox, "desk-symlink", 1, 1);
+            Path symCount = sandbox.resolve("desk-symlink.count");
+            writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                    "implementer", "role, task_id, status, summary, files_changed",
+                    "impl-desktop-blocked", symCount, 1);
+            writeProfile(home, "loop-review", "reviewer", "reviewvendor", true,
+                    "reviewer", "role, task_id, status, verdict, summary, findings",
+                    "review", sandbox.resolve("desk-symlink-review.count"), 2);
+            workflowPolicy(home, """
+                        - { stage: implement, run: role, role: implementer, on_fail: stop }
+                        - { stage: gates, run: machine_gates, on_fail: fix, recheck_after_fix: false }
+                        - { stage: review, run: role, role: reviewer, when: [review_required], on_fail: stop, on_findings: fix, recheck_after_fix: true }
+                    """);
+            TaskLoop.Outcome symStop = loop(sym, home, "dsym-1");
+            check.eq("symlink fixture stops on host desktop",
+                    "writer_blocked_by_host_desktop", symStop.reason());
+            dev.oseer.approval.ApprovalStore symStore = new dev.oseer.approval.ApprovalStore(sym);
+            symStore.resolve("dsym-1", symStore.read("dsym-1").updatedAt().toString(),
+                    "advance-to-gates", "operator", "");
+
+            // 1. Retarget symlink before continuation -> kept_writer_tree_changed.
+            Files.delete(symLink);
+            Files.createSymbolicLink(symLink, Path.of("target-b.txt"));
+            Continuation.Carried symCarried = Continuation.continuation(sym, "dsym-1");
+            TaskLoop.Outcome symBeforeCont = new TaskLoop(new ProcessRunner())
+                    .run(new ConfigLoader().load(sym, "hello"), UserConfig.load(home), "dsym-2",
+                            false, symCarried.failover(), symCarried.continuation());
+            check.eq("retargeting a symlink before continuation refuses the kept tree",
+                    "kept_writer_tree_changed", symBeforeCont.reason());
+
+            // 2. Restore original link target, but simulate a legacy unversioned fingerprint in decision.
+            Files.delete(symLink);
+            Files.createSymbolicLink(symLink, Path.of("target-a.txt"));
+            Path decisionFile = symStore.decisionPath("dsym-1");
+            String decisionJson = Files.readString(decisionFile);
+            String v2Fp = symStore.read("dsym-1").candidateFingerprint();
+            check.that("decision stores versioned v2 fingerprint", v2Fp != null && v2Fp.startsWith("v2:"));
+            Files.writeString(decisionFile, decisionJson.replace(v2Fp, v2Fp.substring(3)));
+            Continuation.Carried legacyCarried = Continuation.continuation(sym, "dsym-1");
+            TaskLoop.Outcome legacyRefused = new TaskLoop(new ProcessRunner())
+                    .run(new ConfigLoader().load(sym, "hello"), UserConfig.load(home), "dsym-legacy",
+                            false, legacyCarried.failover(), legacyCarried.continuation());
+            check.eq("unversioned legacy receipt cannot authorize kept-tree continuation",
+                    "kept_writer_tree_changed", legacyRefused.reason());
+
+            // 3. Restore versioned decision; gates pass on target-a, repair retargets symlink to target-b
+            // with recheck_after_fix: false -> settlement refuses with kept_writer_tree_ungated.
+            Files.writeString(decisionFile, decisionJson);
+            String retargetScript = "ln -sfn target-b.txt src/link.txt && "
+                    + "printf '{\"structuredOutput\":{\"role\":\"implementer\",\"task_id\":\"hello\","
+                    + "\"status\":\"completed\",\"summary\":\"retargeted\",\"files_changed\":[\"src/link.txt\"]}}\\n'";
+            Files.writeString(home.resolve("profiles/loop-impl.yaml"), """
+                    version: 1
+                    profile: loop-impl
+                    role: implementer
+                    vendor: implvendor
+                    command: /bin/sh
+                    read_only: false
+                    args:
+                      - "-c"
+                      - %s
+                    limits: { wall_clock_minutes: 2 }
+                    prompt_template: prompts/implementer.md
+                    json_schema: schemas/implementer.json
+                    artifact:
+                      required_fields: [role, task_id, status, summary, files_changed]
+                    verification:
+                      verified_on: "2026-08-26"
+                    """.formatted(yaml(retargetScript)));
+            Continuation.Carried afterGateCarried = Continuation.continuation(sym, "dsym-1");
+            TaskLoop.Outcome retargetAfterGate = new TaskLoop(new ProcessRunner())
+                    .run(new ConfigLoader().load(sym, "hello"), UserConfig.load(home), "dsym-3",
+                            false, afterGateCarried.failover(), afterGateCarried.continuation());
+            check.eq("retargeting a symlink after a passing gate fails settlement (" + retargetAfterGate.reason() + ")",
+                    "kept_writer_tree_ungated", retargetAfterGate.reason());
+        }
     }
 
     private static RoleRunner.Outcome blocked(String summary) {

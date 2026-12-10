@@ -443,6 +443,7 @@ public final class RuntimeTest implements Suite {
         rawDiffPathChecks(check, runner);
         untrackedExecutableChecks(check, runner);
         largeTrackedInventoryPassesGate(check, runner);
+        symlinkFingerprintChecks(check, runner);
     }
 
     /**
@@ -657,6 +658,44 @@ public final class RuntimeTest implements Suite {
         }
     }
 
+    /**
+     * Symlinks must be fingerprinted by their link target rather than referent bytes, and
+     * versioned so older unversioned receipts cannot authorize kept-tree continuation.
+     */
+    private static void symlinkFingerprintChecks(Check check, ProcessRunner runner) throws Exception {
+        if (dev.oseer.core.Platform.isWindows()) return;
+        Path repository = fixture();
+        try {
+            Files.writeString(repository.resolve("src/target-a.txt"), "identical-bytes\n");
+            Files.writeString(repository.resolve("src/target-b.txt"), "identical-bytes\n");
+            command(repository, "git", "add", "src/target-a.txt", "src/target-b.txt");
+            command(repository, "git", "-c", "user.name=Overseer Tests", "-c", "user.email=oseer@example.invalid",
+                    "commit", "-m", "add identical symlink targets");
+
+            GitRepository git = new GitRepository(repository, runner);
+            String base = git.mergeBase("HEAD");
+            Path link = repository.resolve("src/link.txt");
+            Files.createSymbolicLink(link, Path.of("target-a.txt"));
+            String fpA = git.sourceFingerprint(base);
+            check.that("source fingerprint carries v2 version prefix", fpA.startsWith("v2:"));
+
+            Files.delete(link);
+            Files.createSymbolicLink(link, Path.of("target-b.txt"));
+            String fpB = git.sourceFingerprint(base);
+            check.that("retargeting a symlink between identical-byte files changes sourceFingerprint",
+                    !fpA.equals(fpB));
+
+            // Staging and committing an added symlink must preserve its fingerprint across land.
+            command(repository, "git", "add", "src/link.txt");
+            command(repository, "git", "-c", "user.name=Overseer Tests", "-c", "user.email=oseer@example.invalid",
+                    "commit", "-m", "commit symlink");
+            check.eq("committing an added symlink preserves its sourceFingerprint",
+                    fpB, git.sourceFingerprint(base));
+        } finally {
+            deleteTree(repository);
+        }
+    }
+
     private static void checkDiagnostics(Check check, ProcessRunner runner) throws Exception {
         var recorded = Map.of("exit_code", 1, "stdout", """
                 FAILED ./tests\\test_cache.py::test_refresh[param] - assert False
@@ -754,9 +793,12 @@ public final class RuntimeTest implements Suite {
         return (Map<?, ?>) ((List<?>) report.get("commands")).getFirst();
     }
 
-    /** Computed by the definition as of 1eec6a9, before additions left the shape. */
+    /**
+     * Pinned v2 fingerprint (symlinks hashed by target and version-prefixed so unversioned
+     * v1 receipts cannot authorize kept-tree continuation when link identity is unproven).
+     */
     private static final String UNCOMMITTED_CANDIDATE =
-            "216f6b71efd4570167635df7c7f70d0c8f01a96b1dea355c32bc54ede55edd7d";
+            "v2:bae738cf61d28ca201a6add87aa5b8c77c989c7c9e85c0ebf6c850bc75e747d8";
 
     private static Path fixture() throws Exception {
         Path root = Files.createTempDirectory("oseer-runtime-");
