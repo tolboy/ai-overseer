@@ -756,8 +756,17 @@ final class WorkflowEngine {
 
     private void previewStop(Workflow.Stage stage, StageOutcome.Role result) {
         if (summary.get("would_stop") != null) return;
-        summary.put("would_stop", terminalReason(stage, result));
         RoleRunner.Outcome outcome = result.outcome();
+        // LoopPreflight already proved live routing can pair an alternate writer with this
+        // reader and recorded routing_warning; do not promote that same independence gap to
+        // a hard stop during dry-run when the default unrouted writer ran.
+        if ("independent_review_unavailable".equals(summary.get("routing_warning"))
+                && "role_unresolved".equals(outcome.code())
+                && outcome.rejected() != null && !outcome.rejected().isEmpty()
+                && outcome.rejected().values().stream().allMatch(RoleResolver::isIndependenceReason)) {
+            return;
+        }
+        summary.put("would_stop", terminalReason(stage, result));
         StringBuilder why = new StringBuilder("stage " + stage.name() + ": " + outcome.code());
         if (outcome.rejected() != null && !outcome.rejected().isEmpty()) {
             why.append(", refused profiles ").append(outcome.rejected());
