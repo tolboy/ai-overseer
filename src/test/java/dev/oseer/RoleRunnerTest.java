@@ -1090,6 +1090,72 @@ public final class RoleRunnerTest implements Suite {
         check.that("peer reviewer matching overridden writer model is refused", !peerRevDefault.ok());
         check.eq("writer-side override refusal names peer_same_model_as_writer", "peer_same_model_as_writer",
                 peerRevDefault.rejected().get("peer-openai-rev"));
+
+        // B3: alias-vs-concrete pre-dispatch refusal and served-model post-dispatch refusal.
+        writeProfile(home, "peer-claude-impl", "implementer", "anthropic",
+                "impl", false, "implementer", "role, task_id, status, summary, files_changed");
+        Path claudeImplYaml = home.resolve("profiles/peer-claude-impl.yaml");
+        Files.writeString(claudeImplYaml, Files.readString(claudeImplYaml).replace(
+                "\"--prompt-file\", \"{{prompt_file}}\"",
+                "\"--prompt-file\", \"{{prompt_file}}\", \"--model\", \"{{model}}\"")
+                + "model: claude-opus-4-6\n");
+        writeProfile(home, "peer-claude-rev", "reviewer", "anthropic",
+                "review", true, "reviewer", "role, task_id, status, verdict, summary, findings");
+        Path claudeRevYaml = home.resolve("profiles/peer-claude-rev.yaml");
+        Files.writeString(claudeRevYaml, Files.readString(claudeRevYaml).replace(
+                "\"--prompt-file\", \"{{prompt_file}}\"",
+                "\"--prompt-file\", \"{{prompt_file}}\", \"--model\", \"{{model}}\"")
+                + "model: claude-sonnet-4-6\n");
+        Files.writeString(home.resolve("policy.yaml"), """
+                version: 1
+                roles:
+                  implementer:
+                    profiles: [peer-claude-impl]
+                    strategy: first
+                    require_independent_vendor: false
+                  reviewer:
+                    profiles: [peer-claude-rev]
+                    strategy: first
+                    require_independent_vendor: false
+                    same_vendor_peer: { implementer: peer-claude-impl, reviewer: peer-claude-rev }
+                review:
+                  required_for_risk: [medium, high]
+                """);
+        UserConfig claudePeerUser = UserConfig.load(home);
+        RoleResolver.Writers claudeWriterOpus = new RoleResolver.Writers(
+                Set.of("anthropic"), Set.of("peer-claude-impl"), true, true,
+                Set.of("claude-opus-4-6"), true);
+        RoleRunner.Outcome aliasRefused = new RoleRunner(new ProcessRunner())
+                .atStage("review")
+                .overlay(dev.oseer.config.RunOverride.fromArgs(
+                        new String[] {"--model", "review=opus"}))
+                .run(loaded, claudePeerUser, "reviewer", "peer-claude-alias-opus", claudeWriterOpus, null,
+                        List.of(), false, RoleRunner.UNSTAGED);
+        check.that("native alias opus against concrete claude-opus-4-6 writer is refused",
+                !aliasRefused.ok());
+        check.eq("native alias refusal names peer_same_model_as_writer", "peer_same_model_as_writer",
+                aliasRefused.rejected().get("peer-claude-rev"));
+
+        // When a reviewer alias passes pre-dispatch (e.g. fable with no catalog target) but its
+        // receipt reports the writer's exact served model, refuse the verdict and never credit peer.
+        RoleRunner.Outcome servedSameModel = new RoleRunner(new ProcessRunner())
+                .atStage("review")
+                .overlay(dev.oseer.config.RunOverride.fromArgs(
+                        new String[] {"--model", "review=fable"}))
+                .withExecutors((profile, processes, git) -> request ->
+                        new dev.oseer.execution.RoleExecutor.Result(true, "role_completed",
+                                Duration.ofMillis(10), "",
+                                Map.of("role", "reviewer", "task_id", "hello", "status", "ok",
+                                        "verdict", "approve", "summary", "looks good", "findings", List.of()),
+                                Map.of("model_reported", "claude-opus-4-6")))
+                .run(loaded, claudePeerUser, "reviewer", "peer-claude-served-same", claudeWriterOpus, null,
+                        List.of(), false, RoleRunner.UNSTAGED);
+        check.that("served reviewer receipt matching writer exact model is not credited",
+                !servedSameModel.ok());
+        check.eq("served reviewer same-model refusal code is peer_same_model_as_writer",
+                "peer_same_model_as_writer", servedSameModel.code());
+        check.eq("served reviewer same-model independence is unproven, never same_vendor_peer",
+                RoleResolver.UNPROVEN, servedSameModel.details().get("independence"));
     }
 
     private void turnCeilingChecks(Check check, Path project, Path home) throws Exception {

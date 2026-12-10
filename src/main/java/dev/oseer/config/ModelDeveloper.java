@@ -91,24 +91,92 @@ public final class ModelDeveloper {
     }
 
     private static boolean nativeClaudeCatalogAlias(Profile profile, String model, UserConfig user) {
+        return claudeCatalogEntry(profile, model, user) != null;
+    }
+
+    private static Map<?, ?> claudeCatalogEntry(Profile profile, String model, UserConfig user) {
         if (profile == null || user == null || user.home() == null || model == null || model.isBlank()) {
-            return false;
+            return null;
         }
-        if (model.contains("/")) return false;
-        if (!profile.verified() || !"anthropic".equals(ofProfile(profile))) return false;
-        if (profile.connectionRef() != null || profile.harness() != null) return false;
-        if (!"direct".equals(profile.runner()) && !"orca".equals(profile.runner())) return false;
+        if (model.contains("/")) return null;
+        if (!profile.verified() || !"anthropic".equals(ofProfile(profile))) return null;
+        if (profile.connectionRef() != null || profile.harness() != null) return null;
+        if (!"direct".equals(profile.runner()) && !"orca".equals(profile.runner())) return null;
         Path cache = user.home().resolve("vendors").resolve("cli-provider-anthropic-catalog.json");
-        if (!Files.isRegularFile(cache)) return false;
+        if (!Files.isRegularFile(cache)) return null;
         try {
             Map<String, Object> catalog = Json.parseObject(Files.readString(cache));
-            if (!"available".equals(catalog.get("status"))) return false;
-            if (!(catalog.get("models") instanceof List<?> models)) return false;
+            if (!"available".equals(catalog.get("status"))) return null;
+            if (!(catalog.get("models") instanceof List<?> models)) return null;
             for (Object entry : models) {
-                if (entry instanceof Map<?, ?> row && model.equals(row.get("id"))) return true;
+                if (entry instanceof Map<?, ?> row && row.get("id") instanceof String id
+                        && id.equalsIgnoreCase(model.trim())) {
+                    return row;
+                }
             }
         } catch (Exception ignored) {
-            return false;
+            return null;
+        }
+        return null;
+    }
+
+    /**
+     * Resolves a native alias to a concrete model id when catalog metadata supplies one,
+     * otherwise returns the original model string unchanged.
+     */
+    public static String resolveAlias(Profile profile, String model, UserConfig user) {
+        if (model == null || model.isBlank()) return model;
+        Map<?, ?> entry = claudeCatalogEntry(profile, model, user);
+        if (entry != null) {
+            for (String key : List.of("resolved_model", "target_model", "concrete_id", "model")) {
+                if (entry.get(key) instanceof String target && !target.isBlank()
+                        && !target.trim().equalsIgnoreCase(model.trim())) {
+                    return target.trim();
+                }
+            }
+        }
+        return model.trim();
+    }
+
+    /**
+     * Whether two model identifiers refer to the same underlying model for same-vendor peer
+     * independence: exact normalized match, catalog-resolved alias match, an unversioned
+     * native alias covering a concrete model of the same family (e.g. {@code opus} vs
+     * {@code claude-opus-4-6}), or a dated snapshot of the same concrete version.
+     */
+    public static boolean samePeerModel(String first, String second) {
+        return samePeerModel(first, second, null, null);
+    }
+
+    public static boolean samePeerModel(String first, String second, Profile profile, UserConfig user) {
+        String a = normalizedModel(resolveAlias(profile, first, user));
+        String b = normalizedModel(resolveAlias(profile, second, user));
+        if (a == null || b == null) return false;
+        if (a.equals(b)) return true;
+        return aliasCoversConcrete(a, b) || aliasCoversConcrete(b, a);
+    }
+
+    private static boolean aliasCoversConcrete(String alias, String concrete) {
+        if (alias.equals("claude")) return claudeFamily(concrete);
+        for (String tier : new String[] {"opus", "sonnet", "haiku", "fable"}) {
+            if (alias.equals(tier) || alias.equals("claude-" + tier)) {
+                if (concrete.equals(tier) || concrete.equals("claude-" + tier)
+                        || concrete.startsWith("claude-" + tier + "-")
+                        || concrete.startsWith(tier + "-")) {
+                    return true;
+                }
+            }
+        }
+        for (String family : new String[] {"codex", "gemini-pro", "gemini-flash"}) {
+            if (alias.equals(family) && concrete.startsWith(family + "-")) {
+                return true;
+            }
+        }
+        // Dated snapshot of the exact same version (e.g. claude-opus-4-6 vs claude-opus-4-6-20260205
+        // or gpt-5 vs gpt-5-2025-08-07).
+        if (concrete.startsWith(alias + "-")) {
+            String suffix = concrete.substring(alias.length() + 1);
+            if (suffix.matches("\\d{8}|\\d{4}-\\d{2}-\\d{2}")) return true;
         }
         return false;
     }

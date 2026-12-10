@@ -393,6 +393,12 @@ public final class RoleResolver {
      */
     public static String assuranceOf(Policy.RoleSpec spec, Profile profile,
                               Map<String, Profile> profiles, Writers writers, String developer) {
+        return assuranceOf(spec, profile, profiles, writers, developer, null);
+    }
+
+    public static String assuranceOf(Policy.RoleSpec spec, Profile profile,
+                              Map<String, Profile> profiles, Writers writers, String developer,
+                              dev.oseer.config.UserConfig user) {
         if (judges(spec.role()) && !profile.readOnly()) return "refused:" + JUDGE_NOT_READ_ONLY;
         if (!profile.readOnly()) return NONE;
         if (developer == null || developer.isBlank()) return "refused:model_developer_unproven";
@@ -406,7 +412,7 @@ public final class RoleResolver {
             if (!writers.known() || writers.hasGenericVendor()) {
                 return "refused:shares_vendor_with_writer";
             }
-            return peerAssurance(spec, profile, profiles, writers, vendor);
+            return peerAssurance(spec, profile, profiles, writers, vendor, user);
         }
         // A generic reviewer (local, ollama, openrouter, custom, unknown) never proves
         // independence from any writer. With no writers yet, admit as UNPROVEN.
@@ -428,7 +434,7 @@ public final class RoleResolver {
 
     private static String peerAssurance(Policy.RoleSpec spec, Profile profile,
                                         Map<String, Profile> profiles, Writers writers,
-                                        String vendor) {
+                                        String vendor, dev.oseer.config.UserConfig user) {
         Policy.PeerPair pair = spec.peer();
         if (pair == null) return "refused:shares_vendor_with_writer";
         String invalid = pair.problem(profiles, spec.role());
@@ -443,22 +449,24 @@ public final class RoleResolver {
             return "refused:shares_vendor_with_writer";
         }
         if (!writers.peerAllowed()) return "refused:peer_not_allowed_by_task";
-        // Compare the effective reviewer model against the models the writer actually ran
-        // rather than relying only on the saved roster pair.
-        String reviewerModel = ModelDeveloper.normalizedModel(profile.model());
+        // Resolve native aliases where possible and compare the effective reviewer model
+        // against the models the writer actually ran, not only exact raw strings.
+        String reviewerModel = ModelDeveloper.normalizedModel(
+                ModelDeveloper.resolveAlias(profile, profile.model(), user));
         if (reviewerModel == null || !writers.modelsKnown()) {
             return "refused:peer_same_model_as_writer";
         }
         if (!writers.models().isEmpty()) {
             for (String written : writers.models()) {
-                if (reviewerModel.equals(ModelDeveloper.normalizedModel(written))) {
+                if (ModelDeveloper.samePeerModel(profile.model(), written, profile, user)) {
                     return "refused:peer_same_model_as_writer";
                 }
             }
         } else {
             Profile savedWriter = profiles.get(pair.implementer());
-            String savedWriterModel = savedWriter == null ? null : ModelDeveloper.normalizedModel(savedWriter.model());
-            if (savedWriterModel == null || reviewerModel.equals(savedWriterModel)) {
+            String savedWriterModel = savedWriter == null ? null : savedWriter.model();
+            if (savedWriterModel == null
+                    || ModelDeveloper.samePeerModel(profile.model(), savedWriterModel, profile, user)) {
                 return "refused:peer_same_model_as_writer";
             }
         }

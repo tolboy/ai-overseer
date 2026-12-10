@@ -12,7 +12,7 @@ import java.util.Map;
 public final class RoleResolverTest implements Suite {
     @Override public String name() { return "role-resolver"; }
 
-    @Override public void run(Check check) {
+    @Override public void run(Check check) throws Exception {
         Policy policy = Policy.parse("""
                 version: 1
                 roles:
@@ -176,7 +176,7 @@ public final class RoleResolverTest implements Suite {
      * reading is admitted only as the pair the operator declared, labelled for what it is.
      */
     private void writerSetChecks(Check check, RoleResolver resolver, Policy policy,
-                                 Map<String, Profile> profiles) {
+                                 Map<String, Profile> profiles) throws Exception {
         RoleResolver.Writers two = new RoleResolver.Writers(
                 java.util.Set.of("openai", "grok"), java.util.Set.of(), true, false);
         RoleResolver.Resolution left = resolver.resolve("reviewer", policy, profiles, two, 0,
@@ -266,6 +266,57 @@ public final class RoleResolverTest implements Suite {
                 RoleResolver.SAME_VENDOR_PEER,
                 RoleResolver.assuranceOf(peerSpec, withWriter.get("codex").withModel("gpt-6-y"),
                         withWriter, distinctOverride, "openai"));
+        // B3: native aliases vs concrete models (e.g. opus vs claude-opus-4-6) and catalog alias resolution.
+        Policy claudePaired = Policy.parse("""
+                version: 1
+                roles:
+                  reviewer:
+                    profiles: [claude-rev]
+                    strategy: first
+                    require_independent_vendor: false
+                    same_vendor_peer: { implementer: claude-writer, reviewer: claude-rev }
+                """, "policy.yaml");
+        Map<String, Profile> claudeProfiles = new LinkedHashMap<>();
+        claudeProfiles.put("claude-writer", modelled("claude-writer", "anthropic", "implementer", "claude-opus-4-6", false));
+        claudeProfiles.put("claude-rev", modelled("claude-rev", "anthropic", "reviewer", "claude-sonnet-4-6", true));
+        Policy.RoleSpec claudeSpec = claudePaired.roles().get("reviewer");
+        RoleResolver.Writers claudeOpusWriter = new RoleResolver.Writers(
+                java.util.Set.of("anthropic"), java.util.Set.of("claude-writer"), true, true,
+                java.util.Set.of("claude-opus-4-6"), true);
+        check.eq("native alias opus vs concrete claude-opus-4-6 cannot earn same_vendor_peer",
+                "refused:peer_same_model_as_writer",
+                RoleResolver.assuranceOf(claudeSpec, claudeProfiles.get("claude-rev").withModel("opus"),
+                        claudeProfiles, claudeOpusWriter, "anthropic"));
+        RoleResolver.Writers claudeAliasWriter = new RoleResolver.Writers(
+                java.util.Set.of("anthropic"), java.util.Set.of("claude-writer"), true, true,
+                java.util.Set.of("opus"), true);
+        check.eq("concrete claude-opus-4-6 reviewer vs alias opus writer cannot earn same_vendor_peer",
+                "refused:peer_same_model_as_writer",
+                RoleResolver.assuranceOf(claudeSpec, claudeProfiles.get("claude-rev").withModel("claude-opus-4-6"),
+                        claudeProfiles, claudeAliasWriter, "anthropic"));
+        check.eq("dated snapshot claude-opus-4-6-20260205 matches claude-opus-4-6",
+                "refused:peer_same_model_as_writer",
+                RoleResolver.assuranceOf(claudeSpec,
+                        claudeProfiles.get("claude-rev").withModel("claude-opus-4-6-20260205"),
+                        claudeProfiles, claudeOpusWriter, "anthropic"));
+        RoleResolver.Writers claudeSonnetWriter = new RoleResolver.Writers(
+                java.util.Set.of("anthropic"), java.util.Set.of("claude-writer"), true, true,
+                java.util.Set.of("claude-sonnet-4-6"), true);
+        check.eq("distinct alias opus vs concrete claude-sonnet-4-6 still earns same_vendor_peer",
+                RoleResolver.SAME_VENDOR_PEER,
+                RoleResolver.assuranceOf(claudeSpec, claudeProfiles.get("claude-rev").withModel("opus"),
+                        claudeProfiles, claudeSonnetWriter, "anthropic"));
+        java.nio.file.Path aliasHome = java.nio.file.Files.createTempDirectory("oseer-b3-catalog-");
+        java.nio.file.Files.createDirectories(aliasHome.resolve("vendors"));
+        java.nio.file.Files.writeString(aliasHome.resolve("vendors/cli-provider-anthropic-catalog.json"),
+                dev.oseer.json.Json.write(Map.of("status", "available",
+                        "models", java.util.List.of(Map.of(
+                                "id", "fable", "resolved_model", "claude-opus-4-6")))));
+        dev.oseer.config.UserConfig aliasUser = dev.oseer.config.UserConfig.load(aliasHome);
+        check.eq("catalog-resolved alias matching writer concrete model is refused",
+                "refused:peer_same_model_as_writer",
+                RoleResolver.assuranceOf(claudeSpec, claudeProfiles.get("claude-rev").withModel("fable"),
+                        claudeProfiles, claudeOpusWriter, "anthropic", aliasUser));
         check.rejects("but only when the task admits that weaker reading",
                 "peer_not_allowed_by_task", () ->
                 resolver.resolve("reviewer", paired, withWriter, openai.allowingPeer(false), 0,
