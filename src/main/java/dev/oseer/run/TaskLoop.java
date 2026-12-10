@@ -602,7 +602,7 @@ public final class TaskLoop {
             return settlement.finishDryRun(ledger, summary, task, callPlan);
         }
         return settlement.finishReadyForHuman(root, runId, diffBaseCommit, user, task, callPlan,
-                git, ledger, summary, steps, stale, attempt, budget);
+                git, ledger, summary, steps, stale, attempt, budget, carried.writerKept());
     }
 
     private Preparation claimOrReserveRun(EvidenceLedger ledger, TaskSpec.ResolvedTask task) throws Exception {

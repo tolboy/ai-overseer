@@ -251,7 +251,19 @@ final class WorkflowEngine {
             writer = writerStageOf(stage.fixWith());
         }
         if (writer == null || workflow.stages().indexOf(writer) < 0) return true;
-        if (!KeptWriterTree.dispatched(steps, writer.name(), task.subtasks().size())) return true;
+        int planned = task.subtasks().size();
+        boolean reached = false;
+        for (Workflow.Stage each : workflow.stages()) {
+            if (each.kind() != Workflow.Kind.ROLE || !"implementer".equals(each.role())) continue;
+            if (plan.skipReason(each) != null) continue;
+            boolean stopped = each == writer || each.name().equals(writer.name());
+            if (!KeptWriterTree.dispatched(steps, each.name(), planned, !stopped)) return true;
+            if (stopped) {
+                reached = true;
+                break;
+            }
+        }
+        if (!reached) return true;
         return KeptWriterTree.laterActiveWriter(workflow, writer, user, task);
     }
 

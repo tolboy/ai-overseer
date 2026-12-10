@@ -124,7 +124,8 @@ final class LoopPreflight {
         // A hard stop already recorded (scope, contract, cap) stays a refusal. An
         // independence gap the live router can still pair differently is only a warning.
         if (reader != null && dryRun && routingAvailable && summary.get("would_stop") == null
-                && WorkflowAdmission.routingCanResolveReaderGap(workflow, user, task, reviewByRisk)) {
+                && WorkflowAdmission.routingCanResolveReaderGap(
+                        root, workflow, user, task, reviewByRisk, roles, overlay)) {
             summary.put("routing_warning", "independent_review_unavailable");
             summary.put("resolution", String.valueOf(reader.get("message")));
             progress.line("      " + reader.get("message"));

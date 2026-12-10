@@ -142,7 +142,10 @@ final class PipelineView {
         // A list read from disk, or a cli_metadata / remote_metadata snapshot, is advisory
         // until this process refreshed it. fixed-model slots never block Preview on membership.
         boolean refreshedLive = Boolean.TRUE.equals(catalog.get("refreshed_live"));
-        boolean authoritative = live && freshList && refreshedLive && !"local_cache".equals(refresh)
+        // Only a remote catalog this process just refreshed is evidence a saved model is gone.
+        // A Grok or Codex CLI cache, including cli_metadata, stays advisory.
+        boolean remote = "remote_metadata".equals(refresh);
+        boolean authoritative = live && freshList && refreshedLive && remote
                 && !staleCatalog && !aliasOnly;
         Map<String, Object> slot = new LinkedHashMap<>();
         slot.put("profile", name);
@@ -154,7 +157,7 @@ final class PipelineView {
         slot.put("models", listed);
         slot.put("efforts", settings.get("efforts") instanceof List<?> efforts ? efforts : List.of());
         slot.put("catalog", !live ? "unavailable"
-                : (staleCatalog || "local_cache".equals(refresh) || !refreshedLive) ? "cached" : "live");
+                : (staleCatalog || !remote || !refreshedLive) ? "cached" : "live");
         boolean missing = model != null && !ids.isEmpty() && !ids.contains(model);
         boolean carries = profile != null && RunOverride.modelChannelOpen(profile);
         boolean staleModel = authoritative && missing && carries;

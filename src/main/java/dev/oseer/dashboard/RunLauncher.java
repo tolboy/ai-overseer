@@ -699,7 +699,7 @@ public final class RunLauncher implements AutoCloseable {
     // ---- Package-private & public compatibility facades ----
 
     static List<String> overrides(Map<String, Object> params) throws Refused {
-        return LaunchCommandBuilder.overrides(params, LaunchCommandBuilder.admittedStages(null));
+        return LaunchCommandBuilder.overrides(params, LaunchCommandBuilder.admittedStages(null, false));
     }
 
     /** A non-blank would_stop on the dry-run result, or on its summary map. */

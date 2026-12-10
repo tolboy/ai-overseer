@@ -363,6 +363,7 @@ public final class RoleResolver {
                               Map<String, Profile> profiles, Writers writers, String developer) {
         if (judges(spec.role()) && !profile.readOnly()) return "refused:" + JUDGE_NOT_READ_ONLY;
         if (!profile.readOnly()) return NONE;
+        if (developer == null || developer.isBlank()) return "refused:model_developer_unproven";
         if (!writers.known()) {
             if ("plan_reviewer".equals(spec.role()) && spec.requireIndependentVendor()) {
                 return "refused:writer_provenance_unknown";

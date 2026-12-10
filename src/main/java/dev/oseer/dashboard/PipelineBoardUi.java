@@ -200,7 +200,7 @@ final class PipelineBoardUi {
             const want=params();const rows=d.cast||[];
             if(rows.length){const t=el('table');const h=el('tr');for(const x of ['Stage','Profile','Model','Effort',''])h.append(el('th',null,x));t.append(h);
             for(const r of rows){const tr=el('tr');const ok=!r.unresolved&&!r.refused&&!r.skipped&&(!want.use[r.stage]||want.use[r.stage]===r.profile)&&(!want.model[r.stage]||want.model[r.stage]===r.model)&&(!want.effort[r.stage]||want.effort[r.stage]===r.effort);
-            for(const x of [r.stage,r.profile||'—',r.model||'CLI default',r.effort||'default'])tr.append(el('td',null,x));tr.append(el('td',ok?'b-yes':'b-no',ok?'✓':'✗'));t.append(tr)}body.append(t)}
+            for(const x of [r.stage,r.profile||'—',r.model||'CLI default',r.effort||'default'])tr.append(el('td',null,x));tr.append(r.skipped?el('td','b-cap','skipped'):el('td',ok?'b-yes':'b-no',ok?'✓':'✗'));t.append(tr)}body.append(t)}
             for(const m of d.model_drift||[]){let text;if(m.expected_model!=null)text=m.stage+': chose '+m.expected_model+', would run '+(m.actual_model||'the CLI default');else if(m.expected_profile!=null)text=m.stage+': chose profile '+m.expected_profile+', would run '+(m.actual_profile||'another profile');else if(m.expected_effort!=null)text=m.stage+': chose effort '+m.expected_effort+', would run '+(m.actual_effort||'none');else text=m.stage+': the dry run refused this stage';if(m.message)text+=' — '+m.message;body.append(el('p','b-no',text))}}
             $('board-preview').addEventListener('click',async()=>{invalidate();const g=state.generation;
             if(!$('board-goal').value.trim()){status('Describe what should be done first.',true);$('board-goal').focus();return}
@@ -216,9 +216,14 @@ final class PipelineBoardUi {
             $('board-reset').addEventListener('click',()=>{for(const s of state.stages)state.chosen[s.stage]=fresh(s);invalidate();render()});
             for(const id of ['board-goal','board-project','board-scope','board-risk','board-in-place'])$(id).addEventListener('input',invalidate);
             async function load(){try{const r=await fetch('/api/pipeline',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);const d=await r.json();
-            state.stages=d.stages||[];const next={};let lineupMoved=false;const hadChoice=Object.keys(state.chosen).length>0;
+            // Snapshot the stages and choices this preview was built from. Reset replaces
+            // choices without a saved lineup, and a later reload must still see that change.
+            const previous=state.stages.slice();const choices={};
+            for(const name of Object.keys(state.chosen)){const prior=state.chosen[name];choices[name]={order:(prior.order||[]).slice(),model:Object.assign({},prior.model||{}),effort:Object.assign({},prior.effort||{}),orderEdited:!!prior.orderEdited}}
+            state.stages=d.stages||[];const next={};let lineupMoved=false;const hadChoice=Object.keys(choices).length>0;
             for(const s of state.stages){if(s.kind!=='role')continue;const known=new Set((s.slots||[]).map(x=>x.profile));
-            const prior=state.chosen[s.stage];if(!prior){const created=fresh(s);created.lineup=effectLine(s,created);if(hadChoice)lineupMoved=true;next[s.stage]=created;continue}
+            const prior=choices[s.stage];const previousStage=previous.find(p=>p.stage===s.stage);
+            if(!prior){const created=fresh(s);if(hadChoice||(previousStage&&effectLine(previousStage,created)!==effectLine(s,created)))lineupMoved=true;next[s.stage]=created;continue}
             // Drop profiles the pipeline no longer offers, and append any new slot.
             // An order the person never moved follows the server, so a new default is not pinned.
             const order=(prior.order||[]).filter(p=>known.has(p));
@@ -229,7 +234,7 @@ final class PipelineBoardUi {
             if(prior.model&&prior.model[p]!=null&&slot&&slot.can_set_model&&prior.model[p]!==(slot.model||''))model[p]=prior.model[p];
             if(prior.effort&&prior.effort[p]!=null&&slot&&prior.effort[p]!==(slot.effort||''))effort[p]=prior.effort[p]}
             const chosen=kept.length?{order:kept,model,effort,orderEdited:targetGone?false:!!prior.orderEdited}:fresh(s);
-            const line=effectLine(s,chosen);if(prior.lineup&&prior.lineup!==line)lineupMoved=true;chosen.lineup=line;
+            if(previousStage&&effectLine(previousStage,prior)!==effectLine(s,chosen))lineupMoved=true;
             next[s.stage]=chosen}
             for(const name of Object.keys(state.chosen))if(!next[name])lineupMoved=true;
             state.chosen=next;if(lineupMoved){state.preview=null;invalidate()}

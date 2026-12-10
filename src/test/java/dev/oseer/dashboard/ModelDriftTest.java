@@ -34,6 +34,8 @@ public final class ModelDriftTest implements Suite {
         Map<String, Object> review = cast.stream().filter(r -> "review".equals(r.get("stage"))).findFirst().orElseThrow();
         check.eq("the cast shows the run's model, not the profile's", "sonnet", review.get("model"));
         check.eq("from this run's overlay", true, review.get("from_overlay"));
+        check.eq("an unverified pin stays unresolved", "profile_unverified", review.get("unresolved"));
+        check.that("and is not refused just for being unverified", review.get("refused") == null);
         Map<String, Object> implement = cast.stream().filter(r -> "implement".equals(r.get("stage"))).findFirst().orElseThrow();
         check.eq("a profile without {{model}} is refused in the cast", "run_override_undeliverable", implement.get("refused"));
 
@@ -117,5 +119,12 @@ public final class ModelDriftTest implements Suite {
         check.eq("and names the condition the draft decided", "condition_not_met:visual_qa_required",
                 inactive.get("reason"));
         check.that("the skip wins over the wrong-role pin", inactive.get("refused") == null);
+
+        List<Map<String, Object>> quick = CastPreview.of(user, RunOverride.NONE, "low", Boolean.FALSE, Boolean.FALSE);
+        Map<String, Object> skippedReview = quick.stream().filter(row -> "review".equals(row.get("stage")))
+                .findFirst().orElseThrow();
+        check.eq("an explicit non-review mode skips review when the risk does not require it",
+                true, skippedReview.get("skipped"));
+        check.eq("and names review_required", "condition_not_met:review_required", skippedReview.get("reason"));
     }
 }

@@ -277,11 +277,24 @@ public record Profile(
             case "zai", "zai-org", "z-ai" -> "z-ai";
             case "deepseek-ai", "deepseek" -> "deepseek";
             case "minimaxai", "minimax" -> "minimax";
+            case "agy", "antigravity" -> "google";
+            case "zhipu" -> "z-ai";
+            case "llama" -> "meta-llama";
+            case "mistral" -> "mistralai";
             default -> value;
         };
     }
 
     public String independenceVendor() { return canonicalVendor(modelVendor()); }
+
+    /**
+     * A {@code service:} value names the login, not the independence vendor. Antigravity's
+     * models count as Google for independence, but {@code service: antigravity} is still the
+     * login the operator writes and the card that groups those profiles.
+     */
+    private static boolean acceptedServiceName(String service) {
+        return service.equals(canonicalVendor(service)) || "antigravity".equals(service);
+    }
 
     /** Bind a snapshot of the user's connection before routing, not a secret. */
     public Profile withConnection(Connection connection) {
@@ -803,7 +816,7 @@ public record Profile(
                 root.collector().add("service and account apply to CLI profiles; API and OpenCode use connection");
             } else if (service == null) {
                 root.collector().add("account requires service");
-            } else if (!service.matches("[a-z][a-z0-9-]{0,31}") || !service.equals(canonicalVendor(service))
+            } else if (!service.matches("[a-z][a-z0-9-]{0,31}") || !acceptedServiceName(service)
                     || ServiceBinding.CLIENTS.contains(service)) {
                 root.collector().add("service must name the authenticating service (openai, x-ai, anthropic, google, "
                         + "antigravity, ...), not the CLI client or an alias");

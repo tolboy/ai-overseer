@@ -10,14 +10,19 @@ import dev.oseer.process.ProcessRunner;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 
 /** Deterministic preflight and acceptance gates. No model participates in routing decisions. */
 public final class GateRunner {
@@ -160,6 +165,9 @@ public final class GateRunner {
             }
             String sourceBefore = diagnoseFlakes
                     ? (baselineSource == null ? git.sourceFingerprint(mergeBase) : baselineSource) : null;
+            // Content hashes miss a command that rewrites a file and puts the old bytes back.
+            // Per-file mtime and size catch that restore. Candidate files are hashed as well.
+            Map<String, String> stampsBefore = sourceStamps(git, loaded.root(), mergeBase);
             ProcessRunner.Result result = processes.run(shell(command), loaded.root(), remaining);
             totalMillis += result.durationMillis();
             Map<String, Object> evidence = commandEvidence(index, command, result);
@@ -179,7 +187,8 @@ public final class GateRunner {
                     loaded.resolved().scopePaths());
             if (baselineSource != null) {
                 String afterSource = git.sourceFingerprint(mergeBase);
-                if (!baselineSource.equals(afterSource)) {
+                String drifted = stampDrift(stampsBefore, sourceStamps(git, loaded.root(), mergeBase));
+                if (!baselineSource.equals(afterSource) || drifted != null) {
                     String message = kind.equals(ACCEPTANCE)
                             ? "an acceptance command changed project source, so the receipt does not cover the rewritten tree"
                             : "a " + kind.phase() + " command changed project source before vendor dispatch";
@@ -188,6 +197,7 @@ public final class GateRunner {
                     report.put("commands", commands);
                     report.put("source_fingerprint_before", baselineSource);
                     report.put("source_fingerprint_after", afterSource);
+                    if (drifted != null) report.put("source_stamp_drift", drifted);
                     return finish(ledger, kind, false, kind.phase() + "_mutated_source", report);
                 }
             }
@@ -257,6 +267,8 @@ public final class GateRunner {
                         return finish(ledger, kind, false, "blast_radius_after_command", report);
                     }
                     boolean sameSource = sourceBefore.equals(git.sourceFingerprint(mergeBase));
+                    String drifted = stampDrift(stampsBefore, sourceStamps(git, loaded.root(), mergeBase));
+                    if (drifted != null) sameSource = false;
                     if (baselineSource != null && !sameSource) {
                         String message = kind.equals(ACCEPTANCE)
                                 ? "an acceptance command changed project source, so the receipt does not cover the rewritten tree"
@@ -514,6 +526,57 @@ public final class GateRunner {
         String pl = path.toLowerCase(java.util.Locale.ROOT);
         String nl = name.toLowerCase(java.util.Locale.ROOT);
         return pl.equals(nl) || pl.endsWith("/" + nl);
+    }
+
+    /**
+     * Candidate source is hashed. Other tracked files are stamped by mtime and size so a
+     * rewrite that restores the old bytes still fails the receipt. Gitignored build output
+     * and Overseer evidence are not part of the stamp.
+     */
+    private static Map<String, String> sourceStamps(GitRepository git, Path root, String mergeBase)
+            throws IOException, InterruptedException {
+        Map<String, String> stamps = new TreeMap<>();
+        for (String path : OverseerTree.sourcePaths(git.changedPaths(mergeBase))) {
+            if (oseerPath(path)) continue;
+            stamps.put(path, stampOf(root.resolve(path), true));
+        }
+        ProcessRunner.Result listed = git.git(List.of("ls-files", "-z"));
+        if (!listed.ok()) return stamps;
+        for (String path : listed.stdout().split("\0", -1)) {
+            if (path.isBlank() || stamps.containsKey(path) || oseerPath(path)) continue;
+            stamps.put(path, stampOf(root.resolve(path), false));
+        }
+        return stamps;
+    }
+
+    private static boolean oseerPath(String path) {
+        String normalized = path.replace('\\', '/');
+        return normalized.equals(".oseer") || normalized.startsWith(".oseer/");
+    }
+
+    private static String stampOf(Path file, boolean hash) {
+        try {
+            if (!Files.exists(file)) return "missing";
+            BasicFileAttributes attrs = Files.readAttributes(file, BasicFileAttributes.class);
+            String stamp = attrs.lastModifiedTime().toMillis() + ":" + attrs.size();
+            if (hash && attrs.isRegularFile()) {
+                stamp += ":" + HexFormat.of().formatHex(
+                        MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
+            }
+            return stamp;
+        } catch (Exception unreadable) {
+            return "unreadable";
+        }
+    }
+
+    private static String stampDrift(Map<String, String> before, Map<String, String> after) {
+        Set<String> paths = new TreeSet<>();
+        paths.addAll(before.keySet());
+        paths.addAll(after.keySet());
+        for (String path : paths) {
+            if (!Objects.equals(before.get(path), after.get(path))) return path;
+        }
+        return null;
     }
 
     private static List<String> shell(String command) {

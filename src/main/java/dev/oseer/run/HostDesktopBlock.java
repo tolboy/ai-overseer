@@ -33,14 +33,20 @@ final class HostDesktopBlock {
 
     static final String REASON = HumanDecision.WRITER_BLOCKED_BY_HOST_DESKTOP;
 
-    /** Environmental causes only. A test named "screenshot" or "screen capture" is not one. */
-    private static final Pattern DESKTOP = Pattern.compile(
-            "bitblt|copyfromscreen|createscreencapture"
-                    + "|win32 error 6\\b|\\berror[ _]?(code )?6\\b|invalid[ _]handle|error_invalid_handle"
-                    + "|\\bgetdc\\b|\\bgdi\\b|headless|awtexception|java\\.awt\\.robot|interactive desktop"
-                    + "|no desktop|desktop unavailable|desktop session|session 0|no display|cannot open display"
-                    + "|display (is )?not set|\\$display|xvfb|window station"
+    /**
+     * A positive environmental diagnostic. The API name alone (BitBlt, CopyFromScreen) is not
+     * one: an assertion mismatch that mentions the API is still a failure of the work.
+     */
+    private static final Pattern POSITIVE = Pattern.compile(
+            "win32 error 6\\b|\\berror[ _]?(code )?6\\b|invalid[ _]handle|error_invalid_handle"
+                    + "|headless|no display|cannot open display|display (is )?not set"
+                    + "|no desktop|desktop unavailable|interactive desktop"
                     + "|screen[ -]?capture[^\\n.]{0,48}(unavailable|not supported|unsupported)",
+            Pattern.CASE_INSENSITIVE);
+
+    /** A code defect vetoes the account even when the same clause names a desktop token. */
+    private static final Pattern CODE_DEFECT = Pattern.compile(
+            "\\bassertion\\b|\\bmismatch\\b|\\bcompile|\\bpanic\\b|syntax error|not implemented",
             Pattern.CASE_INSENSITIVE);
 
     private static final Pattern FAILURE = Pattern.compile(
@@ -50,9 +56,10 @@ final class HostDesktopBlock {
                     + "|\\bunresolved\\b|\\bmismatch\\b|not implemented",
             Pattern.CASE_INSENSITIVE);
 
-    /** A non-zero exit the prose words above do not name. {@code exit 0} is not one. */
+    /** A non-zero exit the prose words above do not name. {@code exit 0} and {@code rc=0} are not. */
     private static final Pattern COMMAND_FAILURE = Pattern.compile(
-            "\\bexit(?:ed)?(?:\\s+(?:code|status|with))?\\s*[:=]?\\s*[1-9]\\d*\\b"
+            "\\bexit(?:ed)?(?:\\s+(?:code|status|with))?\\s*[:=]?\\s*(?:-\\d+|[1-9]\\d*)\\b"
+                    + "|\\brc\\s*[:=]\\s*(?:-\\d+|[1-9]\\d*)\\b"
                     + "|\\bnon-?zero\\b|\\bpanic\\b|\\bassertion\\b",
             Pattern.CASE_INSENSITIVE);
 
@@ -102,13 +109,15 @@ final class HostDesktopBlock {
         }
         List<String> desktop = new ArrayList<>();
         for (String clause : clauses) {
-            boolean names = DESKTOP.matcher(clause).find();
+            boolean positive = POSITIVE.matcher(clause).find();
+            boolean defect = CODE_DEFECT.matcher(clause).find();
             String withoutNothing = NOTHING_FAILED.matcher(clause).replaceAll(" ");
             boolean fails = FAILURE.matcher(withoutNothing).find()
                     || COMMAND_FAILURE.matcher(clause).find();
-            if (fails && !names) return null;
+            if (defect && fails) return null;
+            if (fails && !positive) return null;
             // A desktop mention on its own is not evidence. The clause has to name the failure too.
-            if (names && fails) desktop.add(clause.length() > 240 ? clause.substring(0, 240) + "…" : clause);
+            if (positive && fails) desktop.add(clause.length() > 240 ? clause.substring(0, 240) + "…" : clause);
         }
         if (desktop.isEmpty()) return null;
         // The green baseline has to be a run of the check that failed. An empty command
@@ -139,18 +148,11 @@ final class HostDesktopBlock {
                 }
             }
         }
-        if (baseline.isEmpty()) return false;
+        if (baseline.isEmpty() || failingCommands.isEmpty()) return false;
+        java.util.Set<String> recorded = new java.util.LinkedHashSet<>(baseline);
         for (String failing : failingCommands) {
             String body = commandBody(failing);
-            if (body.isEmpty()) return false;
-            boolean matched = false;
-            for (String recorded : baseline) {
-                if (body.contains(recorded) || recorded.contains(body)) {
-                    matched = true;
-                    break;
-                }
-            }
-            if (!matched) return false;
+            if (body.isEmpty() || !recorded.contains(body)) return false;
         }
         return true;
     }

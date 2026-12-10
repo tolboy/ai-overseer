@@ -541,6 +541,12 @@ public final class RoleRunner {
 
             Map<String, Object> attemptRow = RoleAttemptEvidence.receipt(
                     attempt, profile, result, inheritsUnfinishedWork);
+            if (!profile.readOnly()) {
+                Profile saved = resolution.selected();
+                dev.oseer.config.ModelDeveloper.applyWriterDeveloper(attemptRow,
+                        saved == null ? null : saved.model(), profile.model(),
+                        saved == null ? profile.vendor() : saved.vendor());
+            }
             boolean charged = !Boolean.FALSE.equals(result.evidence().get("vendor_turn_started"));
             if (!charged) {
                 attemptRow.put("budget_charged", false);
@@ -682,9 +688,10 @@ public final class RoleRunner {
                         Map.of(chosen.name(), "model_developer_unproven")), resolution);
             }
             String assurance = RoleResolver.assuranceOf(spec, chosen, user.profiles(), writers, developer);
-            if (assurance.startsWith("refused:") || RoleResolver.UNPROVEN.equals(assurance)) {
-                String code = assurance.startsWith("refused:")
-                        ? assurance.substring("refused:".length()) : assurance;
+            // Unknown writers stay unproven. That label is what the policy permits; refusing
+            // it only because the model was overridden would reject a reading that was allowed.
+            if (assurance.startsWith("refused:")) {
+                String code = assurance.substring("refused:".length());
                 return new AdaptedCheck(new RoleResolver.Unresolvable(
                         "per-run model " + chosen.model() + " on " + chosen.name()
                                 + " is not an independent reading: " + assurance,

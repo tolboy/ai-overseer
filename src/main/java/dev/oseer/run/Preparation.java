@@ -188,9 +188,13 @@ public final class Preparation {
     }
 
     public static Set<String> bootstrapStagesFor(UserConfig user, TaskLoop.Preparation prior) {
-        if (prior == null || (!prior.includedInPlan() && prior.roleRuns() <= 0)) {
-            return Set.of();
-        }
+        // A reused contract and a skipped auto prepare still accept prepare and plan-review
+        // overrides. Preview and the live loop otherwise disagree: one shows the pin, the
+        // other refuses it as an unknown stage. Prepare off never reserved that work.
+        if (prior == null) return Set.of();
+        boolean admitted = prior.includedInPlan() || prior.roleRuns() > 0
+                || ("auto".equals(prior.mode()) && prior.runReserved());
+        if (!admitted) return Set.of();
         return reviewsPlans(user) ? BOOTSTRAP_STAGES : Set.of(STAGE_PREPARE);
     }
 

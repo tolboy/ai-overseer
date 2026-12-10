@@ -40,16 +40,21 @@ final class WorkflowChecks {
             Object after = data.get("source_fingerprint_after");
             if (before instanceof String verified && after instanceof String live) {
                 // The receipt is the tree the commands started on and finished on. A rewrite in
-                // between is not a passing gate, even if the runner reported ok.
+                // between is not a passing gate, even if the runner reported ok. A missing pair
+                // is not filled in from the live tree: a kept-tree receipt has to carry its own.
                 if (verified.equals(live) && gate.outcome().ok()) {
                     step.put("candidate_fingerprint", verified);
                 } else if (!verified.equals(live)) {
                     step.put("ok", false);
                     step.put("code", "acceptance_mutated_source");
+                    if (gate.outcome().ok()) {
+                        Map<String, Object> failed = new LinkedHashMap<>(data);
+                        failed.put("ok", false);
+                        failed.put("code", "acceptance_mutated_source");
+                        return new StageOutcome.Gate(new GateRunner.Outcome(false,
+                                "acceptance_mutated_source", gate.outcome().report(), failed));
+                    }
                 }
-            } else if (gate.outcome().ok()) {
-                String fingerprint = baseline.fingerprint();
-                if (fingerprint != null) step.put("candidate_fingerprint", fingerprint);
             }
         }
         return outcome;

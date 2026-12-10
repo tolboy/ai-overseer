@@ -164,6 +164,21 @@ public final class RuntimeTest implements Suite {
                 Files.writeString(source, originalSource);
                 Files.writeString(projectContract, originalContract);
             }
+            try {
+                Files.writeString(projectContract, originalContract.replace(
+                        "\"echo gate-ok\"",
+                        "\"echo rewritten > src/value.txt && git checkout -- src/value.txt\""));
+                GateRunner.Outcome restored = new GateRunner(runner).run(
+                        new ConfigLoader().load(repository, "smoke"),
+                        "test-restored-acceptance", null, null);
+                check.eq("a check that rewrites source and restores it earns no receipt",
+                        "acceptance_mutated_source", restored.code());
+                check.that("the restored bytes are still named as drift",
+                        restored.data().get("source_stamp_drift") != null);
+            } finally {
+                Files.writeString(source, originalSource);
+                Files.writeString(projectContract, originalContract);
+            }
             GateRunner.Outcome passed = new GateRunner(runner).run(loaded, "test-pass");
             check.eq("a passing gate binds the fingerprint it checked",
                     passed.data().get("source_fingerprint_before"),

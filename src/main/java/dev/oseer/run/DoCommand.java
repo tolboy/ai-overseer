@@ -123,6 +123,8 @@ public final class DoCommand {
     private final RunOverride override;
     private RunReadiness readiness;
     private TaskRouting taskRouting;
+    /** Prepare and plan-review rows from a dry run that already resolved them. */
+    private List<Map<String, Object>> pendingPreparationCast = List.of();
 
     public DoCommand(ProcessRunner processes) { this(processes, Progress.SILENT); }
 
@@ -190,6 +192,7 @@ public final class DoCommand {
     }
 
     public Outcome run(Options options, UserConfig user) throws Exception {
+        pendingPreparationCast = List.of();
         Path requested = options.project();
         if (looksMangled(options.goal())) {
             return fail("goal_mangled_by_console_encoding", requested, requested, null,
@@ -492,6 +495,11 @@ public final class DoCommand {
         if (explicitBudget && !options.dryRun()) runner.within(TaskLoop.preparationGate(ceilings));
         Preparation.Outcome prepared = runner.run(root, project, user, taskId, runId,
                 options.goal(), scope, risk, PlannerDraft.Access.DO_DEFAULT, options.dryRun());
+        if (options.dryRun() && contractExists) {
+            // The new-contract dry run returns before the loop. An existing contract
+            // continues into the loop, which has no prepare stage of its own.
+            pendingPreparationCast = preparationCast(prepared);
+        }
         if (!prepared.ok()) {
             Map<String, Object> report = fail(prepared.code(), requested, root, taskId,
                     prepared.message() == null ? prepared.code() : prepared.message()).report();
@@ -527,15 +535,11 @@ public final class DoCommand {
             }
             // No contract yet. The preparation dry run already resolved prepare and plan-review,
             // and the overlay cast is what the workflow would dispatch from the draft inputs.
-            List<Map<String, Object>> cast = new ArrayList<>();
-            if (prepared.role() != null) {
-                cast.add(Preparation.castRow(Preparation.STAGE_PREPARE, "planner", prepared.role()));
-            }
-            if (prepared.planReview() != null) {
-                cast.add(Preparation.castRow(Preparation.STAGE_PLAN_REVIEW, "plan_reviewer", prepared.planReview()));
-            }
+            List<Map<String, Object>> cast = new ArrayList<>(preparationCast(prepared));
             RunOverride shown = override == null ? RunOverride.NONE : override;
-            Boolean reviewOnly = "review".equals(options.mode()) ? Boolean.TRUE : null;
+            // An explicit draft mode is not a review. review_required can then be skipped
+            // when the risk does not require it, instead of staying undecided.
+            Boolean reviewOnly = options.mode() == null ? null : Boolean.FALSE;
             cast.addAll(WorkflowPreview.overlayCast(user, shown, risk, reviewOnly, null));
             report.put("cast", cast);
             if (prepared.planReview() != null) report.put("plan_review", prepared.planReview());
@@ -577,6 +581,17 @@ public final class DoCommand {
                         prepared.tokens(), prepared.unmetered(), compiledPlan);
         return new PreparedPlan(drafted, prepared.planReview(), preparation, preparationPlan,
                 card, preparationCap, null);
+    }
+
+    private static List<Map<String, Object>> preparationCast(Preparation.Outcome prepared) {
+        List<Map<String, Object>> cast = new ArrayList<>();
+        if (prepared != null && prepared.role() != null) {
+            cast.add(Preparation.castRow(Preparation.STAGE_PREPARE, "planner", prepared.role()));
+        }
+        if (prepared != null && prepared.planReview() != null) {
+            cast.add(Preparation.castRow(Preparation.STAGE_PLAN_REVIEW, "plan_reviewer", prepared.planReview()));
+        }
+        return cast;
     }
 
     private Outcome checkPreparationReadiness(Options options, UserConfig user, Path root, Path requested,
@@ -736,7 +751,22 @@ public final class DoCommand {
             Object value = loop.summaryReport().get(carried);
             if (value != null) report.put(carried, value);
         }
-        if (preparation != null && "auto".equals(preparation.mode()) && !preparation.includedInPlan()) {
+        if (!pendingPreparationCast.isEmpty()) {
+            List<Map<String, Object>> cast = new ArrayList<>(pendingPreparationCast);
+            if (report.get("cast") instanceof List<?> rows) {
+                for (Object row : rows) {
+                    if (row instanceof Map<?, ?> map) {
+                        Map<String, Object> copy = new LinkedHashMap<>();
+                        map.forEach((key, value) -> copy.put(String.valueOf(key), value));
+                        cast.add(copy);
+                    }
+                }
+            }
+            report.put("cast", cast);
+        }
+        // A new contract drafted because no planner was configured was not reused.
+        if (preparation != null && "auto".equals(preparation.mode()) && !preparation.includedInPlan()
+                && drafted != null && drafted.existed()) {
             List<Map<String, Object>> skipped = new ArrayList<>();
             if (report.get("skipped_stages") instanceof List<?> rows) {
                 for (Object row : rows) {

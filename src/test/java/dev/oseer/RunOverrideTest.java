@@ -524,6 +524,46 @@ public final class RunOverrideTest implements Suite {
         check.eq("llama-3.1 maps to meta-llama", null,
                 RunOverride.fromArgs(new String[] {"--model", "review=llama-3.1"})
                         .problem("review", llama, Map.of()));
+        check.eq("grok-code-fast-1 is x-ai", "x-ai", dev.oseer.config.ModelDeveloper.of("grok-code-fast-1"));
+        check.eq("deepseek-chat is deepseek", "deepseek", dev.oseer.config.ModelDeveloper.of("deepseek-chat"));
+        check.eq("deepseek-reasoner is deepseek", "deepseek", dev.oseer.config.ModelDeveloper.of("deepseek-reasoner"));
+        check.eq("deepseek-coder is deepseek", "deepseek", dev.oseer.config.ModelDeveloper.of("deepseek-coder"));
+        check.eq("gemini-pro is google", "google", dev.oseer.config.ModelDeveloper.of("gemini-pro"));
+        check.eq("gemini-flash is google", "google", dev.oseer.config.ModelDeveloper.of("gemini-flash"));
+        check.eq("gemini-pro-latest is google", "google", dev.oseer.config.ModelDeveloper.of("gemini-pro-latest"));
+        check.eq("codex-mini-latest is openai", "openai", dev.oseer.config.ModelDeveloper.of("codex-mini-latest"));
+        check.eq("qwen-plus is qwen", "qwen", dev.oseer.config.ModelDeveloper.of("qwen-plus"));
+        check.eq("qwen-max is qwen", "qwen", dev.oseer.config.ModelDeveloper.of("qwen-max"));
+        check.eq("qwen-turbo is qwen", "qwen", dev.oseer.config.ModelDeveloper.of("qwen-turbo"));
+        check.eq("qwen-coder is qwen", "qwen", dev.oseer.config.ModelDeveloper.of("qwen-coder"));
+        check.eq("glm-air is z-ai", "z-ai", dev.oseer.config.ModelDeveloper.of("glm-air"));
+        check.eq("minimax-text-01 is minimax", "minimax", dev.oseer.config.ModelDeveloper.of("minimax-text-01"));
+        check.eq("an unknown namespace stays unproven", null, dev.oseer.config.ModelDeveloper.of("widget-9000"));
+        check.eq("custom/foo stays unproven", null, dev.oseer.config.ModelDeveloper.of("custom/foo"));
+        Profile genericWriter = Profile.parse("""
+                version: 1
+                profile: local-writer
+                role: implementer
+                vendor: local
+                command: local
+                args: ["--model", "{{model}}"]
+                read_only: false
+                """, "local-writer.yaml");
+        check.contains("a generic vendor refuses an unproven writer override",
+                RunOverride.fromArgs(new String[] {"--model", "implement=widget-9000"})
+                        .problem("implement", genericWriter, Map.of()), "generic vendor");
+        check.eq("a proven model reaches a generic-vendor writer", null,
+                RunOverride.fromArgs(new String[] {"--model", "implement=anthropic/claude-opus-4-6"})
+                        .problem("implement", genericWriter, Map.of()));
+        java.util.Map<String, Object> stamped = new java.util.LinkedHashMap<>();
+        stamped.put("vendor", "local");
+        dev.oseer.config.ModelDeveloper.applyWriterDeveloper(stamped, "llama", "anthropic/claude-opus-4-6", "local");
+        check.eq("the attempt records the model developer, not the generic vendor", "anthropic", stamped.get("vendor"));
+        java.util.Map<String, Object> unprovenAttempt = new java.util.LinkedHashMap<>();
+        unprovenAttempt.put("vendor", "anthropic");
+        dev.oseer.config.ModelDeveloper.applyWriterDeveloper(unprovenAttempt, "opus", "widget-9000", "anthropic");
+        check.eq("an unproven writer override drops the vendor", null, unprovenAttempt.get("vendor"));
+        check.eq("and marks the attempt unproven", true, unprovenAttempt.get("developer_unproven"));
         Profile mistral = Profile.parse("""
                 version: 1
                 profile: mistral-review

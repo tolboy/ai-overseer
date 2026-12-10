@@ -410,15 +410,31 @@ public final class PreparationHardeningTest implements Suite {
         check.that("full run actually executed implementer and created output",
                 Files.isRegularFile(fullProj.resolve("src/result.txt")));
         DoCommand.Outcome reused = new DoCommand(new ProcessRunner())
+                .withOverride(bootstrapOverride)
                 .run(new DoCommand.Options(fullProj, GOAL, "app", "low", "hello", "ov-reuse",
                         "HEAD", true, true, false, false, false, false, null, "auto"),
                         UserConfig.load(home));
         check.that("reusing the contract still previews", reused.ok());
+        check.that("a reused contract admits the prepare pin",
+                !"run_override_invalid".equals(reused.code()));
         List<Map<String, Object>> skipped = (List<Map<String, Object>>) reused.report().get("skipped_stages");
         check.that("prepare is reported skipped because the contract was reused", skipped.stream().anyMatch(row ->
                 "prepare".equals(row.get("stage")) && "contract_reused".equals(row.get("reason"))));
         check.that("and plan-review is skipped with it", skipped.stream().anyMatch(row ->
                 "plan-review".equals(row.get("stage")) && "contract_reused".equals(row.get("reason"))));
+
+        DoCommand.Outcome alwaysExisting = new DoCommand(new ProcessRunner())
+                .withOverride(bootstrapOverride)
+                .run(new DoCommand.Options(fullProj, GOAL, "app", "low", "hello", "ov-always-existing",
+                        "HEAD", true, true, false, false, false, false, null, "always"),
+                        UserConfig.load(home));
+        check.that("prepare always dry-run on an existing contract succeeds", alwaysExisting.ok());
+        List<Map<String, Object>> alwaysCast =
+                (List<Map<String, Object>>) alwaysExisting.report().get("cast");
+        check.that("and the cast still names prepare", alwaysCast.stream().anyMatch(row ->
+                "prepare".equals(row.get("stage")) && "plan-alt".equals(row.get("profile"))));
+        check.that("and plan-review", alwaysCast.stream().anyMatch(row ->
+                "plan-review".equals(row.get("stage")) && "rev-alt".equals(row.get("profile"))));
 
         // 4. Operator pin cannot waive strict independence.
         Path samePinProj = sandbox.resolve("override-same-pin");
@@ -469,10 +485,37 @@ public final class PreparationHardeningTest implements Suite {
         DoCommand.Outcome skippedPin = new DoCommand(new ProcessRunner())
                 .withOverride(RunOverride.fromArgs(new String[] {"--use", "prepare=plan-alt"}))
                 .run(new DoCommand.Options(autoSkip, GOAL, "app", "low", "hello", "ov-auto-skip",
-                        "HEAD", true, false, false, false, false, false, null, "auto"),
+                        "HEAD", true, true, false, false, false, false, null, "auto"),
                         UserConfig.load(home));
-        check.that("skipped --prepare auto refuses --use prepare=", !skippedPin.ok());
-        check.eq("skipped auto pin is run_override_invalid", "run_override_invalid", skippedPin.code());
+        check.that("a skipped auto prepare admits --use prepare",
+                !"run_override_invalid".equals(skippedPin.code()));
+
+        Files.writeString(home.resolve("policy.yaml"), """
+                version: 1
+                roles:
+                  implementer:
+                    profiles: [stub-impl]
+                    strategy: first
+                    require_independent_vendor: false
+                  reviewer:
+                    profiles: [rev-code]
+                    strategy: first
+                    require_independent_vendor: true
+                review:
+                  required_for_risk: [medium, high]
+                """);
+        Path fresh = sandbox.resolve("auto-no-planner");
+        scaffoldProject(fresh);
+        DoCommand.Outcome draftedNew = new DoCommand(new ProcessRunner())
+                .run(new DoCommand.Options(fresh, GOAL, "app", "low", "hello", "ov-no-planner",
+                        "HEAD", true, true, false, false, false, false, null, "auto"),
+                        UserConfig.load(home));
+        check.that("auto with no planner still previews a new contract", draftedNew.ok());
+        check.eq("and the contract was drafted, not reused", false, draftedNew.report().get("task_existed"));
+        Object freshSkipped = draftedNew.report().get("skipped_stages");
+        boolean claimedReuse = freshSkipped instanceof List<?> rows && rows.stream().anyMatch(row ->
+                row instanceof Map<?, ?> map && "contract_reused".equals(map.get("reason")));
+        check.that("a newly drafted contract is not labelled contract_reused", !claimedReuse);
     }
 
     private String setupAmendmentProject(Path project, String runId) throws Exception {

@@ -129,6 +129,27 @@ public final class RoleResolverTest implements Suite {
                 RoleResolver.assuranceOf(reviewer, local, profiles, openai, "openai"));
         check.eq("a proven other developer stays independent", RoleResolver.INDEPENDENT,
                 RoleResolver.assuranceOf(reviewer, local, profiles, openai, "anthropic"));
+        check.eq("a blank developer is refused", "refused:model_developer_unproven",
+                RoleResolver.assuranceOf(reviewer, local, profiles, openai, " "));
+        check.eq("a null developer is refused", "refused:model_developer_unproven",
+                RoleResolver.assuranceOf(reviewer, local, profiles, RoleResolver.Writers.NONE, null));
+        RoleResolver.Writers unknown = new RoleResolver.Writers(java.util.Set.of(), java.util.Set.of(), false, false);
+        check.eq("unknown writers stay unproven when the model developer is proven", RoleResolver.UNPROVEN,
+                RoleResolver.assuranceOf(reviewer, profiles.get("claude"), profiles, unknown, "anthropic"));
+        check.that("agy and google are one vendor",
+                new RoleResolver.Writers(java.util.Set.of("agy"), java.util.Set.of(), true, false).contains("google"));
+        check.that("antigravity is google too",
+                new RoleResolver.Writers(java.util.Set.of("antigravity"), java.util.Set.of(), true, false).contains("google"));
+        check.that("zhipu is z-ai",
+                new RoleResolver.Writers(java.util.Set.of("zhipu"), java.util.Set.of(), true, false).contains("z-ai"));
+        check.that("llama is meta-llama",
+                new RoleResolver.Writers(java.util.Set.of("llama"), java.util.Set.of(), true, false).contains("meta-llama"));
+        check.that("mistral is mistralai",
+                new RoleResolver.Writers(java.util.Set.of("mistral"), java.util.Set.of(), true, false).contains("mistralai"));
+        check.eq("canonical vendor agrees for agy", "google", Profile.canonicalVendor("agy"));
+        check.eq("canonical vendor agrees for zhipu", "z-ai", Profile.canonicalVendor("zhipu"));
+        check.eq("canonical vendor agrees for llama", "meta-llama", Profile.canonicalVendor("llama"));
+        check.eq("canonical vendor agrees for mistral", "mistralai", Profile.canonicalVendor("mistral"));
     }
 
     /**

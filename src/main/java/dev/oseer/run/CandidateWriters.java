@@ -104,11 +104,17 @@ final class CandidateWriters {
         }
         if (!wrote) return;
         if (details.get("vendor_attempts") instanceof List<?> attempts && !attempts.isEmpty()) {
+            boolean unprovenDeveloper = false;
             for (Object item : attempts) {
                 if (!(item instanceof Map<?, ?> attempt)) continue;
-                if (attempt.get("vendor") instanceof String vendor) writerVendors.add(vendor);
+                if (Boolean.TRUE.equals(attempt.get("developer_unproven"))) {
+                    unprovenDeveloper = true;
+                } else if (attempt.get("vendor") instanceof String vendor && !vendor.isBlank()) {
+                    writerVendors.add(vendor);
+                }
                 if (attempt.get("profile") instanceof String profile) writerProfiles.add(profile);
             }
+            if (unprovenDeveloper) writerProvenance = "unknown_model_developer";
         } else {
             if (outcome.vendor() != null) writerVendors.add(outcome.vendor());
             if (outcome.profile() != null) writerProfiles.add(outcome.profile());

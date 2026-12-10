@@ -271,6 +271,11 @@ public final class RunLauncherTest implements Suite {
                             "decision", "retry", "confirm", true, "expected_updated_at", stoppedDecision.updatedAt().toString(),
                             "params", Map.of("use", Map.of("implement", "another-writer")))));
         }
+        check.rejects("a non-replan answer refuses a bootstrap stage", "not a stage",
+                () -> launcher.answer(Map.of("project", repo.toString(), "run_id", stoppingRun,
+                        "decision", "retry", "confirm", true,
+                        "expected_updated_at", stoppedDecision.updatedAt().toString(),
+                        "params", Map.of("use", Map.of("prepare", "plan-alt")))));
         Map<String, Object> retry = launcher.answer(Map.of("project", repo.toString(), "run_id", stoppingRun,
                 "decision", "retry", "confirm", true, "note", "--acknowledge-expired",
                 "expected_updated_at", stoppedDecision.updatedAt().toString()));
@@ -282,10 +287,12 @@ public final class RunLauncherTest implements Suite {
         HumanDecision preparation = approval.createPreparationStop("run-prepare", "hello", "plan_review_findings_remain",
                 repo.resolve(".oseer/runs/run-prepare/task-run.json"), null);
         Map<String, Object> replan = launcher.answer(Map.of("project", repo.toString(), "run_id", preparation.runId(),
-                "decision", "replan", "confirm", true, "expected_updated_at", preparation.updatedAt().toString()));
+                "decision", "replan", "confirm", true, "expected_updated_at", preparation.updatedAt().toString(),
+                "params", Map.of("use", Map.of("prepare", "plan-alt"))));
         Map<String, Object> replanned = waitFor(launcher, String.valueOf(replan.get("id")));
         String replanArgs = Files.readAllLines(log).getLast();
         check.contains("replan is handled by the engine's approval command", replanArgs, "approve run-prepare --decision replan");
+        check.contains("replan may pin the prepare stage", replanArgs, "--use prepare=plan-alt");
         check.that("replan does not use the generic start-less approval", !replanArgs.contains("--no-start"));
         check.eq("the replan job follows the engine's actual next run", "run-replanned", replanned.get("run_id"));
         check.eq("the successful approval does not hide a failed replan", "failed", replanned.get("state"));

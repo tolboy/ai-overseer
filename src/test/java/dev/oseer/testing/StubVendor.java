@@ -165,12 +165,18 @@ public final class StubVendor {
                 Path target = Path.of("src", "result.txt");
                 Files.createDirectories(target.getParent());
                 Files.writeString(target, "ok", StandardCharsets.UTF_8);
-                System.out.println(dev.oseer.json.Json.write(java.util.Map.of("structuredOutput",
-                        java.util.Map.of("role", "implementer", "task_id", "hello", "status", "blocked",
-                                "summary", "Created src/result.txt. ScreenCaptureTest fails: BitBlt returned "
-                                        + "Win32 error 6 (invalid handle) because this sandbox has no interactive desktop.",
-                                "files_changed", List.of("src/result.txt"),
-                                "remaining_risks", List.of("Screen capture needs the host desktop session")))));
+                java.util.Map<String, Object> structured = new java.util.LinkedHashMap<>();
+                structured.put("role", "implementer");
+                structured.put("task_id", "hello");
+                structured.put("status", "blocked");
+                structured.put("summary", "Created src/result.txt. ScreenCaptureTest fails: BitBlt returned "
+                        + "Win32 error 6 (invalid handle) because this sandbox has no interactive desktop.");
+                structured.put("files_changed", List.of("src/result.txt"));
+                structured.put("remaining_risks", List.of("Screen capture needs the host desktop session"));
+                // Same command body the project baseline records, so the stop is tied to that check.
+                structured.put("commands_run", List.of(
+                        "echo screen-capture-ok exit 1: screen capture unavailable, Win32 error 6 invalid handle"));
+                System.out.println(dev.oseer.json.Json.write(java.util.Map.of("structuredOutput", structured)));
             }
             default -> {
                 System.err.println("unknown sequence step: " + step);
@@ -226,12 +232,21 @@ public final class StubVendor {
                             + "ScreenCaptureTest fails: BitBlt returned Win32 error 6 (invalid handle) "
                             + "because this sandbox has no interactive desktop."
                         : "Created src/result.txt. The build fails: cannot find symbol Widget.";
-                System.out.println(dev.oseer.json.Json.write(java.util.Map.of("structuredOutput",
-                        java.util.Map.of("role", "implementer", "task_id", "hello", "status", "blocked",
-                                "summary", summary, "files_changed", List.of("src/result.txt"),
-                                "remaining_risks", "impl-desktop-blocked".equals(mode)
-                                        ? List.of("Screen capture needs the host desktop session")
-                                        : List.of()))));
+                java.util.Map<String, Object> structured = new java.util.LinkedHashMap<>();
+                structured.put("role", "implementer");
+                structured.put("task_id", "hello");
+                structured.put("status", "blocked");
+                structured.put("summary", summary);
+                structured.put("files_changed", List.of("src/result.txt"));
+                structured.put("remaining_risks", "impl-desktop-blocked".equals(mode)
+                        ? List.of("Screen capture needs the host desktop session")
+                        : List.of());
+                if ("impl-desktop-blocked".equals(mode)) {
+                    // The body before "exit" is the baseline command this sandbox could not run.
+                    structured.put("commands_run", List.of(
+                            "echo screen-capture-ok exit 1: screen capture unavailable, Win32 error 6 invalid handle"));
+                }
+                System.out.println(dev.oseer.json.Json.write(java.util.Map.of("structuredOutput", structured)));
             }
             // First dispatch completes without the file the gate requires, and does not touch
             // the contract. The fix dispatch mutates the contract, writes the file, and reports

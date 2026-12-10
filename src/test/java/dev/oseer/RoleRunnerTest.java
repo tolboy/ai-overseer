@@ -7,6 +7,7 @@ import dev.oseer.execution.DirectCliExecutor;
 import dev.oseer.json.Json;
 import dev.oseer.process.ProcessRunner;
 import dev.oseer.role.PromptRenderer;
+import dev.oseer.role.RoleResolver;
 import dev.oseer.role.RoleRunner;
 import dev.oseer.testing.Check;
 import dev.oseer.testing.Suite;
@@ -416,6 +417,7 @@ public final class RoleRunnerTest implements Suite {
                     !Files.exists(project.resolve(".oseer/runs/schema/artifacts/reviewer.json")));
 
             modelPlaceholderChecks(check);
+            writerDeveloperOverrideChecks(check, project, home);
             quotaFailoverChecks(check, project, home);
             timeoutFailoverRestoreChecks(check, project, home);
             turnCeilingChecks(check, project, home);
@@ -944,6 +946,66 @@ public final class RoleRunnerTest implements Suite {
      * $4.88 of Opus were recorded as costing nothing at all — a ceiling that measures only
      * the calls that worked is not a ceiling.
      */
+    /**
+     * A generic-vendor writer override is the developer of the model that ran, and a
+     * reviewer of that developer is not an independent reading. An unknown writer set
+     * still admits a proven reviewer override as unproven.
+     */
+    private void writerDeveloperOverrideChecks(Check check, Path project, Path home) throws Exception {
+        writeProfile(home, "generic-impl", "implementer", "local",
+                "impl", false, "implementer", "role, task_id, status, summary, files_changed");
+        Path implYaml = home.resolve("profiles/generic-impl.yaml");
+        Files.writeString(implYaml, Files.readString(implYaml).replace(
+                "\"--prompt-file\", \"{{prompt_file}}\"",
+                "\"--prompt-file\", \"{{prompt_file}}\", \"--model\", \"{{model}}\""));
+        writeProfile(home, "anthropic-review", "reviewer", "anthropic",
+                "review", true, "reviewer", "role, task_id, status, verdict, summary, findings");
+        Path reviewYaml = home.resolve("profiles/anthropic-review.yaml");
+        Files.writeString(reviewYaml, Files.readString(reviewYaml).replace(
+                "\"--prompt-file\", \"{{prompt_file}}\"",
+                "\"--prompt-file\", \"{{prompt_file}}\", \"--model\", \"{{model}}\"")
+                + "model: opus\n");
+        writePolicy(home, "anthropic-review", "generic-impl");
+        ConfigLoader.Loaded loaded = new ConfigLoader().load(project, "hello");
+        UserConfig user = UserConfig.load(home);
+        RoleRunner.Outcome wrote = new RoleRunner(new ProcessRunner())
+                .atStage("implement")
+                .overlay(dev.oseer.config.RunOverride.fromArgs(
+                        new String[] {"--model", "implement=anthropic/claude-opus-4-6"}))
+                .run(loaded, user, "implementer", "generic-writer",
+                        dev.oseer.role.RoleResolver.Writers.NONE, null, List.of(), false,
+                        RoleRunner.UNSTAGED);
+        check.that("a proven model on a generic vendor still writes (" + wrote.code() + ")", wrote.ok());
+        List<Map<String, Object>> attempts = objects(wrote.details().get("vendor_attempts"));
+        check.eq("the attempt vendor is the model developer", "anthropic", attempts.get(0).get("vendor"));
+        RoleRunner.Outcome same = new RoleRunner(new ProcessRunner())
+                .run(loaded, user, "reviewer", "anthropic-reader", "anthropic", null, false);
+        check.that("an Anthropic reviewer of that writer is not dispatched", !same.ok());
+        check.eq("because it would read its own developer", "same_vendor_as_writer",
+                same.rejected().get("anthropic-review"));
+        RoleRunner.Outcome unprovenModel = new RoleRunner(new ProcessRunner())
+                .atStage("implement")
+                .overlay(dev.oseer.config.RunOverride.fromArgs(
+                        new String[] {"--model", "implement=widget-9000"}))
+                .run(loaded, user, "implementer", "generic-unproven",
+                        dev.oseer.role.RoleResolver.Writers.NONE, null, List.of(), false,
+                        RoleRunner.UNSTAGED);
+        check.that("an unproven model on a generic vendor is refused", !unprovenModel.ok());
+        check.contains("and the refusal names the generic vendor",
+                String.valueOf(unprovenModel.details().get("message")), "generic vendor");
+        RoleResolver.Writers unknown = new RoleResolver.Writers(Set.of(), Set.of(), false, false);
+        RoleRunner.Outcome unprovenReading = new RoleRunner(new ProcessRunner())
+                .atStage("review")
+                .overlay(dev.oseer.config.RunOverride.fromArgs(
+                        new String[] {"--model", "review=claude-opus-4-6"}))
+                .run(loaded, user, "reviewer", "unproven-reading", unknown, null, List.of(), false,
+                        RoleRunner.UNSTAGED);
+        check.that("a proven reviewer override of unknown writers still runs ("
+                + unprovenReading.code() + ")", unprovenReading.ok());
+        check.eq("and stays unproven rather than independent", "unproven",
+                unprovenReading.details().get("independence"));
+    }
+
     private void turnCeilingChecks(Check check, Path project, Path home) throws Exception {
         writeProfile(home, "stub-ceiling", "reviewer", "ceilingvendor",
                 "turn-ceiling", true, "reviewer",

@@ -82,6 +82,7 @@ public final class TaskLoopTest implements Suite {
                     Files.readString(clean.resolve(".oseer/runs/r1/evidence.jsonl")));
             reportChecks(check, clean, "r1");
             landChecks(check, sandbox, home, clean, "r1");
+            ordinaryRepairWithoutRecheckStillLands(check, sandbox, home);
 
             // A failing gate sends the work back with the machine output attached.
             Path fixable = newProject(sandbox, "fixable");
@@ -383,6 +384,41 @@ public final class TaskLoopTest implements Suite {
      * Overseer's own evidence riding along in the commit.
      */
     @SuppressWarnings("unchecked")
+    /**
+     * An ordinary run (no kept-writer continuation) whose gates do not recheck after a repair
+     * still accepts and lands the live tree. The success decision must not stay bound to the
+     * fingerprint the gates recorded before the repair.
+     */
+    private void ordinaryRepairWithoutRecheckStillLands(Check check, Path sandbox, Path home)
+            throws Exception {
+        Path project = baselineProject(sandbox, "ordinary-repair", true);
+        writeProfiles(home, sandbox, "ordinary-repair", 1, 2);
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-grows", sandbox.resolve("ordinary-repair-impl.count"), 1);
+        workflowPolicy(home, """
+                    - { stage: implement, run: role, role: implementer, on_fail: stop }
+                    - { stage: gates, run: machine_gates, on_fail: fix, recheck_after_fix: false }
+                    - { stage: review, run: role, role: reviewer, when: [review_required], on_fail: stop, on_findings: fix, recheck_after_fix: true }
+                """);
+        TaskLoop.Outcome done = loop(project, home, "ord-1");
+        check.eq("an ordinary repair with gates that do not recheck still reaches a person ("
+                + done.reason() + ")", "ready_for_human", done.reason());
+        dev.oseer.approval.ApprovalStore store = new dev.oseer.approval.ApprovalStore(project);
+        dev.oseer.approval.HumanDecision pending = store.read("ord-1");
+        String live = new dev.oseer.git.GitRepository(project, new ProcessRunner())
+                .sourceFingerprint(String.valueOf(done.summaryReport().get("diff_base_commit")));
+        check.eq("the acceptance is bound to the live tree, not the earlier gate receipt",
+                live, pending.candidateFingerprint());
+        store.resolve("ord-1", pending.updatedAt().toString(), "accept", "tester", "");
+        new ProcessRunner().run(List.of("git", "checkout", "-q", "-b", "ordinary-repair"), project,
+                java.time.Duration.ofSeconds(60));
+        dev.oseer.run.LandCommand.Outcome planned = new dev.oseer.run.LandCommand(new ProcessRunner())
+                .run(new dev.oseer.run.LandCommand.Options(
+                        "ord-1", false, false, false, null, null, null, null, null), project);
+        check.eq("and landing the accepted tree plans (" + planned.code() + ")", "planned", planned.code());
+    }
+
     private void landChecks(Check check, Path sandbox, Path home, Path project, String runId)
             throws Exception {
         dev.oseer.run.LandCommand land = new dev.oseer.run.LandCommand(new ProcessRunner());
@@ -4873,6 +4909,40 @@ public final class TaskLoopTest implements Suite {
         check.that("and not a hard stop", routable.summaryReport().get("would_stop") == null);
         check.that("the resolution is carried on the summary",
                 routable.summaryReport().get("resolution") instanceof String resolution && !resolution.isBlank());
+
+        // The reviewer is pinned to the default writer's vendor. Live routing can still
+        // choose the other writer, so the dry run warns and the cast shows that pair.
+        TaskLoop.Outcome pinnedReader = new TaskLoop(new ProcessRunner())
+                .withTaskRouting((user, project, task, targets, progress) ->
+                        new dev.oseer.run.TaskRouting.Result(RunOverride.NONE, Map.of()))
+                .withOverride(RunOverride.fromArgs(new String[] {"--use", "review=loop-review"}))
+                .run(new ConfigLoader().load(thin, "hello"), UserConfig.load(home), "iu4", true);
+        check.eq("a pinned reviewer another writer can still serve is a warning",
+                "independent_review_unavailable", pinnedReader.summaryReport().get("routing_warning"));
+        check.that("and the pin does not become a hard stop",
+                pinnedReader.summaryReport().get("would_stop") == null);
+        List<Map<String, Object>> pinnedCast =
+                (List<Map<String, Object>>) pinnedReader.summaryReport().get("cast");
+        Map<String, Object> pinnedImplement = pinnedCast.stream()
+                .filter(row -> "implement".equals(row.get("stage"))).findFirst().orElseThrow();
+        Map<String, Object> pinnedReview = pinnedCast.stream()
+                .filter(row -> "review".equals(row.get("stage"))).findFirst().orElseThrow();
+        check.eq("the cast names the writer the pin can be paired with", "loop-impl-other",
+                pinnedImplement.get("profile"));
+        check.eq("and the pinned reviewer", "loop-review", pinnedReview.get("profile"));
+        check.that("the reviewer row resolved", pinnedReview.get("unresolved") == null);
+
+        // Pinning the same-vendor writer leaves the other writer unused. That pair cannot
+        // be routed, so the warning must not hide the stop.
+        TaskLoop.Outcome pinnedWriter = new TaskLoop(new ProcessRunner())
+                .withTaskRouting((user, project, task, targets, progress) ->
+                        new dev.oseer.run.TaskRouting.Result(RunOverride.NONE, Map.of()))
+                .withOverride(RunOverride.fromArgs(new String[] {"--use", "implement=loop-impl"}))
+                .run(new ConfigLoader().load(thin, "hello"), UserConfig.load(home), "iu5", true);
+        check.eq("an impossible pinned pair stops", "independent_review_unavailable",
+                pinnedWriter.summaryReport().get("would_stop"));
+        check.that("and live routing does not claim it can clear the pin",
+                pinnedWriter.summaryReport().get("routing_warning") == null);
         Files.deleteIfExists(home.resolve("settings.yaml"));
         policy(home, "loop-review", "loop-impl");
     }
@@ -7402,11 +7472,21 @@ public final class TaskLoopTest implements Suite {
                 !new dev.oseer.approval.ApprovalStore(build).read("bb-1").options().contains("advance-to-gates"));
 
         // The classifier itself: a mixed account, a red baseline, an empty tree.
-        // A green baseline with no recorded command is not coverage.
+        // A green baseline with no recorded command is not coverage. The failing command
+        // has to be the same command the baseline passed, not a shorter or longer filter.
+        String desk = "screen capture unavailable win32 error 6";
+        String deskFail = desk + " exit 1";
         Map<String, Object> green = Map.of("baseline_ok", true, "baseline_commands",
-                List.of("test -f src/result.txt", "screen capture"));
-        check.that("desktop only, green baseline, a change: environment",
-                TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: BitBlt Win32 error 6."), green, true) != null);
+                List.of("test -f src/result.txt", desk));
+        check.that("desktop only, with the baseline command identified: environment",
+                TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: Win32 error 6 invalid handle.",
+                        List.of(deskFail)), green, true) != null);
+        check.that("the same account with no failing command is not covered",
+                TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: Win32 error 6 invalid handle."),
+                        green, true) == null);
+        check.that("a BitBlt assertion mismatch is not environmental on its own",
+                TaskLoop.hostDesktopBlock(blocked("BitBlt failed: assertion mismatch",
+                        List.of(desk + " exit 1: assertion mismatch")), green, true) == null);
         check.that("a desktop failure next to an assertion failure is the work",
                 TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: BitBlt Win32 error 6. "
                         + "OrderTest failed: expected 3 but was 2."), green, true) == null);
@@ -7435,17 +7515,18 @@ public final class TaskLoopTest implements Suite {
                 TaskLoop.hostDesktopBlock(blocked("Screenshot test failed: pixel mismatch"), green, true) == null);
         check.that("screen capture that is unavailable names the environment",
                 TaskLoop.hostDesktopBlock(blocked(
-                        "Screen capture unavailable: the check could not run."), green, true) != null);
+                        "Screen capture unavailable: the check could not run.", List.of(deskFail)),
+                        green, true) != null);
         check.that("a failing command that is not a desktop cause vetoes the desktop summary",
                 TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: BitBlt Win32 error 6.",
                         List.of("OrderTest failed: expected 3")), green, true) == null);
         check.that("a command with no failure word does not veto a desktop cause",
-                TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: BitBlt Win32 error 6.",
-                        List.of("git status")), green, true) != null);
+                TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: Win32 error 6 invalid handle.",
+                        List.of(deskFail, "git status")), green, true) != null);
         check.that("a commands_run entry that is itself the desktop failure still classifies",
                 TaskLoop.hostDesktopBlock(blocked(
                         "Created src/result.txt. 41 tests passed, 0 failed.",
-                        List.of("Screen capture unavailable: BitBlt returned Win32 error 6")),
+                        List.of(deskFail)),
                         green, true) != null);
         check.that("exit 1 in commands_run vetoes beside a desktop summary",
                 TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: BitBlt Win32 error 6.",
@@ -7466,8 +7547,17 @@ public final class TaskLoopTest implements Suite {
                 TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: BitBlt Win32 error 6.",
                         List.of("assertion in OrderTest")), green, true) == null);
         check.that("exit 0 does not veto a desktop cause",
-                TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: BitBlt Win32 error 6.",
-                        List.of("dotnet test (exit 0)")), green, true) != null);
+                TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: Win32 error 6 invalid handle.",
+                        List.of(deskFail, "dotnet test (exit 0)")), green, true) != null);
+        check.that("commands that differ only by filter are not the same baseline row",
+                TaskLoop.hostDesktopBlock(blocked("screen capture unavailable, Win32 error 6",
+                        List.of("dotnet test --filter B exit 1: screen capture unavailable Win32 error 6")),
+                        Map.of("baseline_ok", true, "baseline_commands",
+                                List.of("dotnet test --filter A")), true) == null);
+        check.that("an unrelated baseline command does not cover the failing check",
+                TaskLoop.hostDesktopBlock(blocked("screen capture unavailable, Win32 error 6",
+                        List.of(deskFail)),
+                        Map.of("baseline_ok", true, "baseline_commands", List.of("make lint")), true) == null);
         Map<String, Object> eslintOnly = Map.of("baseline_ok", true, "baseline_commands", List.of("eslint"));
         check.that("a desktop command the baseline did not run is not covered",
                 TaskLoop.hostDesktopBlock(blocked("Created src/result.txt.",
@@ -7476,7 +7566,7 @@ public final class TaskLoopTest implements Suite {
         Map<String, Object> ranDotnet = Map.of("baseline_ok", true, "baseline_commands", List.of("dotnet test"));
         check.that("the same command classifies when the baseline ran it",
                 TaskLoop.hostDesktopBlock(blocked("Created src/result.txt.",
-                        List.of("dotnet test (exit 1): BitBlt returned Win32 error 6")),
+                        List.of("dotnet test (exit 1): screen capture unavailable, Win32 error 6")),
                         ranDotnet, true) != null);
         check.that("a baseline with no commands fails closed",
                 TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: BitBlt Win32 error 6."),
@@ -8064,11 +8154,14 @@ public final class TaskLoopTest implements Suite {
                 Path.of(String.valueOf(finalGate.get("report")))));
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> commands = (List<Map<String, Object>>) gateReport.get("commands");
-        check.eq("the final gate runs both baseline and focused task checks", 2, commands.size());
+        check.eq("the final gate runs health, the screen-capture baseline, and the task check",
+                3, commands.size());
         check.contains("the baseline command remains first after the agent changed the tree",
                 String.valueOf(commands.get(0).get("command")), "health.txt");
-        check.contains("and the task check follows it", String.valueOf(commands.get(1).get("command")),
-                "result.txt");
+        check.contains("the screen-capture baseline is the command a desktop stop must match",
+                String.valueOf(commands.get(1).get("command")), "screen-capture-ok");
+        check.contains("and the task check follows the baseline commands",
+                String.valueOf(commands.get(2).get("command")), "result.txt");
 
         dev.oseer.approval.ApprovalStore approvals =
                 new dev.oseer.approval.ApprovalStore(green);
@@ -8600,7 +8693,7 @@ public final class TaskLoopTest implements Suite {
                 project: %s
                 base_ref: HEAD
                 checks:
-                  health: [%s]
+                  health: [%s, "echo screen-capture-ok"]
                   task: [%s]
                 scopes:
                   app: ["src"]

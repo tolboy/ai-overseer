@@ -1,6 +1,7 @@
 package dev.oseer.config;
 
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * One developer resolver for a saved profile and for a per-run model override.
@@ -39,8 +40,10 @@ public final class ModelDeveloper {
      *
      * A reader ({@code read_only}) is refused unless both developers are proven and they
      * match: an unknown vendor or an unknown id would otherwise be labelled independent.
-     * A writer is refused only when both are proven and they differ. An unknown writer
-     * model does not invent a conflict.
+     * A writer is refused when both are proven and they differ, and also when the profile
+     * vendor is generic (local, ollama, openrouter, custom) and the override does not prove
+     * a developer. A proven override on that generic profile is allowed and recorded as the
+     * model developer, not as the generic vendor.
      */
     public static String overrideProblem(Profile profile, String model) {
         if (profile == null || model == null) return null;
@@ -56,7 +59,43 @@ public final class ModelDeveloper {
                     + " on profile " + profile.name()
                     + ", so a reviewer override is refused";
         }
+        if (!profile.readOnly() && genericVendor(profile.modelVendor()) && modelDeveloper == null) {
+            return "the model developer cannot be proven for " + model
+                    + " on profile " + profile.name()
+                    + ", so a writer override on a generic vendor is refused";
+        }
         return null;
+    }
+
+    /**
+     * Record the developer of a writer model override on the attempt row.
+     * A proven id replaces the saved vendor. An id that proves nothing drops the vendor
+     * and marks the attempt unproven so the writer set cannot be treated as known.
+     * A dispatch that did not override the model keeps the saved vendor.
+     */
+    public static void applyWriterDeveloper(Map<String, Object> attempt, String savedModel,
+                                            String dispatchedModel, String savedVendor) {
+        if (attempt == null) return;
+        boolean override = dispatchedModel != null && !dispatchedModel.equals(savedModel);
+        if (!override) return;
+        String developer = of(dispatchedModel);
+        if (developer != null) {
+            attempt.put("vendor", developer);
+            attempt.remove("developer_unproven");
+        } else {
+            attempt.remove("vendor");
+            attempt.put("developer_unproven", true);
+        }
+    }
+
+    /** A profile vendor that does not itself prove who built the model. */
+    public static boolean genericVendor(String vendor) {
+        if (vendor == null || vendor.isBlank()) return false;
+        String id = vendor.trim().toLowerCase(Locale.ROOT);
+        return switch (id) {
+            case "local", "ollama", "openrouter", "custom" -> true;
+            default -> false;
+        };
     }
 
     /**
@@ -65,17 +104,9 @@ public final class ModelDeveloper {
      */
     public static String known(String raw) {
         if (raw == null || raw.isBlank()) return null;
-        String id = raw.trim().toLowerCase(Locale.ROOT);
-        if ("antigravity".equals(id) || "agy".equals(id)) return "google";
-        if ("zhipu".equals(id)) return "z-ai";
-        if ("llama".equals(id)) return "meta-llama";
-        if ("mistral".equals(id)) return "mistralai";
-        String canonical = Profile.canonicalVendor(id);
+        String canonical = Profile.canonicalVendor(raw.trim().toLowerCase(Locale.ROOT));
         if (canonical == null) return null;
         canonical = canonical.toLowerCase(Locale.ROOT);
-        if ("zhipu".equals(canonical)) return "z-ai";
-        if ("llama".equals(canonical)) return "meta-llama";
-        if ("mistral".equals(canonical)) return "mistralai";
         return switch (canonical) {
             case "openai", "anthropic", "x-ai", "google", "deepseek", "z-ai",
                     "minimax", "qwen", "meta-llama", "mistralai" -> canonical;
@@ -89,9 +120,38 @@ public final class ModelDeveloper {
         return "openrouter".equals(id) || "proxy".equals(id) || "models".equals(id);
     }
 
+    /**
+     * Product ids that do not carry a version digit but are still a first-party model.
+     * Unknown namespaces stay null so a reviewer cannot be credited with a guessed developer.
+     */
+    private static String firstPartyProduct(String id) {
+        if (id.startsWith("grok-code-fast")) return "x-ai";
+        if (id.equals("deepseek-chat") || id.equals("deepseek-reasoner") || id.equals("deepseek-coder")
+                || id.startsWith("deepseek-chat-") || id.startsWith("deepseek-reasoner-")
+                || id.startsWith("deepseek-coder-")) {
+            return "deepseek";
+        }
+        if (id.equals("gemini-pro") || id.equals("gemini-flash")
+                || id.startsWith("gemini-pro-") || id.startsWith("gemini-flash-")
+                || id.startsWith("gemini-exp-")) {
+            return "google";
+        }
+        if (id.equals("codex-mini") || id.startsWith("codex-mini-")) return "openai";
+        if (id.equals("qwen-plus") || id.equals("qwen-max") || id.equals("qwen-turbo") || id.equals("qwen-coder")
+                || id.startsWith("qwen-plus-") || id.startsWith("qwen-max-")
+                || id.startsWith("qwen-turbo-") || id.startsWith("qwen-coder-")) {
+            return "qwen";
+        }
+        if (id.equals("glm") || id.startsWith("glm-")) return "z-ai";
+        if (id.equals("minimax") || id.startsWith("minimax-")) return "minimax";
+        return null;
+    }
+
     /** Unqualified leaf. Open weights ({@code gpt-oss}) are not OpenAI. */
     private static String developerOfLeaf(String id) {
         if (id.startsWith("gpt-oss")) return null;
+        String product = firstPartyProduct(id);
+        if (product != null) return product;
         if (claudeFamily(id)) return "anthropic";
         if (versioned(id, "gpt") || id.matches("o\\d.*")) return "openai";
         if (versioned(id, "gemini")) return "google";

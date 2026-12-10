@@ -186,7 +186,10 @@ public final class VendorSettingsService {
                 catalog = VendorCatalogLoader.unavailable("catalog_unavailable");
             }
             Map<String, Object> merged = mergeRefreshedCatalog(vendor, catalog);
-            if ("available".equals(merged.get("status")) && !Boolean.TRUE.equals(merged.get("stale"))) {
+            // A CLI cache or cli_metadata query is advisory. Only a live remote list
+            // may later block a saved model that the list does not contain.
+            if ("available".equals(merged.get("status")) && !Boolean.TRUE.equals(merged.get("stale"))
+                    && "remote_metadata".equals(String.valueOf(merged.get("refresh_mode")))) {
                 refreshedLive.add(vendor.id());
             } else {
                 refreshedLive.remove(vendor.id());
@@ -321,7 +324,15 @@ public final class VendorSettingsService {
             catalog = VendorCatalogLoader.unavailable("catalog_not_loaded");
         }
         catalog = VendorCatalogLoader.catalogView(catalog, vendor);
-        if (refreshedLive.contains(vendor.id())) catalog.put("refreshed_live", true);
+        // The in-memory flag is not enough: the row on disk must still be that remote
+        // refresh and must still match this vendor's configuration stamp.
+        if (refreshedLive.contains(vendor.id())
+                && "remote_metadata".equals(String.valueOf(catalog.get("refresh_mode")))
+                && "available".equals(catalog.get("status"))
+                && !Boolean.TRUE.equals(catalog.get("stale"))
+                && Objects.equals(catalog.get("configuration"), configStamp)) {
+            catalog.put("refreshed_live", true);
+        }
         row.put("catalog", catalog);
 
         Map<String, Map<String, Object>> models = new LinkedHashMap<>();
@@ -353,8 +364,8 @@ public final class VendorSettingsService {
         boolean known = "available".equals(catalog.get("status"))
                 && !Boolean.TRUE.equals(catalog.get("stale"))
                 && Boolean.TRUE.equals(catalog.get("refreshed_live"))
-                && ("current".equals(catalog.get("freshness"))
-                        || "cli_metadata".equals(catalog.get("refresh_mode")));
+                && "current".equals(catalog.get("freshness"))
+                && "remote_metadata".equals(catalog.get("refresh_mode"));
         for (Map.Entry<String, Map<String, Object>> entry : models.entrySet()) {
             Map<String, Object> item = new LinkedHashMap<>(entry.getValue());
             boolean listed = "catalog".equals(item.get("origin"));

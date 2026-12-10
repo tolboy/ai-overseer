@@ -110,7 +110,8 @@ final class KeptWriterTree {
         for (Workflow.Stage stage : workflow.stages()) {
             if (stage.kind() != Workflow.Kind.ROLE || !"implementer".equals(stage.role())) continue;
             if (WorkflowAdmission.skipReason(stage, user, task, reviewByRisk) != null) continue;
-            if (!dispatched(steps, stage.name(), planned)) {
+            boolean stopped = stage == writer || stage.name().equals(writer.name());
+            if (!dispatched(steps, stage.name(), planned, !stopped)) {
                 return "writer work remains on the run this decision keeps";
             }
             if (stage == writer || stage.name().equals(writer.name())) {
@@ -129,24 +130,48 @@ final class KeptWriterTree {
      * Every planned subtask of {@code stage} was dispatched, and no earlier one failed.
      * A repair row (no subtask index) is not a dispatch of the missing subtask.
      * With no subtasks, one non-repair receipt for the stage is enough.
+     * The stopped writer may end on a blocked receipt. Earlier writers must be ok.
      */
     static boolean dispatched(List<Map<String, Object>> steps, String stage, int planned) {
+        return dispatched(steps, stage, planned, false);
+    }
+
+    /**
+     * {@code requireAllOk} is for an earlier implementer: every counted receipt must be
+     * {@code ok:true}. The stopped writer passes false so its own blocked receipt still
+     * counts. A reviewer row that reused the stage name does not count, and neither does
+     * a reused, kept, dry-run, or repair row.
+     */
+    static boolean dispatched(List<Map<String, Object>> steps, String stage, int planned,
+                              boolean requireAllOk) {
         List<Map<String, Object>> receipts = new ArrayList<>();
         if (steps != null) {
             for (Map<String, Object> step : steps) {
-                if (!stage.equals(step.get("stage")) || repair(step)) continue;
+                if (!stage.equals(step.get("stage")) || repair(step) || !implementerReceipt(step)
+                        || notADispatch(step)) {
+                    continue;
+                }
                 receipts.add(step);
             }
         }
-        if (planned <= 0) return !receipts.isEmpty();
+        if (planned <= 0) {
+            if (receipts.isEmpty()) return false;
+            if (!requireAllOk) return true;
+            for (Map<String, Object> row : receipts) {
+                if (Boolean.TRUE.equals(row.get("ok"))) return true;
+            }
+            return false;
+        }
         boolean[] seen = new boolean[planned];
         for (Map<String, Object> row : receipts) {
             if (!(row.get("subtask_index") instanceof Number index)) return false;
             long number = index.longValue();
             long total = row.get("subtasks_total") instanceof Number declared ? declared.longValue() : -1L;
             if (total != planned || number < 1 || number > planned) return false;
+            boolean ok = Boolean.TRUE.equals(row.get("ok"));
+            if (requireAllOk && !ok) return false;
             // The failure that stops the writer has to be the last planned subtask.
-            if (number < planned && !Boolean.TRUE.equals(row.get("ok"))) return false;
+            if (number < planned && !ok) return false;
             seen[(int) number - 1] = true;
         }
         for (boolean present : seen) {
@@ -182,6 +207,20 @@ final class KeptWriterTree {
             if (stage.kind() == Workflow.Kind.ROLE && role.equals(stage.role())) return stage;
         }
         return null;
+    }
+
+    private static boolean implementerReceipt(Map<String, Object> step) {
+        Object role = step.get("step");
+        if (role == null) role = step.get("role");
+        return "implementer".equals(String.valueOf(role));
+    }
+
+    /** Reused, kept, and dry-run rows are not a dispatch of this run's writer. */
+    private static boolean notADispatch(Map<String, Object> step) {
+        if (Boolean.TRUE.equals(step.get("dry_run"))) return true;
+        if (Boolean.TRUE.equals(step.get("reused")) || step.get("reused_from") != null) return true;
+        if (Boolean.TRUE.equals(step.get("kept")) || step.get("kept_from_run") != null) return true;
+        return "writer_tree_kept".equals(step.get("code"));
     }
 
     private static boolean repair(Map<String, Object> step) {

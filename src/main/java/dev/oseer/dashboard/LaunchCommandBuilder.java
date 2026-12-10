@@ -79,7 +79,7 @@ final class LaunchCommandBuilder {
         } else {
             throw new RunLauncher.Refused(400, "kind_invalid", "kind must be do or run");
         }
-        argv.addAll(overrides(params, admittedStages(home)));
+        argv.addAll(overrides(params, admittedStages(home, "do".equals(kind))));
         if (flag(params, "no_orca_gate")) argv.add("--no-orca-gate");
         argv.addAll(List.of("--no-wait-for-gate", "--no-decision-page", "--run-id", runId));
         return new PreviewCommand(argv, goalFile, goalText, label, draftedTask);
@@ -136,7 +136,7 @@ final class LaunchCommandBuilder {
         if (continues) {
             Map<String, Object> params = Maps.copyMap(payload.get("params"));
             approve.add("--start-unless-waiting");
-            List<String> stageOverrides = overrides(params, admittedStages(home));
+            List<String> stageOverrides = overrides(params, admittedStages(home, "replan".equals(decision)));
             requiresUnsupervised = !stageOverrides.isEmpty();
             if (flag(params, "no_orca_gate")) stageOverrides.add("--no-orca-gate");
             approve.addAll(stageOverrides);
@@ -169,6 +169,14 @@ final class LaunchCommandBuilder {
      * built-in names would admit a stage the broken file never declared.
      */
     static Set<String> admittedStages(Path home) throws RunLauncher.Refused {
+        return admittedStages(home, false);
+    }
+
+    /**
+     * Bootstrap names are admitted only when this command can run preparation.
+     * A workflow role stage that happens to use the same name stays admitted.
+     */
+    static Set<String> admittedStages(Path home, boolean prepare) throws RunLauncher.Refused {
         UserConfig user;
         try {
             user = home == null ? null : UserConfig.load(home);
@@ -188,8 +196,10 @@ final class LaunchCommandBuilder {
                 if (stage.name() != null && !stage.name().isBlank()) names.add(stage.name());
             }
         }
-        names.add(Preparation.STAGE_PREPARE);
-        if (Preparation.reviewsPlans(user)) names.add(Preparation.STAGE_PLAN_REVIEW);
+        if (prepare) {
+            names.add(Preparation.STAGE_PREPARE);
+            if (Preparation.reviewsPlans(user)) names.add(Preparation.STAGE_PLAN_REVIEW);
+        }
         return names;
     }
 

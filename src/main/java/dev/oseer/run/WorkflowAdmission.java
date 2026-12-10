@@ -95,36 +95,142 @@ final class WorkflowAdmission {
     }
 
     /**
-     * Whether a later live routing pass could pair some verified writer with a verified
-     * reader from another developer. The default roster's independence gap is then a
-     * warning: the dry run has not proved the run is impossible.
+     * Whether live routing could still pair an admissible writer with a reader, using the
+     * same pin and candidate rules as dispatch and without calling a model or a readiness check.
+     *
+     * A vendor that merely exists on the roster is not enough. A pinned writer cannot be
+     * swapped, and a pinned reader has to accept the writers that assignment leaves. When
+     * no such assignment exists the independence gap is a real stop.
      */
-    static boolean routingCanResolveReaderGap(Workflow workflow, UserConfig user,
-                                               TaskSpec.ResolvedTask task, boolean reviewByRisk) {
-        if (workflow == null || user == null || user.policy() == null || task == null) return false;
-        Set<String> writers = new LinkedHashSet<>();
-        Set<String> readers = new LinkedHashSet<>();
+    static boolean routingCanResolveReaderGap(Path root, Workflow workflow, UserConfig user,
+                                               TaskSpec.ResolvedTask task, boolean reviewByRisk,
+                                               RoleRunner roles, RunOverride overlay) {
+        return routableAssignment(root, workflow, user, task, reviewByRisk, roles, overlay) != null;
+    }
+
+    /**
+     * One writer profile per stage that lets every active reader resolve, or null when no
+     * combination admitted by the router does. The default roster choice is tried first.
+     * Pins and an Orca host fix that stage to the profile peek would dispatch.
+     */
+    static Map<String, String> routableAssignment(Path root, Workflow workflow, UserConfig user,
+                                                   TaskSpec.ResolvedTask task, boolean reviewByRisk,
+                                                   RoleRunner roles, RunOverride overlay) {
+        if (root == null || workflow == null || user == null || user.policy() == null
+                || task == null || roles == null) return null;
+        RunOverride applied = overlay == null ? RunOverride.NONE : overlay;
+        List<Workflow.Stage> active = new ArrayList<>();
         for (Workflow.Stage stage : workflow.stages()) {
             if (stage.kind() != Workflow.Kind.ROLE) continue;
             if (skipReason(stage, user, task, reviewByRisk) != null) continue;
-            Policy.RoleSpec spec = user.policy().roles().get(stage.role());
-            if (spec == null) continue;
-            boolean reader = judgesCandidate(stage, task);
-            for (String name : spec.profiles()) {
-                Profile profile = user.profiles().get(name);
-                if (profile == null || !profile.verified() || !stage.role().equals(profile.role())) continue;
-                String vendor = profile.independenceVendor();
-                if (vendor == null || vendor.isBlank()) continue;
-                if (reader) readers.add(vendor);
-                else if (!profile.readOnly()) writers.add(vendor);
-            }
+            active.add(stage);
         }
-        for (String writer : writers) {
-            for (String reader : readers) {
-                if (!writer.equals(reader)) return true;
-            }
+        Map<String, String> found = searchAssignment(0, active, initialPreviewWriters(task),
+                new LinkedHashMap<>(), root, workflow, user, task, roles, applied);
+        return found == null ? null : Map.copyOf(found);
+    }
+
+    private static Map<String, String> searchAssignment(int index, List<Workflow.Stage> stages,
+                                                         RoleResolver.Writers written,
+                                                         Map<String, String> choices,
+                                                         Path root, Workflow workflow, UserConfig user,
+                                                         TaskSpec.ResolvedTask task, RoleRunner roles,
+                                                         RunOverride overlay) {
+        if (index >= stages.size()) return choices;
+        Workflow.Stage stage = stages.get(index);
+        if (judgesCandidate(stage, task)) {
+            if (!readerFits(root, workflow, user, stage, written, roles, overlay)) return null;
+            return searchAssignment(index + 1, stages, written, choices, root, workflow, user,
+                    task, roles, overlay);
+        }
+        boolean fixed = writerFixed(stage, roles, overlay);
+        List<Profile> pool = writerPool(root, workflow, user, stage, roles, overlay, fixed);
+        if (pool.isEmpty()) {
+            // A pin that names nobody cannot be routed around. An unfilled writer is the
+            // same hole the default preview already reports, and it does not by itself
+            // prove the readers are impossible.
+            return fixed ? null : searchAssignment(index + 1, stages, written, choices,
+                    root, workflow, user, task, roles, overlay);
+        }
+        for (Profile profile : pool) {
+            Map<String, String> next = new LinkedHashMap<>(choices);
+            next.put(stage.name(), profile.name());
+            Map<String, String> found = searchAssignment(index + 1, stages,
+                    withPreviewWriter(written, profile), next, root, workflow, user, task,
+                    roles, overlay);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private static boolean writerFixed(Workflow.Stage stage, RoleRunner roles, RunOverride overlay) {
+        return roles.pinnedForRouting(stage.name(), stage.role()) || overlay.hostedOnOrca(stage.name());
+    }
+
+    /** Admissible writers for one stage, default peek first. Empty when the pin cannot run. */
+    private static List<Profile> writerPool(Path root, Workflow workflow, UserConfig user,
+                                             Workflow.Stage stage, RoleRunner roles,
+                                             RunOverride overlay, boolean fixed) {
+        int position = workflow.rotationPositionOf(stage);
+        if (fixed) {
+            Profile pinned = admitted(root, user, stage, RoleResolver.Writers.NONE, roles, overlay, position);
+            return pinned == null || pinned.readOnly() ? List.of() : List.of(pinned);
+        }
+        List<Profile> pool = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        Policy.RoleSpec spec = user.policy().roles().get(stage.role());
+        for (RoleResolver.Candidate candidate : roles.routingCandidates(
+                user, stage.role(), RoleResolver.Writers.NONE)) {
+            if (!candidate.eligible()) continue;
+            Profile profile = user.profiles().get(candidate.profile());
+            if (profile == null || profile.readOnly()) continue;
+            if (overlay.problem(stage.name(), profile, user.profiles(), user) != null) continue;
+            Profile effective = overlay.adapt(stage.name(), profile, user.profiles());
+            if (effective == null || effective.readOnly() || !seen.add(effective.name())) continue;
+            pool.add(effective);
+        }
+        Profile preferred = admitted(root, user, stage, RoleResolver.Writers.NONE, roles, overlay, position);
+        if (preferred != null && !preferred.readOnly()) {
+            pool.removeIf(profile -> profile.name().equals(preferred.name()));
+            pool.add(0, preferred);
+        }
+        if (spec == null || pool.size() < 2) return pool;
+        List<Profile> starters = new ArrayList<>();
+        List<Profile> standby = new ArrayList<>();
+        for (Profile profile : pool) {
+            if (spec.standby(profile.name())) standby.add(profile);
+            else starters.add(profile);
+        }
+        if (starters.isEmpty()) return pool;
+        starters.addAll(standby);
+        return starters;
+    }
+
+    private static boolean readerFits(Path root, Workflow workflow, UserConfig user,
+                                       Workflow.Stage stage, RoleResolver.Writers written,
+                                       RoleRunner roles, RunOverride overlay) {
+        int position = workflow.rotationPositionOf(stage);
+        if (writerFixed(stage, roles, overlay)) {
+            return admitted(root, user, stage, written, roles, overlay, position) != null;
+        }
+        for (RoleResolver.Candidate candidate : roles.routingCandidates(user, stage.role(), written)) {
+            if (!candidate.eligible()) continue;
+            Profile profile = user.profiles().get(candidate.profile());
+            if (profile == null) continue;
+            if (overlay.problem(stage.name(), profile, user.profiles(), user) != null) continue;
+            return true;
         }
         return false;
+    }
+
+    /** Peek plus the overlay delivery check. Null when the roster or the overlay refuses. */
+    private static Profile admitted(Path root, UserConfig user, Workflow.Stage stage,
+                                     RoleResolver.Writers writers, RoleRunner roles,
+                                     RunOverride overlay, int position) {
+        Profile peeked = roles.peek(root, user, stage.name(), stage.role(), writers, position);
+        if (peeked == null) return null;
+        if (overlay.problem(stage.name(), peeked, user.profiles(), user) != null) return null;
+        return peeked;
     }
 
     static boolean allowsSameVendorPeer(TaskSpec.ResolvedTask task) {

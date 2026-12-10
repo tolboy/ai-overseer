@@ -18,6 +18,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Phase 1: the run board is the default screen; Next run and the language switch are gone. */
 public final class PipelineBoardPageTest implements Suite {
@@ -60,6 +61,12 @@ public final class PipelineBoardPageTest implements Suite {
                     "prior.orderEdited");
             check.contains("a changed lineup drops the current preview", PipelineBoardUi.SCRIPT,
                     "if(lineupMoved){state.preview=null;invalidate()}");
+            check.contains("reload compares the previous stage with the choice then in force",
+                    PipelineBoardUi.SCRIPT, "effectLine(previousStage,prior)");
+            check.that("reset does not depend on a cached lineup",
+                    !PipelineBoardUi.SCRIPT.contains("chosen.lineup") && !PipelineBoardUi.SCRIPT.contains(".lineup="));
+            check.contains("a skipped cast row is neutral", PipelineBoardUi.SCRIPT,
+                    "r.skipped?el('td','b-cap','skipped')");
             check.contains("an explicit model equal to the saved default is dropped", PipelineBoardUi.SCRIPT,
                     "slot.can_set_model&&prior.model[p]!==(slot.model||'')");
             check.contains("an explicit effort equal to the saved default is dropped", PipelineBoardUi.SCRIPT,
@@ -149,7 +156,7 @@ public final class PipelineBoardPageTest implements Suite {
                             "candidates", List.of(Map.of("profile", "claude-review", "verified", true, "eligible", true))))),
                     Map.of("vendors", List.of(Map.of("id", "claude", "catalog", Map.of(
                             "status", "available", "freshness", "current", "stale", false,
-                            "refreshed_live", true,
+                            "refresh_mode", "remote_metadata", "refreshed_live", true,
                             "models", List.of(Map.of("id", "sonnet", "label", "Sonnet"))))),
                             "profiles", List.of(Map.of("name", "claude-review", "vendor_id", "claude"))),
                     reloaded);
@@ -162,13 +169,14 @@ public final class PipelineBoardPageTest implements Suite {
                             "candidates", List.of(Map.of("profile", "claude-review", "verified", true, "eligible", true))))),
                     Map.of("vendors", List.of(Map.of("id", "claude", "catalog", Map.of(
                             "status", "available", "freshness", "current", "stale", false,
-                            "refresh_mode", "cli_metadata",
+                            "refresh_mode", "cli_metadata", "refreshed_live", true,
                             "models", List.of(Map.of("id", "sonnet", "label", "Sonnet"))))),
                             "profiles", List.of(Map.of("name", "claude-review", "vendor_id", "claude"))),
                     reloaded);
             Map<String, Object> advisorySlot = slot(advisory, "review", "claude-review");
             check.eq("a cli_metadata snapshot is not an authoritative miss", false,
                     advisorySlot.get("model_stale"));
+            check.eq("and the badge stays cached", "cached", advisorySlot.get("catalog"));
             check.eq("and it stays a hint", "saved model is not in this advisory list",
                     advisorySlot.get("model_hint"));
             Map<String, Object> cached = PipelineView.of(Map.of("stages", List.of(Map.of(
@@ -257,6 +265,51 @@ public final class PipelineBoardPageTest implements Suite {
             check.eq("and the board calls that list cached", "cached", persistedSlot.get("catalog"));
             check.eq("with an advisory hint", "saved model is not in this advisory list",
                     persistedSlot.get("model_hint"));
+
+            Files.writeString(home.resolve("profiles/grok-writer.yaml"), """
+                    version: 1
+                    profile: grok-writer
+                    role: implementer
+                    vendor: x-ai
+                    command: grok
+                    runner: direct
+                    read_only: false
+                    model: grok-code-fast-1
+                    args: ["--model", "{{model}}"]
+                    limits: { wall_clock_minutes: 5 }
+                    """);
+            Path cliHome = Files.createTempDirectory("oseer-board-cli-");
+            Files.createDirectories(cliHome.resolve(".grok"));
+            Files.writeString(cliHome.resolve(".grok/models_cache.json"), Json.write(Map.of(
+                    "fetched_at", Instant.now().toString(),
+                    "models", Map.of("other", Map.of("info", Map.of(
+                            "id", "grok-other", "name", "Other", "hidden", false))))));
+            VendorSettingsService grok = new VendorSettingsService(home, project, name -> null,
+                    new ModelCheck(new ProcessRunner()), cliHome,
+                    (cli, executable, proj, root) -> new VendorSettingsService.CliCatalogResult(
+                            List.of(Map.of("model", "grok-other", "displayName", "Other")),
+                            "fixture", Instant.now().toString(), "unknown"));
+            UserConfig grokUser = UserConfig.load(home);
+            String grokVendor = VendorSettingsService.displayVendorId(grokUser.profiles().get("grok-writer"));
+            grok.refresh(Set.of(grokVendor));
+            Map<String, Object> grokListed = grok.list();
+            Map<String, Object> grokCard = ((List<Map<String, Object>>) grokListed.get("vendors")).stream()
+                    .filter(row -> grokVendor.equals(row.get("id"))).findFirst().orElseThrow();
+            Map<?, ?> grokCatalog = (Map<?, ?>) grokCard.get("catalog");
+            check.eq("the Grok cache loaded as an available list", "available", grokCatalog.get("status"));
+            check.eq("and the loader calls that list CLI metadata", "cli_metadata", grokCatalog.get("refresh_mode"));
+            check.that("a Grok CLI refresh is not a live remote catalog",
+                    !Boolean.TRUE.equals(grokCatalog.get("refreshed_live")));
+            Map<String, Object> grokView = PipelineView.of(Map.of("stages", List.of(Map.of(
+                            "stage", "implement", "kind", "role", "would_run", "grok-writer",
+                            "candidates", List.of(Map.of("profile", "grok-writer", "verified", true, "eligible", true))))),
+                    Map.of("vendors", grokListed.get("vendors"),
+                            "profiles", List.of(Map.of("name", "grok-writer", "vendor_id", grokVendor))),
+                    grokUser);
+            Map<String, Object> grokSlot = slot(grokView, "implement", "grok-writer");
+            check.eq("the Grok slot can still change its model", true, grokSlot.get("can_set_model"));
+            check.eq("a valid model missing from the Grok cache is not stale", false, grokSlot.get("model_stale"));
+            check.eq("and the Grok list stays cached", "cached", grokSlot.get("catalog"));
         }
     }
 
