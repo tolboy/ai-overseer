@@ -20,6 +20,17 @@ import java.util.Set;
 public final class RuntimeTest implements Suite {
     @Override public String name() { return "runtime"; }
 
+    private static void checkWindowsBlockedWrite(Check check, GateRunner.Outcome outcome,
+                                                 Path source, String originalSource) throws Exception {
+        // Without unix:ctime the guard holds source read-only. The shell fails
+        // before it can change the bytes, so there is no post-write drift to report.
+        check.that("a blocked source write cannot pass the gate", !outcome.ok());
+        check.eq("a blocked Windows source write reports command failure", "command_failed", outcome.code());
+        check.eq("the Windows gate protected the source bytes", originalSource, Files.readString(source));
+        check.eq("the Windows gate restored the DOS read-only attribute", false,
+                Files.getAttribute(source, "dos:readonly"));
+    }
+
     @Override public void run(Check check) throws Exception {
         ProcessRunner runner = new ProcessRunner();
         ProcessRunner.Result captured = runner.run(shell("echo hello"), Path.of("."), Duration.ofSeconds(10), 1024);
@@ -138,15 +149,179 @@ public final class RuntimeTest implements Suite {
                 GateRunner.Outcome mutatingBaseline = new GateRunner(runner).runBaseline(
                         new ConfigLoader().load(repository, "smoke"),
                         "test-mutating-baseline", null, null);
-                check.eq("a baseline command may not alter even in-scope project source",
-                        "baseline_mutated_source", mutatingBaseline.code());
+                if (dev.oseer.core.Platform.isWindows()) {
+                    checkWindowsBlockedWrite(check, mutatingBaseline, source, originalSource);
+                } else {
+                    check.eq("a baseline command may not alter even in-scope project source",
+                            "baseline_mutated_source", mutatingBaseline.code());
+                }
                 check.that("the mutating baseline still leaves a failure report",
                         Files.isRegularFile(mutatingBaseline.report()));
             } finally {
                 Files.writeString(source, originalSource);
                 Files.writeString(projectContract, originalContract);
             }
+            try {
+                Files.writeString(projectContract, originalContract.replace(
+                        "\"echo gate-ok\"",
+                        "\"echo gate-mutated >> src/value.txt\""));
+                GateRunner.Outcome mutatingAcceptance = new GateRunner(runner).run(
+                        new ConfigLoader().load(repository, "smoke"),
+                        "test-mutating-acceptance", null, null);
+                if (dev.oseer.core.Platform.isWindows()) {
+                    checkWindowsBlockedWrite(check, mutatingAcceptance, source, originalSource);
+                } else {
+                    check.eq("an acceptance command that rewrites source is not a receipt",
+                            "acceptance_mutated_source", mutatingAcceptance.code());
+                    check.that("the receipt names both source fingerprints",
+                            mutatingAcceptance.data().get("source_fingerprint_before") != null
+                                    && mutatingAcceptance.data().get("source_fingerprint_after") != null
+                                    && !mutatingAcceptance.data().get("source_fingerprint_before")
+                                            .equals(mutatingAcceptance.data().get("source_fingerprint_after")));
+                }
+            } finally {
+                Files.writeString(source, originalSource);
+                Files.writeString(projectContract, originalContract);
+            }
+            try {
+                Files.writeString(projectContract, originalContract.replace(
+                        "\"echo gate-ok\"",
+                        "\"echo rewritten > src/value.txt && git checkout -- src/value.txt\""));
+                GateRunner.Outcome restored = new GateRunner(runner).run(
+                        new ConfigLoader().load(repository, "smoke"),
+                        "test-restored-acceptance", null, null);
+                if (dev.oseer.core.Platform.isWindows()) {
+                    checkWindowsBlockedWrite(check, restored, source, originalSource);
+                } else {
+                    check.eq("a check that rewrites source and restores it earns no receipt",
+                            "acceptance_mutated_source", restored.code());
+                    check.that("the restored bytes are still named as drift",
+                            restored.data().get("source_stamp_drift") != null);
+                }
+            } finally {
+                Files.writeString(source, originalSource);
+                Files.writeString(projectContract, originalContract);
+            }
+            if (!dev.oseer.core.Platform.isWindows()) {
+                Path backup = Files.createTempFile("oseer-mtime-ref-", ".txt");
+                try {
+                    // Rewrite in-place, restore original bytes, and preserve mtime via touch -r.
+                    String cmd = "cp -p src/value.txt '" + backup + "' && "
+                            + "echo rewritten > src/value.txt && "
+                            + "cat '" + backup + "' > src/value.txt && "
+                            + "touch -r '" + backup + "' src/value.txt";
+                    Files.writeString(projectContract, originalContract.replace(
+                            "\"echo gate-ok\"",
+                            "\"" + cmd + "\""));
+                    GateRunner.Outcome mtimePreserved = new GateRunner(runner).run(
+                            new ConfigLoader().load(repository, "smoke"),
+                            "test-restored-mtime-preserved", null, null);
+                    check.that("a rewrite-and-restore preserving mtime earns no receipt",
+                            !mtimePreserved.ok());
+                    check.eq("mtime-preserving rewrite-and-restore fails as mutated source",
+                            "acceptance_mutated_source", mtimePreserved.code());
+                    check.eq("mtime-preserving restore names the drifted source file",
+                            "src/value.txt", mtimePreserved.data().get("source_stamp_drift"));
+                } finally {
+                    Files.deleteIfExists(backup);
+                    Files.writeString(source, originalSource);
+                    Files.writeString(projectContract, originalContract);
+                }
+                // Simulate filesystems without unix:ctime (Windows): tracked source files must
+                // be held read-only during gate commands and restored writable afterward.
+                GateRunner.Outcome noCtimePass = new GateRunner(runner, null, file -> null)
+                        .run(loaded, "test-no-ctime-pass", null, null);
+                check.that("ordinary gate passes when unix:ctime is unavailable", noCtimePass.ok());
+                check.that("tracked source is restored writable after read-only gate",
+                        Files.isWritable(source));
+                Path backupNoCtime = Files.createTempFile("oseer-no-ctime-ref-", ".txt");
+                try {
+                    String directCmd = "cp -p src/value.txt '" + backupNoCtime + "' && "
+                            + "echo rewritten > src/value.txt && "
+                            + "cat '" + backupNoCtime + "' > src/value.txt && "
+                            + "touch -r '" + backupNoCtime + "' src/value.txt";
+                    Files.writeString(projectContract, originalContract.replace(
+                            "\"echo gate-ok\"",
+                            "\"" + directCmd + "\""));
+                    GateRunner.Outcome blockedRewrite = new GateRunner(runner, null, file -> null).run(
+                            new ConfigLoader().load(repository, "smoke"),
+                            "test-no-ctime-rewrite", null, null);
+                    check.that("in-place rewrite without unix:ctime earns no receipt",
+                            !blockedRewrite.ok());
+                    check.that("tracked source is restored writable after blocked rewrite",
+                            Files.isWritable(source));
+
+                    // Even if the command strips read-only to rewrite and restore bytes + mtime,
+                    // read-only drift catches it before attributes are restored.
+                    Files.deleteIfExists(backupNoCtime);
+                    String stripCmd = "cp -p src/value.txt '" + backupNoCtime + "' && "
+                            + "chmod u+w src/value.txt && "
+                            + "echo rewritten > src/value.txt && "
+                            + "cat '" + backupNoCtime + "' > src/value.txt && "
+                            + "touch -r '" + backupNoCtime + "' src/value.txt";
+                    Files.writeString(projectContract, originalContract.replace(
+                            "\"echo gate-ok\"",
+                            "\"" + stripCmd + "\""));
+                    GateRunner.Outcome strippedRewrite = new GateRunner(runner, null, file -> null).run(
+                            new ConfigLoader().load(repository, "smoke"),
+                            "test-no-ctime-strip-rewrite", null, null);
+                    check.that("chmod + rewrite-and-restore without unix:ctime earns no receipt",
+                            !strippedRewrite.ok());
+                    check.eq("chmod + rewrite-and-restore fails as mutated source",
+                            "acceptance_mutated_source", strippedRewrite.code());
+                    check.that("tracked source is writable again after stripped rewrite",
+                            Files.isWritable(source));
+                } finally {
+                    Files.deleteIfExists(backupNoCtime);
+                    Files.writeString(source, originalSource);
+                    Files.writeString(projectContract, originalContract);
+                }
+            } else {
+                // Windows: unix:ctime is unavailable; read-only source enforcement must block
+                // an in-place rewrite that restores original bytes and LastWriteTime.
+                try {
+                    String psCmd = "powershell -NoProfile -Command "
+                            + "\"$p='src/value.txt'; $t=(Get-Item $p).LastWriteTimeUtc; "
+                            + "$b=[System.IO.File]::ReadAllBytes($p); "
+                            + "[System.IO.File]::WriteAllText($p, 'rewritten'); "
+                            + "[System.IO.File]::WriteAllBytes($p, $b); "
+                            + "(Get-Item $p).LastWriteTimeUtc=$t\"";
+                    Files.writeString(projectContract, originalContract.replace(
+                            "\"echo gate-ok\"",
+                            "\"" + psCmd.replace("\"", "\\\"") + "\""));
+                    GateRunner.Outcome winRewrite = new GateRunner(runner).run(
+                            new ConfigLoader().load(repository, "smoke"),
+                            "test-win-restored-mtime-preserved", null, null);
+                    check.that("Windows in-place rewrite preserving mtime earns no receipt",
+                            !winRewrite.ok());
+                    check.that("Windows tracked source is restored writable after gate",
+                            Files.isWritable(source));
+                } finally {
+                    try { Files.setAttribute(source, "dos:readonly", false); } catch (Exception ignored) {}
+                    Files.writeString(source, originalSource);
+                    Files.writeString(projectContract, originalContract);
+                }
+            }
+            GateRunner.Outcome failedListing = new GateRunner(runner,
+                    repo -> new ProcessRunner.Result(List.of("git", "ls-files", "-z"),
+                            1, false, 1, "", "ls-files denied", false, false))
+                    .run(loaded, "test-ls-files-failed", null, null);
+            check.that("failed tracked-file listing fails closed with no receipt",
+                    !failedListing.ok());
+            check.eq("failed tracked-file listing reports acceptance_source_unverifiable",
+                    "acceptance_source_unverifiable", failedListing.code());
+            GateRunner.Outcome truncatedListing = new GateRunner(runner,
+                    repo -> new ProcessRunner.Result(List.of("git", "ls-files", "-z"),
+                            0, false, 1, "src/value.txt\0", "", true, false))
+                    .run(loaded, "test-ls-files-truncated", null, null);
+            check.that("truncated tracked-file listing fails closed with no receipt",
+                    !truncatedListing.ok());
+            check.eq("truncated tracked-file listing reports acceptance_source_unverifiable",
+                    "acceptance_source_unverifiable", truncatedListing.code());
             GateRunner.Outcome passed = new GateRunner(runner).run(loaded, "test-pass");
+            check.eq("a passing gate binds the fingerprint it checked",
+                    passed.data().get("source_fingerprint_before"),
+                    passed.data().get("source_fingerprint_after"));
             check.that("machine gate passes in-scope change", passed.ok());
             check.that("machine gate report written", Files.isRegularFile(passed.report()));
             check.that("ignored-path limitation disclosed", passed.data().containsKey("does_not_cover"));
@@ -290,6 +465,8 @@ public final class RuntimeTest implements Suite {
         committedCandidateChecks(check, runner);
         rawDiffPathChecks(check, runner);
         untrackedExecutableChecks(check, runner);
+        largeTrackedInventoryPassesGate(check, runner);
+        symlinkFingerprintChecks(check, runner);
     }
 
     /**
@@ -470,6 +647,78 @@ public final class RuntimeTest implements Suite {
         }
     }
 
+    /**
+     * Repositories whose NUL-delimited {@code git ls-files -z} output exceeds ProcessRunner's
+     * 64 KiB preview cap must stream the complete inventory and pass ordinary gates.
+     */
+    private static void largeTrackedInventoryPassesGate(Check check, ProcessRunner runner) throws Exception {
+        Path repository = fixture();
+        try {
+            Path deep = repository.resolve("src/inventory-padding-segment-alpha-beta-gamma-delta-epsilon-zeta");
+            Files.createDirectories(deep);
+            // 900 files x ~80 bytes per path = ~72 KiB (> 64 KiB DEFAULT_CAPTURE_BYTES).
+            for (int i = 0; i < 900; i++) {
+                Files.writeString(deep.resolve(String.format("tracked-file-%04d.txt", i)), "ok\n");
+            }
+            command(repository, "git", "add", "src/inventory-padding-segment-alpha-beta-gamma-delta-epsilon-zeta");
+            command(repository, "git", "-c", "user.name=Overseer Tests", "-c", "user.email=oseer@example.invalid",
+                    "commit", "-m", "add large tracked inventory");
+
+            GitRepository git = new GitRepository(repository, runner);
+            ProcessRunner.Result capped = git.git(List.of("ls-files", "-z"));
+            check.that("fixture inventory exceeds default 64 KiB capture cap", capped.stdoutTruncated());
+            ProcessRunner.Result streamed = git.gitStreaming(List.of("ls-files", "-z"));
+            check.that("streaming ls-files captures full inventory without truncation",
+                    streamed.ok() && !streamed.stdoutTruncated()
+                            && streamed.stdout().length() > ProcessRunner.DEFAULT_CAPTURE_BYTES);
+
+            ConfigLoader.Loaded loaded = new ConfigLoader().load(repository, "smoke");
+            GateRunner.Outcome outcome = new GateRunner(runner).run(loaded, "test-large-inventory", null, null);
+            check.that("gate passes when git ls-files -z exceeds 64 KiB", outcome.ok());
+            check.eq("large inventory gate reports passed", "passed", outcome.code());
+        } finally {
+            deleteTree(repository);
+        }
+    }
+
+    /**
+     * Symlinks must be fingerprinted by their link target rather than referent bytes, and
+     * versioned so older unversioned receipts cannot authorize kept-tree continuation.
+     */
+    private static void symlinkFingerprintChecks(Check check, ProcessRunner runner) throws Exception {
+        if (dev.oseer.core.Platform.isWindows()) return;
+        Path repository = fixture();
+        try {
+            Files.writeString(repository.resolve("src/target-a.txt"), "identical-bytes\n");
+            Files.writeString(repository.resolve("src/target-b.txt"), "identical-bytes\n");
+            command(repository, "git", "add", "src/target-a.txt", "src/target-b.txt");
+            command(repository, "git", "-c", "user.name=Overseer Tests", "-c", "user.email=oseer@example.invalid",
+                    "commit", "-m", "add identical symlink targets");
+
+            GitRepository git = new GitRepository(repository, runner);
+            String base = git.mergeBase("HEAD");
+            Path link = repository.resolve("src/link.txt");
+            Files.createSymbolicLink(link, Path.of("target-a.txt"));
+            String fpA = git.sourceFingerprint(base);
+            check.that("source fingerprint carries v2 version prefix", fpA.startsWith("v2:"));
+
+            Files.delete(link);
+            Files.createSymbolicLink(link, Path.of("target-b.txt"));
+            String fpB = git.sourceFingerprint(base);
+            check.that("retargeting a symlink between identical-byte files changes sourceFingerprint",
+                    !fpA.equals(fpB));
+
+            // Staging and committing an added symlink must preserve its fingerprint across land.
+            command(repository, "git", "add", "src/link.txt");
+            command(repository, "git", "-c", "user.name=Overseer Tests", "-c", "user.email=oseer@example.invalid",
+                    "commit", "-m", "commit symlink");
+            check.eq("committing an added symlink preserves its sourceFingerprint",
+                    fpB, git.sourceFingerprint(base));
+        } finally {
+            deleteTree(repository);
+        }
+    }
+
     private static void checkDiagnostics(Check check, ProcessRunner runner) throws Exception {
         var recorded = Map.of("exit_code", 1, "stdout", """
                 FAILED ./tests\\test_cache.py::test_refresh[param] - assert False
@@ -567,9 +816,12 @@ public final class RuntimeTest implements Suite {
         return (Map<?, ?>) ((List<?>) report.get("commands")).getFirst();
     }
 
-    /** Computed by the definition as of 1eec6a9, before additions left the shape. */
+    /**
+     * Pinned v2 fingerprint (symlinks hashed by target and version-prefixed so unversioned
+     * v1 receipts cannot authorize kept-tree continuation when link identity is unproven).
+     */
     private static final String UNCOMMITTED_CANDIDATE =
-            "216f6b71efd4570167635df7c7f70d0c8f01a96b1dea355c32bc54ede55edd7d";
+            "v2:bae738cf61d28ca201a6add87aa5b8c77c989c7c9e85c0ebf6c850bc75e747d8";
 
     private static Path fixture() throws Exception {
         Path root = Files.createTempDirectory("oseer-runtime-");

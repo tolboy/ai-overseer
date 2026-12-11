@@ -151,7 +151,8 @@ public final class ContinuationPolicy {
 
     /** Decisions whose answer is "go on": the supervisor starts the continuation itself. */
     private static final List<String> CONTINUING_DECISIONS =
-            List.of("switch", "advance", "apply", "retry", "replan", "proceed");
+            List.of("switch", "advance", "apply", "retry", "replan", "proceed",
+                    HumanDecision.ADVANCE_TO_GATES);
 
     /**
      * Whether an answer asks the supervisor to start the next run: a continuing decision, or

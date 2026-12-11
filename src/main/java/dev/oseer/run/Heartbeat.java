@@ -108,6 +108,9 @@ public final class Heartbeat implements AutoCloseable {
             case DISPATCHING -> sign.set(new Sign(null, now));
             case OUTPUT, TOOL_STARTED, TOOL_FINISHED, MESSAGE -> sign.set(new Sign("output", now));
             case SESSION_PROGRESS -> sign.set(new Sign("session log", now));
+            // Only while nothing was printed: a printed line is the better sign and stays.
+            case PROCESS_BUSY -> sign.updateAndGet(current -> current.what() == null || "cpu".equals(current.what())
+                    ? new Sign("cpu", now) : current);
             default -> { }
         }
     }
@@ -121,6 +124,9 @@ public final class Heartbeat implements AutoCloseable {
         if (sign == null || sign.at() == Long.MIN_VALUE) return "";
         long ago = Math.max(0, (now - sign.at()) / 1_000_000L);
         if (sign.what() == null) return ", no output yet (" + Progress.elapsed(ago) + ")";
+        if ("cpu".equals(sign.what())) {
+            return ", no output yet (it prints when done); CLI busy " + Progress.elapsed(ago) + " ago";
+        }
         String verb = "session log".equals(sign.what()) ? "session log grew " : "last output ";
         return ", " + verb + Progress.elapsed(ago) + " ago";
     }

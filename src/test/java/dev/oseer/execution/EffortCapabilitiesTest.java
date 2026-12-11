@@ -86,6 +86,98 @@ public final class EffortCapabilitiesTest implements Suite {
                 effort: medium
                 read_only: true
                 ""","fixture"));
+
+        // CLI profiles (grok-4.7-build-fast, agy gemini-4-*) expose built-in effort levels
+        // even when a CLI catalog omits efforts (e.g. `agy models` prints id/label only).
+        var grokFast = Profile.parse("""
+                version: 1
+                profile: grok-fast
+                role: reviewer
+                vendor: grok
+                service: x-ai
+                command: grok
+                runner: direct
+                model: grok-4.7-build-fast
+                effort: xhigh
+                args: ["--model", "{{model}}", "--reasoning-effort", "{{effort}}"]
+                read_only: true
+                """, "fixture");
+        check.eq("grok-4.7-build-fast inherits grok-4.7 CLI effort levels",
+                List.of("low", "medium", "high", "xhigh"),
+                new EffortCapabilities(home, user).levels(grokFast));
+        var agyWriter = Profile.parse("""
+                version: 1
+                profile: agy-writer
+                role: implementer
+                vendor: google
+                service: antigravity
+                command: agy
+                runner: direct
+                model: gemini-4-neon-high
+                effort: high
+                args: ["--model", "{{model}}", "--effort", "{{effort}}"]
+                read_only: false
+                """, "fixture");
+        check.eq("agy gemini-4 writer exposes CLI effort levels",
+                List.of("low", "medium", "high", "xhigh"),
+                new EffortCapabilities(home, user).levels(agyWriter));
+        UserConfig agyUser = new UserConfig(home, user.policy(), Map.of(agyWriter.name(), agyWriter), Map.of(), true, user.connections());
+        String agyVendor = VendorSettingsService.displayVendorId(agyWriter);
+        Files.writeString(home.resolve("vendors/" + agyVendor + "-catalog.json"), Json.write(Map.of(
+                "status", "available", "stale", false,
+                "configuration", VendorSettingsService.catalogConfiguration(agyUser, agyWriter),
+                "source", "Antigravity CLI agy models", "fetched_at", OBSERVED_AT,
+                "models", List.of(Map.of("id", "gemini-4-neon-high", "label", "Gemini 4 Neon (High)", "efforts", List.of())))));
+        check.eq("CLI catalog with empty efforts still falls back to built-in CLI efforts",
+                List.of("low", "medium", "high", "xhigh"),
+                new EffortCapabilities(home, agyUser).levels(agyWriter));
+        check.eq("describe reports builtin table when CLI catalog omits efforts",
+                "builtin_compatibility_table",
+                new EffortCapabilities(home, agyUser).describe(agyWriter).get("source"));
+        Files.writeString(home.resolve("vendors/" + agyVendor + "-catalog.json"), Json.write(Map.of(
+                "status", "available", "stale", false,
+                "configuration", VendorSettingsService.catalogConfiguration(agyUser, agyWriter),
+                "source", "Antigravity CLI agy models", "fetched_at", OBSERVED_AT,
+                "models", List.of(
+                        Map.of("id", "gemini-4-neon-high", "label", "Gemini 4 Neon (High)", "efforts", List.of()),
+                        Map.of("id", "gemini-4-other", "label", "Gemini 4 Other", "efforts", List.of("low", "high"))))));
+        check.eq("effort-reporting CLI catalog with explicitly empty model overrides built-in levels",
+                List.of(),
+                new EffortCapabilities(home, agyUser).levels(agyWriter));
+        check.eq("describe reports model_catalog for explicitly empty model in effort-reporting catalog",
+                "model_catalog",
+                new EffortCapabilities(home, agyUser).describe(agyWriter).get("source"));
+        // Regression: a CLI profile with model: null (e.g. codex-visual-qa) must not throw NPE
+        // inside ImmutableCollections.MapN.containsKey(null) once the CLI catalog is populated.
+        var noModel = Profile.parse("""
+                version: 1
+                profile: agy-default-model
+                role: reviewer
+                vendor: google
+                service: antigravity
+                command: agy
+                runner: direct
+                effort: medium
+                args: ["--effort", "{{effort}}"]
+                read_only: true
+                """, "fixture");
+        UserConfig mixedUser = new UserConfig(home, user.policy(),
+                Map.of(agyWriter.name(), agyWriter, noModel.name(), noModel), Map.of(), true, user.connections());
+        Files.writeString(home.resolve("vendors/" + agyVendor + "-catalog.json"), Json.write(Map.of(
+                "status", "available", "stale", false,
+                "configuration", VendorSettingsService.catalogConfiguration(mixedUser, agyWriter),
+                "source", "Antigravity CLI agy models", "fetched_at", OBSERVED_AT,
+                "models", List.of(Map.of("id", "gemini-4-neon-high", "label", "Gemini 4 Neon (High)", "efforts", List.of())))));
+        var mixedCaps = new EffortCapabilities(home, mixedUser);
+        mixedCaps.levels(agyWriter); // populates catalog cache for agyVendor
+        check.eq("profile with null model does not NPE in describe() when catalog is cached",
+                "unavailable", mixedCaps.describe(noModel).get("source"));
+        check.eq("agy strips conflicting effort suffix from --model when effort differs",
+                "gemini-4-neon", CliCommandBuilder.effectiveCliModel(agyWriter.withModel("gemini-4-neon-medium").withEffort("low")));
+        check.eq("agy keeps effort-suffixed --model when effort matches",
+                "gemini-4-neon-high", CliCommandBuilder.effectiveCliModel(agyWriter));
+        check.eq("non-agy CLI model is untouched by effort suffix normalization",
+                "grok-4.7-build-fast", CliCommandBuilder.effectiveCliModel(grokFast.withEffort("low")));
     }
     private static void write(Path home,Connection connection,Map<String,Object> model,boolean stale)throws Exception{
         Files.createDirectories(home.resolve("vendors"));

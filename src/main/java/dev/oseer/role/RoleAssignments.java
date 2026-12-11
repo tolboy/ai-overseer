@@ -90,30 +90,21 @@ final class RoleAssignments {
     /**
      * Resolves a pinned profile against the same admission checks as the roster, minus rotation.
      */
-    RoleResolver.Resolution resolvePinned(String pinned, String role, UserConfig user,
+    RoleResolver.Resolution resolvePinned(String pinned, String stage, String role, UserConfig user,
                                           RoleResolver.Writers writers, boolean operatorChoice,
                                           RoleFailoverPolicy.Exclusions exclusions,
                                           RoleResolver.Availability availability) {
         Profile profile = user.profiles().get(pinned);
         Map<String, String> rejected = new LinkedHashMap<>();
         if (profile == null) rejected.put(pinned, "profile_not_found");
-        else if (!profile.role().equals(role)) rejected.put(pinned, "role_mismatch");
-        else if (profile.connectionRef() != null && (profile.apiConnection() == null
-                || !profile.apiConnection().enabled())) {
-            rejected.put(pinned, "connection_unavailable");
-        } else if (profile.harness() != null && !profile.verified()) {
-            rejected.put(pinned, "harness_coding_unproven");
-        } else if (EffortCapabilities.problem(profile) != null) {
-            rejected.put(pinned, "role_effort_unsupported");
-        } else if (RoleResolver.judges(role) && !profile.readOnly()) {
-            rejected.put(pinned, RoleResolver.JUDGE_NOT_READ_ONLY);
-        } else if ("visual_qa".equals(role) && !profile.hasVerifiedVision()) {
-            rejected.put(pinned, "vision_capability_unverified");
-        } else if (!profile.verified()) rejected.put(pinned, "profile_unverified");
-        else if (exclusions.exhausted().contains(pinned)) rejected.put(pinned, "quota_exhausted_this_run");
-        else if (exclusions.unavailable().contains(pinned)) rejected.put(pinned, "vendor_unavailable_this_run");
-        else if (exclusions.failed().contains(pinned)) rejected.put(pinned, "vendor_failed_this_attempt");
-        else if (!availability.available(profile)) rejected.put(pinned, "executable_not_found");
+        else {
+            String staticRejection = RoleResolver.pinRejection(profile, role);
+            if (staticRejection != null) rejected.put(pinned, staticRejection);
+            else if (exclusions.exhausted().contains(pinned)) rejected.put(pinned, "quota_exhausted_this_run");
+            else if (exclusions.unavailable().contains(pinned)) rejected.put(pinned, "vendor_unavailable_this_run");
+            else if (exclusions.failed().contains(pinned)) rejected.put(pinned, "vendor_failed_this_attempt");
+            else if (!availability.available(profile)) rejected.put(pinned, "executable_not_found");
+        }
 
         if (!rejected.isEmpty()) {
             throw new RoleResolver.Unresolvable("pinned profile cannot fill role " + role + ": "
@@ -122,7 +113,8 @@ final class RoleAssignments {
         if (operatorChoice) {
             Policy.RoleSpec spec = user.policy() == null ? null : user.policy().roles().get(role);
             if (spec != null) {
-                String assurance = RoleResolver.assuranceOf(spec, profile, user.profiles(), writers);
+                String assurance = RoleResolver.effectiveAssurance(
+                        spec, profile, stage, overlay, user, user.profiles(), writers);
                 if (assurance.startsWith("refused:")) {
                     rejected.put(pinned, assurance.substring("refused:".length()));
                     throw new RoleResolver.Unresolvable("pinned profile cannot fill role " + role

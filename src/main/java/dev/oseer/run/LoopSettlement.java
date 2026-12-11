@@ -76,6 +76,41 @@ final class LoopSettlement {
         return new TaskLoop.Outcome(true, "dry_run", "none", file, summary);
     }
 
+    /**
+     * The fingerprint the success decision is bound to.
+     *
+     * An ordinary run has no kept-writer continuation, so the person accepts the live tree
+     * even when a repair followed a gate that will not recheck. A kept-tree continuation is
+     * bound only to the last verified gate fingerprint. A reused or dry-run gate row is not
+     * that receipt. When that fingerprint is missing or does not match the live tree, return
+     * null and do not settle: the passing gate was not on the tree a person would accept.
+     */
+    static String fingerprintForSuccess(List<Map<String, Object>> steps, String live, boolean writerKept) {
+        if (!writerKept) return live;
+        String verified = verifiedGateFingerprint(steps);
+        if (verified == null || live == null || !verified.equals(live)) return null;
+        return verified;
+    }
+
+    /** Latest passing gates receipt that was actually run, ignoring reused and dry-run rows. */
+    private static String verifiedGateFingerprint(List<Map<String, Object>> steps) {
+        if (steps == null) return null;
+        for (int index = steps.size() - 1; index >= 0; index--) {
+            Map<String, Object> step = steps.get(index);
+            if (!"gates".equals(String.valueOf(step.get("step")))) continue;
+            if (!Boolean.TRUE.equals(step.get("ok"))) continue;
+            if (Boolean.TRUE.equals(step.get("dry_run")) || Boolean.TRUE.equals(step.get("reused"))
+                    || step.get("reused_from") != null) {
+                continue;
+            }
+            if (step.get("candidate_fingerprint") instanceof String verified && !verified.isBlank()) {
+                return verified;
+            }
+            return null;
+        }
+        return null;
+    }
+
     TaskLoop.Outcome finishReadyForHuman(
             Path root,
             String runId,
@@ -89,13 +124,28 @@ final class LoopSettlement {
             List<Map<String, Object>> steps,
             List<String> stale,
             int attempt,
-            RunBudget budget) throws Exception {
+            RunBudget budget,
+            boolean writerKept) throws Exception {
         List<Map<String, Object>> gaps = task.reviewOnly()
                 ? List.of() : TaskLoop.contractGapsToPlan(user, summary);
         if (!gaps.isEmpty()) {
             TaskLoop.Outcome amended = maybeRouteContractGaps(gaps, user, callPlan, budget,
                     ledger, summary, steps, attempt);
             if (amended != null) return amended;
+        }
+
+        String liveFingerprint = git.sourceFingerprint(diffBaseCommit);
+        String bound = fingerprintForSuccess(steps, liveFingerprint, writerKept);
+        if (bound == null) {
+            if (summary.get("kept_writer_tree") == null) {
+                Map<String, Object> refused = new LinkedHashMap<>();
+                if (summary.get("continued_from") != null) {
+                    refused.put("from_run", String.valueOf(summary.get("continued_from")));
+                }
+                refused.put("refused", "the passing gate receipt does not match the live tree");
+                summary.put("kept_writer_tree", refused);
+            }
+            return stop(ledger, summary, "kept_writer_tree_ungated", steps, attempt, budget);
         }
 
         summary.put("reason", "ready_for_human");
@@ -105,7 +155,7 @@ final class LoopSettlement {
         Path file = ledger.writeReport("task-run", summary);
         String verdict = buildHumanGateVerdict(summary, steps, stale);
         HumanDecision decision = new ApprovalStore(root).createSuccess(runId, task.id(),
-                verdict, file, git.sourceFingerprint(diffBaseCommit),
+                verdict, file, bound,
                 task.budget().gateTtlHours() == null ? null
                         : Duration.ofHours(task.budget().gateTtlHours()));
         if (decision.expiresAt() != null) {

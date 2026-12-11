@@ -1,5 +1,6 @@
 package dev.oseer.run;
 
+import dev.oseer.config.ModelDeveloper;
 import dev.oseer.config.Policy;
 import dev.oseer.config.Profile;
 import dev.oseer.config.RunOverride;
@@ -36,6 +37,13 @@ final class WorkflowAdmission {
     static Map<String, Object> readerGap(Path root, Workflow workflow, UserConfig user,
                                                  TaskSpec.ResolvedTask task, boolean reviewByRisk,
                                                  RoleRunner roles) {
+        return readerGap(root, workflow, user, task, reviewByRisk, roles, RunOverride.NONE);
+    }
+
+    static Map<String, Object> readerGap(Path root, Workflow workflow, UserConfig user,
+                                                 TaskSpec.ResolvedTask task, boolean reviewByRisk,
+                                                 RoleRunner roles, RunOverride overlay) {
+        RunOverride applied = overlay == null ? RunOverride.NONE : overlay;
         RoleResolver.Writers wouldWrite = initialPreviewWriters(task);
         boolean hasReader = false;
         for (Workflow.Stage stage : workflow.stages()) {
@@ -49,7 +57,8 @@ final class WorkflowAdmission {
             Profile chosen = roles.peek(root, user, stage.name(), stage.role(),
                     judgedBy, position);
             if (chosen != null) {
-                wouldWrite = withPreviewWriter(wouldWrite, chosen);
+                Profile effective = applied.adapt(stage.name(), chosen, user.profiles(), user);
+                wouldWrite = withPreviewWriter(wouldWrite, effective == null ? chosen : effective);
                 continue;
             }
             // A missing writer is a routing failure, not proof that the following readers
@@ -94,8 +103,146 @@ final class WorkflowAdmission {
         return null;
     }
 
+    /**
+     * Whether live routing could still pair an admissible writer with a reader, using the
+     * same pin and candidate rules as dispatch and without calling a model or a readiness check.
+     *
+     * A vendor that merely exists on the roster is not enough. A pinned writer cannot be
+     * swapped, and a pinned reader has to accept the writers that assignment leaves. When
+     * no such assignment exists the independence gap is a real stop.
+     */
+    static boolean routingCanResolveReaderGap(Path root, Workflow workflow, UserConfig user,
+                                               TaskSpec.ResolvedTask task, boolean reviewByRisk,
+                                               RoleRunner roles, RunOverride overlay) {
+        return routableAssignment(root, workflow, user, task, reviewByRisk, roles, overlay) != null;
+    }
+
+    /**
+     * One writer profile per stage that lets every active reader resolve, or null when no
+     * combination admitted by the router does. The default roster choice is tried first.
+     * Pins and an Orca host fix that stage to the profile peek would dispatch.
+     */
+    static Map<String, String> routableAssignment(Path root, Workflow workflow, UserConfig user,
+                                                   TaskSpec.ResolvedTask task, boolean reviewByRisk,
+                                                   RoleRunner roles, RunOverride overlay) {
+        if (root == null || workflow == null || user == null || user.policy() == null
+                || task == null || roles == null) return null;
+        RunOverride applied = overlay == null ? RunOverride.NONE : overlay;
+        List<Workflow.Stage> active = new ArrayList<>();
+        for (Workflow.Stage stage : workflow.stages()) {
+            if (stage.kind() != Workflow.Kind.ROLE) continue;
+            if (skipReason(stage, user, task, reviewByRisk) != null) continue;
+            active.add(stage);
+        }
+        Map<String, String> found = searchAssignment(0, active, initialPreviewWriters(task),
+                new LinkedHashMap<>(), root, workflow, user, task, roles, applied);
+        return found == null ? null : Map.copyOf(found);
+    }
+
+    private static Map<String, String> searchAssignment(int index, List<Workflow.Stage> stages,
+                                                         RoleResolver.Writers written,
+                                                         Map<String, String> choices,
+                                                         Path root, Workflow workflow, UserConfig user,
+                                                         TaskSpec.ResolvedTask task, RoleRunner roles,
+                                                         RunOverride overlay) {
+        if (index >= stages.size()) return choices;
+        Workflow.Stage stage = stages.get(index);
+        if (judgesCandidate(stage, task)) {
+            if (!readerFits(root, workflow, user, stage, written, roles, overlay)) return null;
+            return searchAssignment(index + 1, stages, written, choices, root, workflow, user,
+                    task, roles, overlay);
+        }
+        boolean fixed = writerFixed(stage, roles, overlay);
+        List<Profile> pool = writerPool(root, workflow, user, stage, roles, overlay, fixed);
+        if (pool.isEmpty()) {
+            // A pin that names nobody cannot be routed around. An unfilled writer is the
+            // same hole the default preview already reports, and it does not by itself
+            // prove the readers are impossible.
+            return fixed ? null : searchAssignment(index + 1, stages, written, choices,
+                    root, workflow, user, task, roles, overlay);
+        }
+        for (Profile profile : pool) {
+            Map<String, String> next = new LinkedHashMap<>(choices);
+            next.put(stage.name(), profile.name());
+            Map<String, String> found = searchAssignment(index + 1, stages,
+                    withPreviewWriter(written, profile), next, root, workflow, user, task,
+                    roles, overlay);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private static boolean writerFixed(Workflow.Stage stage, RoleRunner roles, RunOverride overlay) {
+        return roles.pinnedForRouting(stage.name(), stage.role()) || overlay.hostedOnOrca(stage.name());
+    }
+
+    /** Admissible writers for one stage, default peek first. Empty when the pin cannot run. */
+    private static List<Profile> writerPool(Path root, Workflow workflow, UserConfig user,
+                                             Workflow.Stage stage, RoleRunner roles,
+                                             RunOverride overlay, boolean fixed) {
+        int position = workflow.rotationPositionOf(stage);
+        if (fixed) {
+            Profile pinned = admitted(root, user, stage, RoleResolver.Writers.NONE, roles, overlay, position);
+            return pinned == null || pinned.readOnly() ? List.of() : List.of(pinned);
+        }
+        List<Profile> pool = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        Policy.RoleSpec spec = user.policy().roles().get(stage.role());
+        for (RoleResolver.Candidate candidate : roles.routingCandidates(
+                user, stage.name(), stage.role(), RoleResolver.Writers.NONE)) {
+            if (!candidate.eligible()) continue;
+            Profile profile = user.profiles().get(candidate.profile());
+            if (profile == null || profile.readOnly()) continue;
+            if (overlay.problem(stage.name(), profile, user.profiles(), user) != null) continue;
+            Profile effective = overlay.adapt(stage.name(), profile, user.profiles(), user);
+            if (effective == null || effective.readOnly() || !seen.add(effective.name())) continue;
+            pool.add(effective);
+        }
+        Profile preferred = admitted(root, user, stage, RoleResolver.Writers.NONE, roles, overlay, position);
+        if (preferred != null && !preferred.readOnly()) {
+            pool.removeIf(profile -> profile.name().equals(preferred.name()));
+            pool.add(0, preferred);
+        }
+        if (spec == null || pool.size() < 2) return pool;
+        List<Profile> starters = new ArrayList<>();
+        for (Profile profile : pool) {
+            if (!spec.standby(profile.name())) starters.add(profile);
+        }
+        // Live routing (ModelRoutingPlan.permitted) refuses a standby writer whenever any
+        // non-standby writer is eligible, so preview must not promise one either.
+        return starters.isEmpty() ? pool : starters;
+    }
+
+    private static boolean readerFits(Path root, Workflow workflow, UserConfig user,
+                                       Workflow.Stage stage, RoleResolver.Writers written,
+                                       RoleRunner roles, RunOverride overlay) {
+        int position = workflow.rotationPositionOf(stage);
+        if (writerFixed(stage, roles, overlay)) {
+            return admitted(root, user, stage, written, roles, overlay, position) != null;
+        }
+        for (RoleResolver.Candidate candidate : roles.routingCandidates(
+                user, stage.name(), stage.role(), written)) {
+            if (!candidate.eligible()) continue;
+            Profile profile = user.profiles().get(candidate.profile());
+            if (profile == null) continue;
+            if (overlay.problem(stage.name(), profile, user.profiles(), user) != null) continue;
+            return true;
+        }
+        return false;
+    }
+
+    /** Peek plus the overlay delivery check. Null when the roster or the overlay refuses. */
+    private static Profile admitted(Path root, UserConfig user, Workflow.Stage stage,
+                                     RoleResolver.Writers writers, RoleRunner roles,
+                                     RunOverride overlay, int position) {
+        Profile peeked = roles.peek(root, user, stage.name(), stage.role(), writers, position);
+        if (peeked == null) return null;
+        if (overlay.problem(stage.name(), peeked, user.profiles(), user) != null) return null;
+        return peeked;
+    }
+
     static boolean allowsSameVendorPeer(TaskSpec.ResolvedTask task) {
-        return !task.reviewOnly() && "same_vendor_peer".equals(task.reviewAssurance());
+        return task != null && !task.reviewOnly() && "same_vendor_peer".equals(task.reviewAssurance());
     }
 
     static RoleResolver.Writers initialPreviewWriters(TaskSpec.ResolvedTask task) {
@@ -105,12 +252,35 @@ final class WorkflowAdmission {
 
     static RoleResolver.Writers withPreviewWriter(RoleResolver.Writers written,
                                                           Profile profile) {
-        if (profile.readOnly()) return written;
+        if (profile == null || profile.readOnly()) return written;
         Set<String> vendors = new HashSet<>(written.vendors());
         Set<String> profiles = new HashSet<>(written.profiles());
-        vendors.add(profile.vendor());
+        Set<String> models = new HashSet<>(written.models());
+        boolean known = written.known();
+        boolean modelsKnown = written.modelsKnown();
+        String effectiveModel = profile.model();
+        if (effectiveModel != null && !effectiveModel.isBlank()) {
+            models.add(effectiveModel.trim());
+        } else {
+            modelsKnown = false;
+        }
+        String savedVendor = profile.independenceVendor();
+        if (ModelDeveloper.isUnprovenDeveloper(savedVendor)) {
+            known = false;
+            String dev = ModelDeveloper.of(effectiveModel);
+            if (dev != null && !ModelDeveloper.isUnprovenDeveloper(dev)) {
+                vendors.add(dev);
+            }
+        } else {
+            String dev = effectiveModel != null ? ModelDeveloper.of(effectiveModel) : null;
+            if (dev != null && !ModelDeveloper.isUnprovenDeveloper(dev)) {
+                vendors.add(dev);
+            } else {
+                vendors.add(savedVendor);
+            }
+        }
         profiles.add(profile.name());
-        return new RoleResolver.Writers(vendors, profiles, written.known(), written.peerAllowed());
+        return new RoleResolver.Writers(vendors, profiles, known, written.peerAllowed(), models, modelsKnown);
     }
 
     /**
@@ -218,7 +388,7 @@ final class WorkflowAdmission {
         for (String name : names) {
             Profile profile = user.profiles().get(name);
             if (profile == null) continue;
-            if (overlay != null) profile = overlay.adapt(stage.name(), profile, user.profiles());
+            if (overlay != null) profile = overlay.adapt(stage.name(), profile, user.profiles(), user);
             if (profile == null || !seen.add(profile.name())) continue;
             profiles.add(profile);
         }

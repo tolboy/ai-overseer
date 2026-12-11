@@ -179,7 +179,8 @@ public final class CodingAttestation {
                 && number(receipt.get("version"), 1L)
                 && profile.name().equals(receipt.get("profile"))
                 && profile.role().equals(receipt.get("role"))
-                && profile.apiFingerprint().equals(receipt.get("profile_fingerprint"))
+                && receipt.get("profile_fingerprint") instanceof String fp
+                && profile.matchesVerificationFingerprint(fp)
                 && profile.apiConnection()
                         .fingerprint()
                         .equals(receipt.get("connection_fingerprint"))
@@ -195,7 +196,8 @@ public final class CodingAttestation {
                 || !ADAPTER.equals(evidence.get("adapter"))
                 || !SUPPORTED_VERSION.equals(evidence.get("opencode_version"))
                 || !profile.model().equals(evidence.get("model_served"))
-                || !profile.apiFingerprint().equals(evidence.get("profile_fingerprint"))
+                || !(evidence.get("profile_fingerprint") instanceof String fp
+                        && profile.matchesVerificationFingerprint(fp))
                 || !profile.apiConnection()
                         .fingerprint()
                         .equals(evidence.get("connection_fingerprint"))

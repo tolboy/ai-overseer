@@ -7,6 +7,7 @@ import dev.oseer.execution.DirectCliExecutor;
 import dev.oseer.json.Json;
 import dev.oseer.process.ProcessRunner;
 import dev.oseer.role.PromptRenderer;
+import dev.oseer.role.RoleResolver;
 import dev.oseer.role.RoleRunner;
 import dev.oseer.testing.Check;
 import dev.oseer.testing.Suite;
@@ -416,6 +417,7 @@ public final class RoleRunnerTest implements Suite {
                     !Files.exists(project.resolve(".oseer/runs/schema/artifacts/reviewer.json")));
 
             modelPlaceholderChecks(check);
+            writerDeveloperOverrideChecks(check, project, home);
             quotaFailoverChecks(check, project, home);
             timeoutFailoverRestoreChecks(check, project, home);
             turnCeilingChecks(check, project, home);
@@ -944,6 +946,216 @@ public final class RoleRunnerTest implements Suite {
      * $4.88 of Opus were recorded as costing nothing at all — a ceiling that measures only
      * the calls that worked is not a ceiling.
      */
+    /**
+     * A generic-vendor writer override is the developer of the model that ran, and a
+     * reviewer of that developer is not an independent reading. An unknown writer set
+     * still admits a proven reviewer override as unproven.
+     */
+    private void writerDeveloperOverrideChecks(Check check, Path project, Path home) throws Exception {
+        writeProfile(home, "generic-impl", "implementer", "local",
+                "impl", false, "implementer", "role, task_id, status, summary, files_changed");
+        Path implYaml = home.resolve("profiles/generic-impl.yaml");
+        Files.writeString(implYaml, Files.readString(implYaml).replace(
+                "\"--prompt-file\", \"{{prompt_file}}\"",
+                "\"--prompt-file\", \"{{prompt_file}}\", \"--model\", \"{{model}}\""));
+        writeProfile(home, "anthropic-review", "reviewer", "anthropic",
+                "review", true, "reviewer", "role, task_id, status, verdict, summary, findings");
+        Path reviewYaml = home.resolve("profiles/anthropic-review.yaml");
+        Files.writeString(reviewYaml, Files.readString(reviewYaml).replace(
+                "\"--prompt-file\", \"{{prompt_file}}\"",
+                "\"--prompt-file\", \"{{prompt_file}}\", \"--model\", \"{{model}}\"")
+                + "model: opus\n");
+        writePolicy(home, "anthropic-review", "generic-impl");
+        ConfigLoader.Loaded loaded = new ConfigLoader().load(project, "hello");
+        UserConfig user = UserConfig.load(home);
+        RoleRunner.Outcome wrote = new RoleRunner(new ProcessRunner())
+                .atStage("implement")
+                .overlay(dev.oseer.config.RunOverride.fromArgs(
+                        new String[] {"--model", "implement=anthropic/claude-opus-4-6"}))
+                .run(loaded, user, "implementer", "generic-writer",
+                        dev.oseer.role.RoleResolver.Writers.NONE, null, List.of(), false,
+                        RoleRunner.UNSTAGED);
+        check.that("a proven model on a generic vendor still writes (" + wrote.code() + ")", wrote.ok());
+        List<Map<String, Object>> attempts = objects(wrote.details().get("vendor_attempts"));
+        check.eq("the attempt vendor is the model developer", "anthropic", attempts.get(0).get("vendor"));
+        RoleRunner.Outcome same = new RoleRunner(new ProcessRunner())
+                .run(loaded, user, "reviewer", "anthropic-reader", "anthropic", null, false);
+        check.that("an Anthropic reviewer of that writer is not dispatched", !same.ok());
+        check.eq("because it would read its own developer", "same_vendor_as_writer",
+                same.rejected().get("anthropic-review"));
+        RoleRunner.Outcome unprovenModel = new RoleRunner(new ProcessRunner())
+                .atStage("implement")
+                .overlay(dev.oseer.config.RunOverride.fromArgs(
+                        new String[] {"--model", "implement=widget-9000"}))
+                .run(loaded, user, "implementer", "generic-unproven",
+                        dev.oseer.role.RoleResolver.Writers.NONE, null, List.of(), false,
+                        RoleRunner.UNSTAGED);
+        check.that("an unproven model on a generic vendor is refused", !unprovenModel.ok());
+        check.contains("and the refusal names the generic vendor",
+                String.valueOf(unprovenModel.details().get("message")), "generic vendor");
+        RoleResolver.Writers unknown = new RoleResolver.Writers(Set.of(), Set.of(), false, false);
+        RoleRunner.Outcome unprovenReading = new RoleRunner(new ProcessRunner())
+                .atStage("review")
+                .overlay(dev.oseer.config.RunOverride.fromArgs(
+                        new String[] {"--model", "review=claude-opus-4-6"}))
+                .run(loaded, user, "reviewer", "unproven-reading", unknown, null, List.of(), false,
+                        RoleRunner.UNSTAGED);
+        check.that("a proven reviewer override of unknown writers still runs ("
+                + unprovenReading.code() + ")", unprovenReading.ok());
+        check.eq("and stays unproven rather than independent", "unproven",
+                unprovenReading.details().get("independence"));
+
+        // B2: a generic local writer with a saved gateway alias marks developer_unproven
+        // and never credits an Anthropic reviewer as independent.
+        Files.writeString(implYaml, Files.readString(implYaml) + "model: gateway-alias\n");
+        UserConfig aliasUser = UserConfig.load(home);
+        RoleRunner.Outcome aliasWrote = new RoleRunner(new ProcessRunner())
+                .atStage("implement")
+                .run(loaded, aliasUser, "implementer", "generic-alias-writer",
+                        dev.oseer.role.RoleResolver.Writers.NONE, null, List.of(), false,
+                        RoleRunner.UNSTAGED);
+        check.that("generic writer with saved gateway alias writes", aliasWrote.ok());
+        List<Map<String, Object>> aliasAttempts = objects(aliasWrote.details().get("vendor_attempts"));
+        check.eq("gateway alias attempt drops generic vendor", null, aliasAttempts.get(0).get("vendor"));
+        check.eq("gateway alias attempt marks developer_unproven", true,
+                aliasAttempts.get(0).get("developer_unproven"));
+        RoleRunner.Outcome aliasReview = new RoleRunner(new ProcessRunner())
+                .atStage("review")
+                .run(loaded, aliasUser, "reviewer", "anthropic-after-local",
+                        dev.oseer.role.RoleResolver.Writers.of("local"), null, List.of(), false,
+                        RoleRunner.UNSTAGED);
+        check.that("anthropic reviewer after local writer runs", aliasReview.ok());
+        check.eq("local writer + anthropic reviewer is unproven, never independent", "unproven",
+                aliasReview.details().get("independence"));
+
+        // B3: per-run override on either side of a declared same_vendor_peer pair cannot earn
+        // same_vendor_peer when the effective models match.
+        writeProfile(home, "peer-openai-impl", "implementer", "openai",
+                "impl", false, "implementer", "role, task_id, status, summary, files_changed");
+        Path peerImplYaml = home.resolve("profiles/peer-openai-impl.yaml");
+        Files.writeString(peerImplYaml, Files.readString(peerImplYaml).replace(
+                "\"--prompt-file\", \"{{prompt_file}}\"",
+                "\"--prompt-file\", \"{{prompt_file}}\", \"--model\", \"{{model}}\"")
+                + "model: gpt-6-sol\n");
+        writeProfile(home, "peer-openai-rev", "reviewer", "openai",
+                "review", true, "reviewer", "role, task_id, status, verdict, summary, findings");
+        Path peerRevYaml = home.resolve("profiles/peer-openai-rev.yaml");
+        Files.writeString(peerRevYaml, Files.readString(peerRevYaml).replace(
+                "\"--prompt-file\", \"{{prompt_file}}\"",
+                "\"--prompt-file\", \"{{prompt_file}}\", \"--model\", \"{{model}}\"")
+                + "model: gpt-6-astra\n");
+        Files.writeString(home.resolve("policy.yaml"), """
+                version: 1
+                roles:
+                  implementer:
+                    profiles: [peer-openai-impl]
+                    strategy: first
+                    require_independent_vendor: false
+                  reviewer:
+                    profiles: [peer-openai-rev]
+                    strategy: first
+                    require_independent_vendor: false
+                    same_vendor_peer: { implementer: peer-openai-impl, reviewer: peer-openai-rev }
+                review:
+                  required_for_risk: [medium, high]
+                """);
+        UserConfig peerUser = UserConfig.load(home);
+        RoleResolver.Writers peerWriterSol = new RoleResolver.Writers(
+                Set.of("openai"), Set.of("peer-openai-impl"), true, true, Set.of("gpt-6-sol"), true);
+        RoleRunner.Outcome peerRevOverridden = new RoleRunner(new ProcessRunner())
+                .atStage("review")
+                .overlay(dev.oseer.config.RunOverride.fromArgs(
+                        new String[] {"--model", "review=gpt-6-sol"}))
+                .run(loaded, peerUser, "reviewer", "peer-rev-same-model", peerWriterSol, null,
+                        List.of(), false, RoleRunner.UNSTAGED);
+        check.that("peer reviewer overridden to writer model is refused", !peerRevOverridden.ok());
+        check.eq("refusal names peer_same_model_as_writer", "peer_same_model_as_writer",
+                peerRevOverridden.rejected().get("peer-openai-rev"));
+
+        RoleRunner.Outcome peerWriterRanAstra = new RoleRunner(new ProcessRunner())
+                .atStage("implement")
+                .overlay(dev.oseer.config.RunOverride.fromArgs(
+                        new String[] {"--model", "implement=gpt-6-astra"}))
+                .run(loaded, peerUser, "implementer", "peer-writer-astra",
+                        RoleResolver.Writers.NONE, null, List.of(), false, RoleRunner.UNSTAGED);
+        check.that("peer writer overridden to gpt-6-astra runs", peerWriterRanAstra.ok());
+        List<Map<String, Object>> peerWriterAttempts = objects(peerWriterRanAstra.details().get("vendor_attempts"));
+        String actualWriterModel = String.valueOf(peerWriterAttempts.get(0).get("model_requested"));
+        RoleResolver.Writers peerWriterAstra = new RoleResolver.Writers(
+                Set.of("openai"), Set.of("peer-openai-impl"), true, true, Set.of(actualWriterModel), true);
+        RoleRunner.Outcome peerRevDefault = new RoleRunner(new ProcessRunner())
+                .atStage("review")
+                .run(loaded, peerUser, "reviewer", "peer-writer-same-model", peerWriterAstra, null,
+                        List.of(), false, RoleRunner.UNSTAGED);
+        check.that("peer reviewer matching overridden writer model is refused", !peerRevDefault.ok());
+        check.eq("writer-side override refusal names peer_same_model_as_writer", "peer_same_model_as_writer",
+                peerRevDefault.rejected().get("peer-openai-rev"));
+
+        // B3: reject a known alias before dispatch; response metadata never decides review assurance.
+        writeProfile(home, "peer-claude-impl", "implementer", "anthropic",
+                "impl", false, "implementer", "role, task_id, status, summary, files_changed");
+        Path claudeImplYaml = home.resolve("profiles/peer-claude-impl.yaml");
+        Files.writeString(claudeImplYaml, Files.readString(claudeImplYaml).replace(
+                "\"--prompt-file\", \"{{prompt_file}}\"",
+                "\"--prompt-file\", \"{{prompt_file}}\", \"--model\", \"{{model}}\"")
+                + "model: claude-opus-4-6\n");
+        writeProfile(home, "peer-claude-rev", "reviewer", "anthropic",
+                "review", true, "reviewer", "role, task_id, status, verdict, summary, findings");
+        Path claudeRevYaml = home.resolve("profiles/peer-claude-rev.yaml");
+        Files.writeString(claudeRevYaml, Files.readString(claudeRevYaml).replace(
+                "\"--prompt-file\", \"{{prompt_file}}\"",
+                "\"--prompt-file\", \"{{prompt_file}}\", \"--model\", \"{{model}}\"")
+                + "model: claude-sonnet-4-6\n");
+        Files.writeString(home.resolve("policy.yaml"), """
+                version: 1
+                roles:
+                  implementer:
+                    profiles: [peer-claude-impl]
+                    strategy: first
+                    require_independent_vendor: false
+                  reviewer:
+                    profiles: [peer-claude-rev]
+                    strategy: first
+                    require_independent_vendor: false
+                    same_vendor_peer: { implementer: peer-claude-impl, reviewer: peer-claude-rev }
+                review:
+                  required_for_risk: [medium, high]
+                """);
+        UserConfig claudePeerUser = UserConfig.load(home);
+        RoleResolver.Writers claudeWriterOpus = new RoleResolver.Writers(
+                Set.of("anthropic"), Set.of("peer-claude-impl"), true, true,
+                Set.of("claude-opus-4-6"), true);
+        RoleRunner.Outcome aliasRefused = new RoleRunner(new ProcessRunner())
+                .atStage("review")
+                .overlay(dev.oseer.config.RunOverride.fromArgs(
+                        new String[] {"--model", "review=opus"}))
+                .run(loaded, claudePeerUser, "reviewer", "peer-claude-alias-opus", claudeWriterOpus, null,
+                        List.of(), false, RoleRunner.UNSTAGED);
+        check.that("native alias opus against concrete claude-opus-4-6 writer is refused",
+                !aliasRefused.ok());
+        check.eq("native alias refusal names peer_same_model_as_writer", "peer_same_model_as_writer",
+                aliasRefused.rejected().get("peer-claude-rev"));
+
+        for (String reported : List.of("", "claude-sonnet-4-6", "claude-opus-4-6", "gpt-5")) {
+            Map<String, Object> evidence = reported.isBlank() ? Map.of() : Map.of("model_reported", reported);
+            RoleRunner.Outcome peer = new RoleRunner(new ProcessRunner())
+                    .atStage("review")
+                    .withExecutors((profile, processes, git) -> request ->
+                            new dev.oseer.execution.RoleExecutor.Result(true, "role_completed",
+                                    Duration.ofMillis(10), "",
+                                    Map.of("role", "reviewer", "task_id", "hello", "status", "ok",
+                                            "verdict", "approve", "summary", "looks good", "findings", List.of()),
+                                    evidence))
+                    .run(loaded, claudePeerUser, "reviewer", "peer-claude-report-" + reported,
+                            claudeWriterOpus, null, List.of(), false, RoleRunner.UNSTAGED);
+            check.that("the configured peer verdict is accepted (reported model: " + reported + ")", peer.ok());
+            check.eq("same-developer peer never becomes independent (reported model: " + reported + ")",
+                    RoleResolver.SAME_VENDOR_PEER, peer.details().get("independence"));
+            check.eq("the reported model is still optional telemetry",
+                    reported.isBlank() ? null : reported, peer.details().get("model_reported"));
+        }
+    }
+
     private void turnCeilingChecks(Check check, Path project, Path home) throws Exception {
         writeProfile(home, "stub-ceiling", "reviewer", "ceilingvendor",
                 "turn-ceiling", true, "reviewer",

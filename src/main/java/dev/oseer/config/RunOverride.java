@@ -46,34 +46,52 @@ public final class RunOverride {
 
     public static final RunOverride NONE = new RunOverride(Map.of(), Map.of(), Map.of());
 
-    private static final Set<String> ROW_KEYS = Set.of("profile", "effort", "host");
+    private static final Set<String> ROW_KEYS = Set.of("profile", "model", "effort", "host");
+    /** Vendor model ids: letters, digits and . _ : / @ + - (no spaces, no shell or template syntax). */
+    private static final java.util.regex.Pattern MODEL_ID = java.util.regex.Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}");
 
     private final Map<String, String> profileByStage;
     private final Map<String, String> effortByStage;
     private final Map<String, String> hostByStage;
+    /** A model for this run only, never saved to the profile; refused unless it reaches the vendor. */
+    private final Map<String, String> modelByStage;
     /** Fix-round stage name to the writer stage whose pin, effort and host it inherits. */
     private final Map<String, String> fixAlias;
 
     public RunOverride(Map<String, String> profileByStage, Map<String, String> effortByStage,
                        Map<String, String> hostByStage) {
-        this(profileByStage, effortByStage, hostByStage, Map.of());
+        this(profileByStage, effortByStage, hostByStage, Map.of(), Map.of());
+    }
+
+    public RunOverride(Map<String, String> profileByStage, Map<String, String> modelByStage,
+                       Map<String, String> effortByStage, Map<String, String> hostByStage) {
+        this(profileByStage, effortByStage, hostByStage, modelByStage, Map.of());
     }
 
     private RunOverride(Map<String, String> profileByStage, Map<String, String> effortByStage,
-                        Map<String, String> hostByStage, Map<String, String> fixAlias) {
+                        Map<String, String> hostByStage, Map<String, String> modelByStage,
+                        Map<String, String> fixAlias) {
         this.profileByStage = Map.copyOf(profileByStage);
         this.effortByStage = Map.copyOf(effortByStage);
         this.hostByStage = Map.copyOf(hostByStage);
+        this.modelByStage = Map.copyOf(modelByStage);
         this.fixAlias = Map.copyOf(fixAlias);
     }
 
     public boolean isEmpty() {
-        return profileByStage.isEmpty() && effortByStage.isEmpty() && hostByStage.isEmpty();
+        return profileByStage.isEmpty() && effortByStage.isEmpty() && hostByStage.isEmpty()
+                && modelByStage.isEmpty();
+    }
+
+    /** The model this run asks for at a stage, or null. */
+    public String model(String stage) {
+        return stage == null ? null : modelByStage.get(stageKey(stage));
     }
 
     /** Every stage this overlay says anything about, for a preflight and for an error. */
     public Set<String> stages() {
         Set<String> named = new java.util.LinkedHashSet<>(profileByStage.keySet());
+        named.addAll(modelByStage.keySet());
         named.addAll(effortByStage.keySet());
         named.addAll(hostByStage.keySet());
         return java.util.Collections.unmodifiableSet(named);
@@ -104,12 +122,12 @@ public final class RunOverride {
             }
             if (writer == null) continue;
             if (!profileByStage.containsKey(writer) && !effortByStage.containsKey(writer)
-                    && !hostByStage.containsKey(writer)) {
+                    && !hostByStage.containsKey(writer) && !modelByStage.containsKey(writer)) {
                 continue;
             }
             alias.put(stage.name() + "/fix", writer);
         }
-        return alias.isEmpty() ? this : new RunOverride(profileByStage, effortByStage, hostByStage, alias);
+        return alias.isEmpty() ? this : new RunOverride(profileByStage, effortByStage, hostByStage, modelByStage, alias);
     }
 
     /** The stage whose pin and effort apply, following a fix-round alias. */
@@ -128,7 +146,14 @@ public final class RunOverride {
         efforts.putAll(other.effortByStage);
         Map<String, String> hosts = new LinkedHashMap<>(hostByStage);
         hosts.putAll(other.hostByStage);
-        return new RunOverride(profiles, efforts, hosts);
+        Map<String, String> models = new LinkedHashMap<>(modelByStage);
+        // A stage whose profile the other side re-pins drops this side's model: the model was
+        // chosen for a profile that is no longer the one running.
+        for (String stage : other.profileByStage.keySet()) {
+            if (!java.util.Objects.equals(profileByStage.get(stage), other.profileByStage.get(stage))) models.remove(stage);
+        }
+        models.putAll(other.modelByStage);
+        return new RunOverride(profiles, efforts, hosts, models, Map.of());
     }
 
     /**
@@ -160,12 +185,20 @@ public final class RunOverride {
      * already refused those before a vendor was paid.
      */
     public Profile adapt(String stage, Profile chosen, Map<String, Profile> roster) {
+        return adapt(stage, chosen, roster, null);
+    }
+
+    public Profile adapt(String stage, Profile chosen, Map<String, Profile> roster, UserConfig user) {
         if (chosen == null || stage == null) return chosen;
         String key = stageKey(stage);
         Profile next = chosen;
         if ("orca".equals(hostByStage.get(key))) {
             Profile hosted = onOrca(next, roster);
             if (hosted != null) next = hosted;
+        }
+        String model = modelByStage.get(key);
+        if (model != null && !model.equals(next.model()) && modelReaches(next, model, user)) {
+            next = next.withModel(model);
         }
         String effort = effortByStage.get(key);
         if (effort != null && !effort.equals(next.effort()) && effortReaches(next, effort)) {
@@ -182,6 +215,10 @@ public final class RunOverride {
      * from configuration alone must never be discovered after the implementer has run.
      */
     public String problem(String stage, Profile chosen, Map<String, Profile> roster) {
+        return deliveryProblem(stage, chosen, roster, null);
+    }
+
+    private String deliveryProblem(String stage, Profile chosen, Map<String, Profile> roster, UserConfig user) {
         if (chosen == null || stage == null) return null;
         String key = stageKey(stage);
         Profile next = chosen;
@@ -189,6 +226,11 @@ public final class RunOverride {
             Profile hosted = onOrca(next, roster);
             if (hosted == null) return hostRefusal(key, next, roster);
             next = hosted;
+        }
+        String model = modelByStage.get(key);
+        if (model != null && !model.equals(next.model())) {
+            if (!modelReaches(next, model, user)) return modelRefusal(key, next, model, user);
+            next = next.withModel(model);
         }
         String effort = effortByStage.get(key);
         if (effort != null && !effort.equals(next.effort()) && !effortReaches(next, effort)) {
@@ -199,11 +241,11 @@ public final class RunOverride {
 
     /** Current catalog constraints apply to explicit overrides as well as Jev recommendations. */
     public String problem(String stage, Profile chosen, Map<String,Profile> roster, UserConfig user) {
-        String deliveryProblem=problem(stage,chosen,roster);
-        if(deliveryProblem!=null || chosen==null || user==null)return deliveryProblem;
+        String deliveryProblem=deliveryProblem(stage,chosen,roster,user);
+        if(deliveryProblem!=null || chosen==null || stage==null || user==null)return deliveryProblem;
         String effort=effortByStage.get(stageKey(stage));
         if(effort==null)return null;
-        Profile effective=adapt(stage,chosen,roster);
+        Profile effective=adapt(stage,chosen,roster,user);
         var capabilities=new dev.oseer.execution.EffortCapabilities(user.home(),user);
         var levels=capabilities.levels(effective);
         boolean known=!levels.isEmpty() || "model_catalog".equals(capabilities.describe(effective).get("source"));
@@ -227,6 +269,78 @@ public final class RunOverride {
                     dev.oseer.execution.EffortCapabilities.problem(profile.withEffort(effort))==null:
                     profile.args().stream().anyMatch(argument -> argument.contains("{{effort}}"));
         };
+    }
+
+    /**
+     * Whether a model chosen for this run would reach the vendor. A direct CLI receives one
+     * only through {@code {{model}}} in its args, and only when that model is the profile's
+     * own developer. API and OpenCode pin the model inside the verification fingerprint, so
+     * a per-run model fails dispatch and can change the developer on a gateway. Orca and
+     * local still carry the model they were given, and the same developer check applies.
+     */
+    public static boolean modelReaches(Profile profile, String model) {
+        return modelReaches(profile, model, null);
+    }
+
+    public static boolean modelReaches(Profile profile, String model, UserConfig user) {
+        if (profile == null || model == null || !MODEL_ID.matcher(model).matches()) return false;
+        if (!modelChannelOpen(profile)) return false;
+        return ModelDeveloper.overrideProblem(profile, model, user) == null;
+    }
+
+    /**
+     * Whether the board may offer a per-run model for this profile. Independent of which
+     * model is currently saved: a developer mismatch refuses that one model, it does not
+     * freeze the slot.
+     */
+    public static boolean modelChannelOpen(Profile profile) {
+        if (profile == null) return false;
+        if ("api".equals(profile.runner()) || "opencode".equals(profile.harness())) return false;
+        if ("local".equals(profile.runner()) || "orca".equals(profile.runner())) return true;
+        return profile.args().stream().anyMatch(argument -> argument.contains("{{model}}"));
+    }
+
+    /**
+     * Why {@link #modelReaches} is false, or null when this profile can carry {@code model}.
+     * Shared by the preflight refusal and the board's model note.
+     */
+    public static String whyModelMisses(Profile profile, String model) {
+        return whyModelMisses(profile, model, null);
+    }
+
+    public static String whyModelMisses(Profile profile, String model, UserConfig user) {
+        if (profile == null) return null;
+        if ("api".equals(profile.runner()) || "opencode".equals(profile.harness())) {
+            return "this profile pins its model in the verification fingerprint, so a per-run model "
+                    + "fails dispatch and can change the model developer on a gateway";
+        }
+        if (model != null && MODEL_ID.matcher(model).matches()) {
+            String developer = ModelDeveloper.overrideProblem(profile, model, user);
+            if (developer != null) return developer;
+        }
+        if (!modelChannelOpen(profile)) {
+            return "profile " + profile.name() + " has no {{model}} in its args, so the CLI would run its own default";
+        }
+        if (model == null || !MODEL_ID.matcher(model).matches()) {
+            return (model == null ? "the model" : model) + " is not a model id";
+        }
+        return null;
+    }
+
+    private static String modelRefusal(String stage, Profile profile, String model, UserConfig user) {
+        String why = whyModelMisses(profile, model, user);
+        if (why == null) why = model + " is not a model id";
+        return "--model " + stage + "=" + model + " cannot reach the vendor: " + why;
+    }
+
+    /** Known model developer, or null when the id does not prove one. Shared with independence. */
+    static String modelDeveloper(String model) {
+        return ModelDeveloper.of(model);
+    }
+
+    /** Profile developer when it is one this check knows, otherwise null. */
+    static String profileDeveloper(Profile profile) {
+        return ModelDeveloper.ofProfile(profile);
     }
 
     private static String effortRefusal(String stage, Profile profile, String effort) {
@@ -340,6 +454,7 @@ public final class RunOverride {
     public Map<String, Object> toMap() {
         Map<String, Object> value = new LinkedHashMap<>();
         if (!profileByStage.isEmpty()) value.put("profile", new LinkedHashMap<>(profileByStage));
+        if (!modelByStage.isEmpty()) value.put("model", new LinkedHashMap<>(modelByStage));
         if (!effortByStage.isEmpty()) value.put("effort", new LinkedHashMap<>(effortByStage));
         if (!hostByStage.isEmpty()) value.put("host", new LinkedHashMap<>(hostByStage));
         return value;
@@ -348,17 +463,18 @@ public final class RunOverride {
     /** The overlay a {@link #toMap} wrote, read back — for the run that Conductor starts. */
     public static RunOverride fromMap(Map<String, Object> value) {
         if (value == null || value.isEmpty()) return NONE;
-        if (!Set.of("profile", "effort", "host").containsAll(value.keySet())) {
+        if (!Set.of("profile", "model", "effort", "host").containsAll(value.keySet())) {
             throw new IllegalArgumentException("run override contains unknown fields");
         }
         Map<String, String> profiles = stringMap(value.get("profile"));
+        Map<String, String> models = stringMap(value.get("model"));
         Map<String, String> efforts = stringMap(value.get("effort"));
         Map<String, String> hosts = stringMap(value.get("host"));
         if (hosts.values().stream().anyMatch(host -> !"orca".equals(host))) {
             throw new IllegalArgumentException("run override host must be orca");
         }
-        if (profiles.isEmpty() && efforts.isEmpty() && hosts.isEmpty()) return NONE;
-        return new RunOverride(profiles, efforts, hosts);
+        if (profiles.isEmpty() && efforts.isEmpty() && hosts.isEmpty() && models.isEmpty()) return NONE;
+        return new RunOverride(profiles, models, efforts, hosts);
     }
 
     private static Map<String, String> stringMap(Object raw) {
@@ -386,14 +502,16 @@ public final class RunOverride {
         Map<String, String> profiles = new LinkedHashMap<>();
         Map<String, String> efforts = new LinkedHashMap<>();
         Map<String, String> hosts = new LinkedHashMap<>();
+        Map<String, String> models = new LinkedHashMap<>();
         for (int index = 0; index < args.length; index++) {
             String flag = args[index];
-            if (Set.of("--use", "--effort", "--host").contains(flag)
+            if (Set.of("--use", "--model", "--effort", "--host").contains(flag)
                     && (index + 1 == args.length || args[index + 1].startsWith("--"))) {
                 throw new IllegalArgumentException(flag + " needs stage=value");
             }
             if ("--use".equals(flag)) putPair(profiles, args[++index], "--use");
             else if ("--effort".equals(flag)) putPair(efforts, args[++index], "--effort");
+            else if ("--model".equals(flag)) putPair(models, args[++index], "--model");
             else if ("--host".equals(flag)) putPair(hosts, args[++index], "--host");
         }
         for (Map.Entry<String, String> host : hosts.entrySet()) {
@@ -402,8 +520,8 @@ public final class RunOverride {
                         + " is not supported; the only overlay runner is orca");
             }
         }
-        if (profiles.isEmpty() && efforts.isEmpty() && hosts.isEmpty()) return NONE;
-        return new RunOverride(profiles, efforts, hosts);
+        if (profiles.isEmpty() && efforts.isEmpty() && hosts.isEmpty() && models.isEmpty()) return NONE;
+        return new RunOverride(profiles, models, efforts, hosts);
     }
 
     /**
@@ -415,9 +533,12 @@ public final class RunOverride {
         Map<String, String> profiles = new LinkedHashMap<>();
         Map<String, String> efforts = new LinkedHashMap<>();
         Map<String, String> hosts = new LinkedHashMap<>();
+        Map<String, String> models = new LinkedHashMap<>();
         for (String stage : node.keys()) {
             Values row = node.optMap(stage).rejectUnknownKeys(ROW_KEYS);
             String profile = row.optString("profile", null);
+            String model = row.optString("model", null);
+            if (model != null) models.put(stage, model);
             String effort = row.optString("effort", null);
             String host = row.optString("host", null);
             if (profile != null) profiles.put(stage, profile);
@@ -431,8 +552,8 @@ public final class RunOverride {
                 }
             }
         }
-        if (profiles.isEmpty() && efforts.isEmpty() && hosts.isEmpty()) return NONE;
-        return new RunOverride(profiles, efforts, hosts);
+        if (profiles.isEmpty() && efforts.isEmpty() && hosts.isEmpty() && models.isEmpty()) return NONE;
+        return new RunOverride(profiles, models, efforts, hosts);
     }
 
     /** The {@code use:} block as a task file would carry it, or "" when there is nothing to say. */
@@ -443,6 +564,9 @@ public final class RunOverride {
             yaml.append("  ").append(stage).append(":\n");
             if (profileByStage.containsKey(stage)) {
                 yaml.append("    profile: ").append(profileByStage.get(stage)).append('\n');
+            }
+            if (modelByStage.containsKey(stage)) {
+                yaml.append("    model: ").append(modelByStage.get(stage)).append('\n');
             }
             if (effortByStage.containsKey(stage)) {
                 yaml.append("    effort: ").append(effortByStage.get(stage)).append('\n');

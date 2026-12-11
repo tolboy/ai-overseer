@@ -275,6 +275,10 @@ public final class OrcaDecisionGate {
         if (decision.options().contains("advance")) {
             text.append(". advance starts the next run of this task after you dealt with the blocker");
         }
+        if (decision.options().contains("advance-to-gates")) {
+            text.append(". advance-to-gates keeps the writer's tree and runs the gates and reviews"
+                    + " without the writer");
+        }
         if (decision.options().contains("waive")) {
             text.append(". waive accepts a stop whose blockers are only contract gaps"
                     + " and is recorded with oseer approve --decision waive --finding <id>");

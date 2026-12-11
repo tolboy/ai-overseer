@@ -45,6 +45,15 @@ final class DashboardRouter {
     private final Supplier<RunLauncher> launcherSupplier;
     private final Supplier<Integer> portSupplier;
 
+    private final CredentialWarnings credentialWarnings;
+    /** Null for an embedded router: then the snapshot cache ages out like the old poll. */
+    private volatile DashboardWatch watch;
+    private final SnapshotCache<String> stateCache = new SnapshotCache<>(
+            () -> watch == null ? 0 : watch.version(), () -> watch != null && watch.live(), System::nanoTime);
+    private volatile DashboardEvents events;
+    /** Ordinary requests share the old pool size; event streams are counted separately. */
+    private final java.util.concurrent.Semaphore requestSlots = new java.util.concurrent.Semaphore(8);
+
     DashboardRouter(
             Path project,
             Path home,
@@ -59,6 +68,27 @@ final class DashboardRouter {
             Function<String, String> environment,
             Supplier<RunLauncher> launcherSupplier,
             Supplier<Integer> portSupplier) {
+        this(project, home, token, renderedIndexHtml, decisions, nextRun, settings, analytics, connections, models,
+                environment, launcherSupplier, portSupplier,
+                new CredentialWarnings(new dev.oseer.execution.CredentialResolver(environment)));
+    }
+
+    DashboardRouter(
+            Path project,
+            Path home,
+            String token,
+            String renderedIndexHtml,
+            Dashboard.DecisionOpener decisions,
+            NextRun nextRun,
+            SettingsEditor settings,
+            RunAnalytics analytics,
+            ConnectionService connections,
+            ModelSettingsService models,
+            Function<String, String> environment,
+            Supplier<RunLauncher> launcherSupplier,
+            Supplier<Integer> portSupplier,
+            CredentialWarnings credentialWarnings) {
+        this.credentialWarnings = credentialWarnings;
         this.project = project;
         this.home = home;
         this.token = token;
@@ -74,15 +104,71 @@ final class DashboardRouter {
         this.portSupplier = portSupplier;
     }
 
+    /** Turns on the file watcher and GET /api/events. {@code open} goes false when the server stops. */
+    DashboardRouter live(DashboardWatch watcher, java.util.function.BooleanSupplier open) {
+        this.watch = watcher;
+        this.events = new DashboardEvents(this::stateJson, this::jobsJson,
+                () -> watcher == null ? 0 : watcher.version(), open);
+        return this;
+    }
+
     void handle(HttpExchange exchange) throws IOException {
         String authority = "127.0.0.1:" + portSupplier.get();
         Response response;
         if (!HttpResponses.validLocalRequest(exchange, authority)) {
             response = Response.jsonRaw(403, "{}");
+        } else if ("GET".equals(exchange.getRequestMethod()) && "/api/events".equals(exchange.getRequestURI().getPath())) {
+            DashboardEvents stream = events;
+            if (stream != null && stream.serve(exchange)) return;
+            response = Response.json(503, Map.of("error", "events_unavailable"));
         } else {
-            response = dispatch(exchange);
+            requestSlots.acquireUninterruptibly();
+            try {
+                response = dispatch(exchange);
+            } finally {
+                requestSlots.release();
+            }
         }
         HttpResponses.sendDashboard(exchange, response);
+    }
+
+    /** The overview snapshot as JSON, shared by GET /api/state and the event stream; null when unavailable. */
+    String stateJson() {
+        try {
+            return stateCache.get(() -> Json.write(
+                    DashboardState.snapshot(project, UserConfig.load(home), credentialWarnings::get)));
+        } catch (Exception failed) {
+            LOG.debug("Dashboard state snapshot failed", failed);
+            return null;
+        }
+    }
+
+    String jobsJson() {
+        RunLauncher runs = launcherSupplier.get();
+        try {
+            return Json.write(Map.of("enabled", runs != null, "jobs", runs == null ? List.of() : runs.jobs()));
+        } catch (RuntimeException failed) {
+            LOG.debug("Launch job list failed", failed);
+            return null;
+        }
+    }
+
+    int stateBuilds() { return stateCache.builds(); }
+
+    private void changedHere() {
+        stateCache.invalidate();
+        DashboardWatch watcher = watch;
+        if (watcher != null) watcher.touch();
+    }
+
+    /**
+     * A write that succeeded. Credential warnings are dropped before the version moves, so a
+     * concurrent {@code /api/state} cannot cache the old warnings under the new version.
+     * Read-only previews and refused requests do not call this.
+     */
+    private void noteMutation() {
+        credentialWarnings.invalidate();
+        changedHere();
     }
 
     private Response dispatch(HttpExchange exchange) throws IOException {
@@ -131,9 +217,13 @@ final class DashboardRouter {
         }
         if (path.startsWith("/api/models/")) {
             var outcome = models.apply(path.substring("/api/models/".length()), payload);
+            if (outcome.status() >= 200 && outcome.status() < 300) noteMutation();
             return Response.json(outcome.status(), outcome.report());
         }
-        ConnectionService.Outcome outcome = connections.apply(path.substring("/api/connections/".length()), payload);
+        String operation = path.substring("/api/connections/".length());
+        ConnectionService.Outcome outcome = connections.apply(operation, payload);
+        // A check reads the connection and does not write it. Other successes do.
+        if (outcome.status() >= 200 && outcome.status() < 300 && !"check".equals(operation)) noteMutation();
         return Response.json(outcome.status(), outcome.report());
     }
 
@@ -153,6 +243,13 @@ final class DashboardRouter {
                 case "/api/launch/attach" -> runs.attach(payload);
                 default -> throw new RunLauncher.Refused(404, "launch_unknown", "no such action");
             };
+            // inspect and preview only read. attach persists a job, so it moves the version.
+            // A refused launch throws before this.
+            if ("/api/launch/start".equals(path) || "/api/launch/answer".equals(path)
+                    || "/api/launch/land".equals(path) || "/api/launch/cancel".equals(path)
+                    || "/api/launch/attach".equals(path)) {
+                noteMutation();
+            }
             return Response.json(200, result);
         } catch (RunLauncher.Refused refused) {
             return Response.json(refused.status(), refused.toMap());
@@ -173,7 +270,9 @@ final class DashboardRouter {
             return Response.html(404, notice("{{t:dash.no_such_run}}"));
         }
         try {
-            return Response.redirect(decisions.open(runId));
+            String url = decisions.open(runId);
+            noteMutation();
+            return Response.redirect(url);
         } catch (Exception refused) {
             LOG.debug("Decision page open refused for run " + runId, refused);
             return Response.html(409, notice(
@@ -196,6 +295,7 @@ final class DashboardRouter {
                 case "/api/settings/apply" -> settings.apply(request);
                 default -> nextRun.preview(request);
             };
+            if ("/api/settings/apply".equals(path)) noteMutation();
             return Response.json(200, result);
         } catch (NextRun.Conflict changed) {
             return Response.json(409, Map.of("error", "config_conflict", "message", changed.getMessage()));
@@ -217,6 +317,7 @@ final class DashboardRouter {
             case "/api/connections" -> getConnections();
             case "/api/next-run" -> getNextRun(exchange);
             case "/api/config" -> getConfig();
+            case "/api/pipeline" -> getPipeline();
             case "/api/launch/jobs" -> getLaunchJobs();
             case "/api/state" -> getState();
             case "/api/settings" -> getSettings(exchange);
@@ -255,11 +356,14 @@ final class DashboardRouter {
             }
         }
         if (path.startsWith("/api/runs/")) {
-            Path runProject = jobProject(exchange);
+            String runId = path.substring("/api/runs/".length());
+            Path runProject = runProject(exchange, runId);
             try {
                 if (runProject == null) throw new RunTimeline.NotFound();
-                return Response.json(200, RunTimeline.read(runProject, path.substring("/api/runs/".length())));
+                return Response.json(200, RunTimeline.read(runProject, runId));
             } catch (RunTimeline.NotFound missing) {
+                Map<String, Object> fallback = jobTimelineFallback(exchange, runId);
+                if (fallback != null) return Response.json(200, fallback);
                 return Response.json(404, Map.of("error", "run_not_found"));
             } catch (Exception unavailable) {
                 LOG.debug("Run timeline unavailable for " + path, unavailable);
@@ -315,6 +419,19 @@ final class DashboardRouter {
         }
     }
 
+    private Response getPipeline() {
+        try {
+            ProcessRunner processes = new ProcessRunner();
+            UserConfig user = UserConfig.load(home);
+            Map<String, Object> config = ConfigView.of(project, user,
+                    profile -> RoleRunner.executableFound(processes, profile), environment);
+            return Response.json(200, PipelineView.of(config, models.list(), user));
+        } catch (Exception failed) {
+            LOG.debug("Pipeline view failed", failed);
+            return Response.json(503, Map.of("error", "pipeline_unavailable"));
+        }
+    }
+
     private Response getLaunchJobs() {
         RunLauncher runs = launcherSupplier.get();
         return Response.json(200, Map.of("enabled", runs != null, "jobs", runs == null ? List.of() : runs.jobs()));
@@ -330,7 +447,7 @@ final class DashboardRouter {
             return Response.jsonRaw(404, "{}");
         }
         try {
-            Path runProject = jobProject(exchange);
+            Path runProject = runProject(exchange, parts[0]);
             if (runProject == null) throw new RunTimeline.NotFound();
             RunTimeline.Evidence evidence = RunTimeline.evidence(runProject, parts[0], parts[1], parts[2]);
             return Response.binary(200, evidence.contentType(), evidence.bytes());
@@ -343,12 +460,10 @@ final class DashboardRouter {
     }
 
     private Response getState() {
-        try {
-            return Response.json(200, DashboardState.snapshot(project, UserConfig.load(home)));
-        } catch (Exception failed) {
-            LOG.debug("Dashboard state snapshot failed", failed);
-            return Response.json(503, Map.of("error", "State unavailable; inspect Overseer configuration"));
-        }
+        String json = stateJson();
+        return json == null
+                ? Response.json(503, Map.of("error", "State unavailable; inspect Overseer configuration"))
+                : Response.jsonRaw(200, json);
     }
 
     private Response getSettings(HttpExchange exchange) {
@@ -377,11 +492,83 @@ final class DashboardRouter {
         }
     }
 
-    private Path jobProject(HttpExchange exchange) {
+    private Path runProject(HttpExchange exchange, String runId) {
         String job = HttpResponses.parseQuery(exchange.getRequestURI().getRawQuery()).get("job");
-        if (job == null || job.isBlank()) return project;
+        if (job != null && !job.isBlank()) {
+            RunLauncher runs = launcherSupplier.get();
+            return runs == null ? null : runs.projectOf(job);
+        }
+        return DashboardState.locateRunRoot(project, runId);
+    }
+
+    /**
+     * Synthesizes a starting or failed-before-reservation timeline from an active/ended launcher
+     * job so opening a freshly started run never stalls on HTTP 404 "Run not found." while
+     * pre-run checks execute or when pre-run checks refuse launch before run.json exists.
+     */
+    private Map<String, Object> jobTimelineFallback(HttpExchange exchange, String runId) {
+        String jobId = HttpResponses.parseQuery(exchange.getRequestURI().getRawQuery()).get("job");
+        if (jobId == null || jobId.isBlank()) return null;
         RunLauncher runs = launcherSupplier.get();
-        return runs == null ? null : runs.projectOf(job);
+        if (runs == null) return null;
+        Map<String, Object> job;
+        try {
+            job = runs.job(jobId);
+        } catch (RunLauncher.Refused ignored) {
+            return null;
+        }
+        if (!runId.equals(job.get("run_id"))) return null;
+        String jobState = String.valueOf(job.getOrDefault("state", ""));
+        Map<String, Object> timeline = new java.util.LinkedHashMap<>();
+        timeline.put("run_id", runId);
+        timeline.put("task_id", job.get("label"));
+        timeline.put("observed_at", java.time.Instant.now().toString());
+        if (job.get("started_at") != null) timeline.put("started_at", job.get("started_at"));
+        timeline.put("steps", List.of());
+        timeline.put("workflow", List.of());
+        Map<String, Object> totals = new java.util.LinkedHashMap<>();
+        if (job.get("elapsed_ms") != null) totals.put("duration_ms", job.get("elapsed_ms"));
+        totals.put("duration_complete", !"running".equals(jobState));
+        timeline.put("totals", totals);
+        List<String> narration = job.get("narration") instanceof List<?> lines
+                ? lines.stream().map(String::valueOf).toList() : List.of();
+        if ("running".equals(jobState)) {
+            timeline.put("state", "starting");
+            if (!narration.isEmpty()) {
+                int from = Math.max(0, narration.size() - 6);
+                timeline.put("next_step", String.join("\n", narration.subList(from, narration.size())));
+            } else {
+                timeline.put("next_step", "Starting process and running pre-run checks…");
+            }
+            return timeline;
+        }
+        timeline.put("state", "finished");
+        timeline.put("ok", false);
+        Map<?, ?> result = job.get("result") instanceof Map<?, ?> map ? map : Map.of();
+        String code = result.get("code") instanceof String text && !text.isBlank() ? text : jobState;
+        timeline.put("reason", code);
+        List<Map<String, Object>> causes = new java.util.ArrayList<>();
+        if (result.get("failed_checks") instanceof List<?> rows) {
+            for (Object raw : rows) {
+                if (raw instanceof Map<?, ?> row) {
+                    Map<String, Object> cause = new java.util.LinkedHashMap<>();
+                    cause.put("stage", "pre-run check");
+                    if (row.get("profile") != null) cause.put("profile", row.get("profile"));
+                    if (row.get("code") != null) cause.put("code", row.get("code"));
+                    causes.add(cause);
+                }
+            }
+        }
+        if (!causes.isEmpty()) timeline.put("stop_causes", causes);
+        List<String> notes = new java.util.ArrayList<>();
+        if (result.get("message") instanceof String msg && !msg.isBlank()) notes.add(msg);
+        if (job.get("note") instanceof String note && !note.isBlank()) notes.add(note);
+        if (!narration.isEmpty()) {
+            int from = Math.max(0, narration.size() - 10);
+            notes.add(String.join("\n", narration.subList(from, narration.size())));
+        }
+        if (!notes.isEmpty()) timeline.put("next_step", String.join("\n", notes));
+        return timeline;
     }
 
     private static String notice(String text) {

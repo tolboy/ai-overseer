@@ -63,6 +63,9 @@ and keep unavailable fields for earlier attempts under `<unknown>`. A historical
 `model` field has no reliable provenance and establishes neither requested nor reported
 model. The original field stays in the evidence; grouping uses `model_requested`,
 `model_reported` or the corresponding labelled values in `measurement_context`.
+For workflow role reviews, `model_reported` is optional telemetry, not proof of who
+served a request. Missing or differing telemetry does not change independence:
+routing uses the dispatched profile, requested model, and recorded writer developers.
 
 An Orca worker fenced before its first vendor turn returns its budget reservation.
 When evidence explicitly records `budget_charged: false`, the attempt remains in

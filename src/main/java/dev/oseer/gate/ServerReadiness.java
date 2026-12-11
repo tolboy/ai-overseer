@@ -107,6 +107,8 @@ public final class ServerReadiness {
                     .timeout(read).build();
             HttpResponse<Void> response = client.send(request, HttpResponse.BodyHandlers.discarding());
             return "HTTP " + response.statusCode();
+        } catch (InterruptedException cancelled) {
+            throw cancelled;
         } catch (java.net.ConnectException refused) {
             return "connection refused";
         } catch (java.net.http.HttpTimeoutException slow) {

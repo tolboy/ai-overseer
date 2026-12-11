@@ -135,15 +135,15 @@ final class RoleFailoverPolicy {
     private List<RoleResolver.Candidate> candidates(RoleResolver.Availability admission) {
         return new RoleResolver().candidates(stage.role(), user.policy(), user.profiles(), stage.writers(),
                 admission, exclusions.exhausted(), exclusions.failed(), exclusions.unavailable(),
-                stage.alreadyReviewed());
+                stage.alreadyReviewed(), stage.name(), stage.overlay(), user);
     }
 
     private Profile adaptForDispatch(Profile profile) {
-        return stage.overlay().problem(stage.name(), profile, user.profiles()) == null ? adapt(profile) : null;
+        return stage.overlay().problem(stage.name(), profile, user.profiles(), user) == null ? adapt(profile) : null;
     }
 
     private Profile adapt(Profile profile) {
-        return stage.overlay().adapt(stage.name(), profile, user.profiles());
+        return stage.overlay().adapt(stage.name(), profile, user.profiles(), user);
     }
 
     static boolean canFailOver(RoleExecutor.Result result, Profile profile, boolean interrupted) {
@@ -187,17 +187,25 @@ final class RoleFailoverPolicy {
     }
 
     private static String familyOf(Profile profile) {
+        // Independence maps the Antigravity login to Google. This rule follows the model
+        // that login actually ran: agy + Claude is Anthropic, agy + Gemini is Google.
+        String raw = profile.vendor() == null ? "" : profile.vendor().toLowerCase(Locale.ROOT);
+        if ("agy".equals(raw) || "antigravity".equals(raw)) return familyFromModel(profile.model());
         String modelVendor = Profile.canonicalVendor(profile.modelVendor());
         String vendor = Profile.canonicalVendor(profile.vendor());
         for (String token : new String[] {modelVendor, vendor}) {
             if ("x-ai".equals(token) || "openai".equals(token) || "anthropic".equals(token)
                     || "google".equals(token)) return token;
         }
-        String model = profile.model() == null ? "" : profile.model().toLowerCase(Locale.ROOT);
-        if (model.startsWith("x-ai/") || model.startsWith("grok")) return "x-ai";
-        if (model.startsWith("openai/") || model.startsWith("gpt-")) return "openai";
-        if (model.startsWith("anthropic/") || model.startsWith("claude")) return "anthropic";
-        if (model.startsWith("google/") || model.startsWith("gemini")) return "google";
+        return familyFromModel(profile.model());
+    }
+
+    private static String familyFromModel(String model) {
+        String id = model == null ? "" : model.toLowerCase(Locale.ROOT);
+        if (id.startsWith("x-ai/") || id.startsWith("grok")) return "x-ai";
+        if (id.startsWith("openai/") || id.startsWith("gpt-")) return "openai";
+        if (id.startsWith("anthropic/") || id.startsWith("claude")) return "anthropic";
+        if (id.startsWith("google/") || id.startsWith("gemini")) return "google";
         return null;
     }
 

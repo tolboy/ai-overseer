@@ -25,6 +25,7 @@ public final class UserSetup {
             "profiles/codex-visual-qa.yaml",
             "profiles/agy-plan-review.yaml",
             "profiles/claude-visual-qa-mcp.yaml",
+            "profiles/claude-implement.yaml",
             "prompts/reviewer.md",
             "prompts/implementer.md",
             "prompts/visual-qa.md",

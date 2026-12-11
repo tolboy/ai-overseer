@@ -9,13 +9,7 @@ button{background:#233a35;color:#9ee9c6;border:1px solid #2f5a4d;border-radius:6
 details.timeline{white-space:normal;font-weight:400;max-width:480px}details.timeline summary{cursor:pointer;color:#9fb4c6}details.timeline div{padding:2px 0}
 #tasks td:nth-child(8){white-space:pre-line;min-width:320px;max-width:520px}
 select,textarea{background:#19232c;border:1px solid #405363;border-radius:6px;padding:8px;color:inherit;font:inherit;max-width:100%;box-sizing:border-box}
-#next-run{border:1px solid #405363;border-radius:10px;padding:16px;margin:24px 0}
-#next-run label{display:flex;flex-direction:column;gap:5px;min-width:0}
-#next-run select,#next-run input{min-width:0;width:100%;box-sizing:border-box}
-#next-run fieldset{border:1px solid #405363;border-radius:8px;margin:12px 0;padding:12px;min-width:0}
 .next-fields{display:grid;grid-template-columns:2fr 1fr 1fr;gap:12px}.next-filter{margin-bottom:8px}
-#next-run pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}#next-run textarea{width:100%;min-height:90px}
-#next-run button{margin:6px 6px 6px 0}#next-run button:disabled{opacity:.5;cursor:default}
 .editor{border:1px solid #405363;border-radius:10px;padding:16px;margin:24px 0;min-width:0}
 .editor label{display:flex;flex-direction:column;gap:5px;min-width:0}.editor input,.editor select{min-width:0;width:100%;box-sizing:border-box}
 .editor fieldset{border:1px solid #405363;min-width:0;border-radius:8px;margin:12px 0}.editor pre{white-space:pre-wrap;overflow-wrap:anywhere}
@@ -52,13 +46,14 @@ nav{display:flex;flex-wrap:wrap;gap:16px;margin:20px 0}a{color:#9ee9c6}.editor d
 .pr-diff-line[data-diff=removed]{background:#412c30;color:#ffc5be}
 .pr-diff-line[data-diff=context]{color:#b7cede}
 @media(max-width:720px){.pr-layout{grid-template-columns:minmax(0,1fr);gap:14px}.pr-runs{max-height:180px}.pr-stage,.pr-summary{padding:12px}}
-@media(max-width:700px){.next-fields{grid-template-columns:1fr}#next-run{padding:10px}#next-run fieldset{padding:8px}}
-{{SHELL_CSS}}{{LAUNCH_CSS}}</style>
+@media(max-width:700px){.next-fields{grid-template-columns:1fr}}
+{{SHELL_CSS}}{{LAUNCH_CSS}}{{BOARD_CSS}}</style>
 <meta name="oseer-token" content="{{TOKEN}}"><meta name="oseer-actions" content="{{ACTIONS}}">
 <meta name="oseer-settings-token" content="{{SETTINGS_TOKEN}}">
 {{SHELL_HEADER}}
 <main>
-<div class="panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview">{{SHELL_OVERVIEW}}
+<div class="panel" id="panel-board" role="tabpanel" aria-labelledby="tab-board">{{BOARD_HTML}}</div>
+<div class="panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" hidden>{{SHELL_OVERVIEW}}
 <h2>{{t:dash.awaiting_your_decision}}</h2><p class="muted">{{t:dash.the_button_opens_the_decision}}</p>
 <div class="scroll" tabindex="0"><table><thead><tr><th>{{t:dash.run_task}}</th><th>{{t:dash.question}}</th><th>{{t:dash.options}}</th><th>{{t:dash.asked}}</th><th>{{t:dash.page}}</th><th></th></tr></thead><tbody id="pending"></tbody></table><div id="pending-empty" class="empty" hidden>{{t:dash.no_open_decisions}}</div></div>
 </div>
@@ -70,33 +65,6 @@ nav{display:flex;flex-wrap:wrap;gap:16px;margin:20px 0}a{color:#9ee9c6}.editor d
 <h2>{{t:dash.execution_attempts}}</h2><input id="filter" aria-label="{{t:dash.run_filter}}" placeholder="{{t:dash.search_by_run_role_or}}">
 <p class="muted">{{t:dash.refreshes_every_2_seconds_the}}</p>
 <div class="scroll" tabindex="0"><table><thead><tr><th>{{t:dash.run_stage}}</th><th>{{t:dash.role_profile}}</th><th>Runner</th><th>{{t:dash.requested}}</th><th>{{t:dash.confirmed_by_orca}}</th><th>{{t:dash.status_dispatch}}</th></tr></thead><tbody id="attempts"></tbody></table><div id="empty" class="empty" hidden>{{t:dash.no_attempts_yet_this_dashboard}}</div></div>
-</div>
-<div class="panel" id="panel-next" role="tabpanel" aria-labelledby="tab-next">
-<section id="next-run" aria-labelledby="next-title">
-<h2 id="next-title">{{t:dash.next_run}}</h2>
-<p class="muted">{{t:dash.choose_a_task_and_run}}</p>
-<label>{{t:dash.task}}<select id="next-task"><option value="">{{t:dash.loading_tasks}}</option></select></label>
-<p id="next-status" role="status" aria-live="polite"></p>
-<pre id="next-contract"></pre><div id="next-stages"></div>
-{{BUDGET_HTML}}
-<datalist id="next-efforts"><option value="low"><option value="medium"><option value="high"><option value="xhigh"><option value="max"></datalist>
-<p class="muted">{{t:dash.effort_outside_the_profile_is}}</p>
-<button id="next-preview" type="button" disabled>{{t:dash.check_lineup_and_budget}}</button>
-<button id="next-reset" type="button" disabled>{{t:dash.reset_selection_and_reload}}</button>
-<div id="next-result" hidden>
-<h3>Preview</h3><pre id="next-cast"></pre><pre id="next-budget"></pre><pre id="next-problems" class="bad"></pre>
-<p id="task-edit-file" class="muted"></p><pre id="task-edit-diff"></pre>
-<button id="task-apply" type="button" disabled>{{t:dash.apply_to_task_file}}</button><p id="task-save-status" role="status"></p>
-<p class="muted">{{t:dash.preview_checks_settings_before_starting}}</p>
-<label>{{t:dash.cli_dry_run}}<textarea id="next-dry-command" readonly></textarea></label>
-<button type="button" data-next-copy="next-dry-command">{{t:dash.copy_dry_run}}</button>
-<label>{{t:dash.cli_run}}<textarea id="next-run-command" readonly></textarea></label>
-<button type="button" data-next-copy="next-run-command">{{t:dash.copy_run_command}}</button>
-<label>{{t:dash.task_use_merged_with_task}}<textarea id="next-yaml" readonly placeholder="{{t:dash.no_stage_pins}}"></textarea></label>
-<button type="button" data-next-copy="next-yaml">{{t:dash.copy_use}}</button>
-</div></section>
-<p class="muted">{{t:dash.overseer_defines_the_workflow_and}}</p>
-<h2>{{t:dash.tasks}}</h2><div class="scroll" tabindex="0"><table><thead><tr><th>{{t:dash.task}}</th><th>{{t:dash.risk}}</th><th>{{t:dash.calls}}</th><th>{{t:dash.money}}</th><th>{{t:dash.time}}</th><th>{{t:dash.fixes}}</th><th>Visual QA</th><th>{{t:dash.will_run}}</th><th>Overlay</th></tr></thead><tbody id="tasks"></tbody></table><div id="tasks-empty" class="empty" hidden>{{t:dash.no_tasks}}</div></div>
 </div>
 <div class="panel" id="panel-roles" role="tabpanel" aria-labelledby="tab-roles">
 {{MODEL_SETTINGS}}
@@ -144,6 +112,20 @@ nav{display:flex;flex-wrap:wrap;gap:16px;margin:20px 0}a{color:#9ee9c6}.editor d
 </main>
 <p id="problems" class="bad"></p>
 <script>
+// Polls wait while the tab is hidden: a backgrounded dashboard costs the server nothing.
+const oseerWhenVisible=()=>typeof document==='undefined'||!document.hidden?Promise.resolve():new Promise(resolve=>{const wake=()=>{if(!document.hidden){document.removeEventListener('visibilitychange',wake);resolve()}};document.addEventListener('visibilitychange',wake)});window.oseerWhenVisible=oseerWhenVisible;
+// One server-sent event stream replaces the poll timers. wait(kind) resolves with the pushed
+// payload, or with undefined after pollMs (no stream) / liveMs (stream open, safety refresh).
+// The stream closes while the tab is hidden and reopens when it is shown.
+const oseerEvents=(()=>{let source=null,live=false,retry=null;const waiters={state:[],jobs:[],changed:[]};
+const settle=(kind,payload)=>{const list=waiters[kind];waiters[kind]=[];for(const w of list)w(payload)};
+function open(){if(source||typeof EventSource==='undefined'||typeof document==='undefined'||document.hidden)return;clearTimeout(retry);source=new EventSource('/api/events');
+source.onopen=()=>{live=true};source.onerror=()=>{live=false;if(source&&source.readyState===2){source=null;retry=setTimeout(open,5000)}};
+for(const kind of Object.keys(waiters))source.addEventListener(kind,e=>{let d;try{d=JSON.parse(e.data)}catch(x){return}live=true;settle(kind,d)})}
+function close(){if(source){source.close();source=null}live=false}
+if(typeof document!=='undefined'&&document.addEventListener){document.addEventListener('visibilitychange',()=>document.hidden?close():open());if(document.readyState==='complete')open();else addEventListener('load',()=>setTimeout(open,0))}
+function wait(kind,pollMs,liveMs){return oseerWhenVisible().then(()=>new Promise(resolve=>{let done=false,timer;const finish=v=>{if(done)return;done=true;clearTimeout(timer);waiters[kind]=waiters[kind].filter(f=>f!==finish);resolve(v)};timer=setTimeout(()=>finish(undefined),live?(liveMs||30000):pollMs);waiters[kind].push(finish)}))}
+return {wait,live:()=>live}})();window.oseerEvents=oseerEvents;
 const $=id=>document.getElementById(id); let data;
 function costText(usd,unpriced){const n=Number(unpriced||0);const missing=usd==null||usd==='';const amount=missing?null:Number(usd);if(n>0&&(missing||amount===0))return '{{t:dash.cost_is_unknown}} ('+n+' {{t:dash.unpriced}})';const shown=missing?'—':'$'+amount.toFixed(amount<1?4:2);return n>0?shown+' (+'+n+' {{t:dash.unpriced}})':shown}
 function cell(tr,value){const td=document.createElement('td');td.textContent=value??'—';tr.append(td)}
@@ -172,38 +154,11 @@ function plannedDispatch(d){const stage=(d.stage??'—')+' → ';if(d.skipped)re
 if(!d.profile)return stage+'{{t:dash.no_one_available}} '+Object.entries(d.unresolved||{}).map(([p,r])=>p+' '+reason(r)).join(', ');
 const model=d.model??(d.runner==='orca'?'{{t:dash.default_agent_model}}':'{{t:dash.model_not_set}}');
 return stage+d.profile+' · '+(d.vendor??'{{t:dash.vendor_not_set}}')+' · '+model+' · '+(d.effort==null?'{{t:dash.effort_not_set}}':'effort='+d.effort)+' · '+(d.runner??'{{t:dash.runner_not_set}}')+(d.from_overlay===true?' (overlay)':'')+(d.refused?' {{t:dash.will_be_rejected}} '+reason(d.refused)+')':'')}
-let nextData=null,nextGeneration=0;
-function clearNext(){nextGeneration++;clearTaskEdit();$('next-result').hidden=true;for(const id of ['next-dry-command','next-run-command','next-yaml'])$(id).value=''}
 function labelled(parent,text,control){const label=document.createElement('label');label.append(document.createTextNode(text),control);parent.append(label);return control}
 function option(select,value,text){const item=document.createElement('option');item.value=value;item.textContent=text;select.append(item)}
-function nextTasks(tasks){const select=$('next-task'),old=select.value;select.replaceChildren();for(const t of tasks.filter(t=>!t.problem))option(select,t.task,t.task);
-if(!select.options.length)option(select,'','{{t:dash.no_available_tasks}}');else if(Array.from(select.options).some(o=>o.value===old))select.value=old;return loadNext()}
-async function loadNext(){clearNext();loadPersonal(null);const generation=nextGeneration,task=$('next-task').value;nextData=null;$('next-stages').replaceChildren();$('next-contract').textContent='';
-$('next-preview').disabled=true;$('next-reset').disabled=true;if(!task){$('next-status').textContent='{{t:dash.create_a_task_through_overseer}}';return}
-$('next-status').textContent='{{t:dash.reading_task}}';try{const response=await fetch('/api/next-run?task='+encodeURIComponent(task),{cache:'no-store'}),data=await response.json();if(generation!==nextGeneration)return;
-if(!response.ok)throw Error(data.message??data.error);nextData=data;
-$('next-contract').textContent=data.goal+'\n{{t:dash.mode}} '+(data.mode??'{{t:dash.not_set}}')+' {{t:dash.risk_2}} '+data.risk+' · scope: '+data.scope.join(', ')+'\n{{t:dash.checks}} '+data.acceptance.join('; ')+
-'\nVisual QA: '+(data.visual_qa?'{{t:dash.required}}':'{{t:dash.not_required}}')+' · {{t:dash.review_assurance}} '+data.review_assurance+'\n{{t:dash.stage_pins}} '+(data.task_use&&Object.keys(data.task_use).length?Object.entries(data.task_use).map(([k,v])=>k+' → '+(typeof v==='object'?JSON.stringify(v):v)).join(', '):'{{t:dash.none_policy_lineup}}');
-fillLimits(data);await loadPersonal(task);if(generation!==nextGeneration)return;
-for(const s of data.stages){const field=document.createElement('fieldset'),legend=document.createElement('legend');legend.textContent=s.stage+(s.role?' · '+s.role:'');field.append(legend);
-if(s.kind!=='ROLE'){const note=document.createElement('p');note.textContent='{{t:dash.machine_stage_conditions}} '+(s.when.join(', ')||'{{t:dash.always}}');field.append(note);$('next-stages').append(field);continue}
-field.dataset.nextStage=s.stage;const filter=document.createElement('select');filter.className='next-filter';option(filter,'','{{t:dash.all_vendors_option_filter}}');for(const v of [...new Set(s.profiles.map(p=>p.vendor))])option(filter,v,v);labelled(field,'{{t:dash.vendor_profile_filter}}',filter);
-const grid=document.createElement('div');grid.className='next-fields';field.append(grid);
-const profile=document.createElement('select');profile.dataset.nextKind='profile';profile.setAttribute('aria-label',s.stage+' {{t:dash.profile}}');
-function fillProfiles(){profile.replaceChildren();option(profile,'','{{t:dash.from_policy_no_task_pin}}');for(const p of s.profiles.filter(p=>!filter.value||p.vendor===filter.value))option(profile,p.profile,p.profile+' · '+p.vendor+' · '+(p.model??'{{t:dash.default_model}}')+' · '+(p.effort??'{{t:dash.effort_not_set}}')+' · '+p.runner+(p.verified?' {{t:dash.verified}}':' {{t:dash.not_verified}}'))}
-fillProfiles();labelled(grid,'{{t:dash.profile_model_runner}}',profile);
-const effort=document.createElement('input');effort.dataset.nextKind='effort';effort.setAttribute('list','next-efforts');effort.setAttribute('aria-label',s.stage+' · {{t:launch.effort}}');effort.placeholder='{{t:dash.from_profile}}';effort.maxLength=120;labelled(grid,'{{t:dash.effort_custom}}',effort);
-const host=document.createElement('select');host.dataset.nextKind='host';host.setAttribute('aria-label',s.stage+' {{t:dash.placement}}');option(host,'','{{t:dash.from_profile}}');option(host,'orca','{{t:dash.orca_declared_profile}}');labelled(grid,'{{t:dash.placement_2}}',host);
-for(const control of [profile,effort,host]){const saved=data.task_use[control.dataset.nextKind]?.[s.stage];if(saved){if(control===profile&&!Array.from(profile.options).some(o=>o.value===saved))option(profile,saved,saved+' {{t:dash.unavailable}}');control.value=saved}}
-const note=document.createElement('p');note.className='muted';note.textContent='{{t:dash.conditions}} '+(s.when.join(', ')||'{{t:dash.always}}')+' · policy '+(s.strategy??'—')+': '+(s.fallback.join(' → ')||'{{t:dash.role_not_configured}}');field.append(note);
-filter.addEventListener('change',()=>{fillProfiles();clearNext();$('next-status').textContent='{{t:dash.filter_changed_choose_a_profile}}'});
-for(const control of [profile,effort,host])control.addEventListener('input',()=>{clearNext();$('next-status').textContent='{{t:dash.selection_changed_repeat_preview}}'});$('next-stages').append(field)}
-$('next-status').textContent='{{t:dash.task_loaded_choose_parameters_and}}';$('next-preview').disabled=false;$('next-reset').disabled=false;
-}catch(e){if(generation===nextGeneration){$('next-status').textContent='{{t:dash.could_not_read_task}} '+e.message;$('next-reset').disabled=false}}}
-$('next-task').addEventListener('change',loadNext);$('next-reset').addEventListener('click',loadNext);
-$('next-preview').addEventListener('click',previewTask);
-for(const button of document.querySelectorAll('[data-next-copy]'))button.addEventListener('click',async()=>{const output=$(button.dataset.nextCopy);if(!output.value||$('next-result').hidden)return;
-try{await navigator.clipboard.writeText(output.value);$('next-status').textContent='{{t:dash.copied}}'}catch(e){output.focus();output.select();$('next-status').textContent='{{t:dash.text_selected_use_the_keyboard}}'}});
+function nextTasks(tasks){const select=$('personal-task'),old=select.value;select.replaceChildren();for(const t of tasks.filter(t=>!t.problem))option(select,t.task,t.task);
+if(!select.options.length)option(select,'','{{t:dash.no_available_tasks}}');else if(Array.from(select.options).some(o=>o.value===old))select.value=old;return loadPersonal(select.value)}
+$('personal-task').addEventListener('change',()=>loadPersonal($('personal-task').value));
 function drawConfig(config){const stages=$('stages');stages.replaceChildren();
 for(const s of config.stages||[]){const head=document.createElement('tr');const td=document.createElement('td');td.colSpan=5;
 let text=s.stage+(s.role?' · '+s.role:'')+' · '+(s.kind==='role'?('{{t:dash.strategy}} '+(s.strategy??'—')+(s.require_independent_vendor?' {{t:dash.independent_vendor_required}}':'')+(s.same_vendor_peer?' {{t:dash.pair}} '+s.same_vendor_peer:'')+(s.judged_against?' {{t:dash.against_writer}} '+s.judged_against.profile+' ('+s.judged_against.vendor+')':'')):'{{t:dash.machine_stage_not_filled_by}}')+(s.when&&s.when.length?' {{t:dash.when}} '+s.when.join(', '):'');
@@ -211,10 +166,13 @@ if(s.unresolved)text+=' · '+reason(s.unresolved);td.textContent=text;td.style.f
 for(const c of s.candidates||[]){const tr=document.createElement('tr');const verdict=s.judged_against?c.rejected_after_writer:c.rejected;
 [(c.would_run?'▶ ':'')+c.profile+' · '+(c.vendor??'{{t:dash.vendor_not_set}}'),[(c.model??(c.model_note==='agent_default'?'{{t:dash.default_agent_model}}':'{{t:dash.model_not_set}}')),c.effort??'{{t:dash.effort_not_set}}',c.runner,c.connection?('{{t:dash.connection}} '+c.connection):null,c.model_vendor?('{{t:dash.model_vendor}} '+c.model_vendor):null,c.execution==='text_completion_only'?'{{t:dash.text_completion}}':null].filter(Boolean).join(' · '),c.verified?'{{t:conn.yes}}':'{{t:conn.no}}',reason(verdict)+(c.assurance&&c.assurance!=='independent'&&!verdict?' · '+c.assurance:''),c.cost_reported===false?'{{t:dash.unknown_orca_does_not_report}}':(c.max_cost_usd!=null?'{{t:dash.bound}} $'+c.max_cost_usd:'{{t:dash.as_reported_by_vendor}}')].forEach(v=>cell(tr,v));stages.append(tr)}}
 table('limits',(config.limits||[]).map(l=>[l.key,l.value==null?'—':typeof l.value==='object'?JSON.stringify(l.value):String(l.value),sources[l.source]??l.source]));
-const tasks=config.tasks||[];table('tasks',tasks.map(t=>t.problem?[t.task,'{{t:dash.error}} '+t.problem,'','','','','','','']:[t.task,sourced(t.risk),sourced(t.max_role_runs),(t.cost_cap?.value==='off'?'{{t:dash.tracking_without_a_spending_limit}}':(t.cost_cap?.value==='strict'?'{{t:dash.strict_cap}} $':'{{t:dash.threshold}} $')+(t.max_cost_usd?.value??'—')+' · '+(sources[t.max_cost_usd?.source]??'')),sourced(t.max_elapsed_minutes),sourced(t.max_fix_attempts),sourced(t.visual_qa),(t.would_run||[]).map(plannedDispatch).join('\n')||'—',(t.overlay||[]).map(o=>o.stage+' '+o.what+'='+o.value+(o.refused?' {{t:dash.will_be_rejected}} '+reason(o.refused)+')':o.skipped?' {{t:dash.stage_skipped}}':'')).join('; ')||'—']));
-$('tasks-empty').hidden=tasks.length>0}
+}
 async function loadConfig(){$('config-status').textContent='{{t:dash.reading}}';try{const response=await fetch('/api/config',{cache:'no-store'});if(!response.ok)throw Error('unavailable');const config=await response.json();drawConfig(config);await nextTasks(config.tasks||[]);$('config-status').textContent='{{t:dash.loaded}} '+new Date().toLocaleTimeString()}catch(e){$('config-status').textContent='{{t:dash.settings_unavailable}}'}}
-$('reload-config').addEventListener('click',loadConfig);loadConfig();
+// More panels load on first open: the run board is the default screen, and /api/config and
+// /api/analytics resolve every role and read every run, which nobody asked for yet.
+function onceShown(name,fn){const tab=$('tab-'+name);if(tab&&tab.getAttribute('aria-selected')==='true'){fn();return}let done=false;
+document.addEventListener('oseer:panel-shown',e=>{if(!done&&e.detail===name){done=true;fn()}})}
+$('reload-config').addEventListener('click',loadConfig);onceShown('roles',loadConfig);
 document.addEventListener('oseer:connections-changed',loadConfig);
 document.addEventListener('oseer:config-saved',loadConfig);
 function drawRuns(){openRuns=new Set([...document.querySelectorAll('#runs details[open]')].map(d=>d.dataset.run));const body=$('runs');body.replaceChildren();const runs=data.runs||[];
@@ -231,7 +189,8 @@ function draw(){if(!data)return;drawPending();drawRuns();if(window.overseerShell
 table('attempts',rows.map(r=>{const l=r.launch,e=l?.effective;return [r.workflow_run_id+' / '+r.stage,r.role+' / '+r.profile,r.runner+(r.runner==='orca'&&!r.cost_known?' {{t:dash.cost_unknown}}':''),(r.model??(r.model_note==='agent_default'?'{{t:dash.default_agent_model}}':'{{t:dash.default}}'))+' · '+(r.effort_requested??'{{t:dash.effort_not_set}}'),l?.status==='matched'?(e?.model??'{{t:dash.not_set_2}}')+' · '+(e?.effort??'{{t:dash.effort_unknown}}'):(l?.status??'{{t:dash.unconfirmed}}'),(states[r.view_state]??r.view_state)+' / '+(r.orca_dispatch_id??'—')+(r.agent_blocked_on?' {{t:dash.did_not_start}} '+(r.agent_blocked_on==='folder_trust'?'{{t:dash.folder_trust_prompt}}':r.agent_blocked_on==='cli_update_prompt'?'{{t:dash.cli_update_prompt}}':r.agent_blocked_on)+(r.resolution?' — '+r.resolution:''):'')]}));$('empty').hidden=rows.length>0;
 $('path').textContent=data.project+' · '+data.config_home;$('problems').textContent=Object.entries(data.problems).map(([k,v])=>k+': '+v).join('; ')}
 $('filter').addEventListener('input',draw);
-async function refresh(){try{const response=await fetch('/api/state',{cache:'no-store'});if(!response.ok)throw Error('unavailable');data=await response.json();draw();$('connection').textContent='{{t:dash.data_updated}} '+new Date(data.observed_at).toLocaleTimeString();$('connection').className=''}catch(e){$('connection').textContent='{{t:dash.disconnected_showing_last_received_data}}';$('connection').className='bad'}finally{setTimeout(refresh,2000)}}refresh();
+let stateFailures=0;
+async function refresh(pushed){try{if(pushed)data=pushed;else{const response=await fetch('/api/state',{cache:'no-store'});if(!response.ok)throw Error('unavailable');data=await response.json()}stateFailures=0;draw();$('connection').textContent='{{t:dash.data_updated}} '+new Date(data.observed_at).toLocaleTimeString();$('connection').className=''}catch(e){$('connection').textContent='{{t:dash.disconnected_showing_last_received_data}}';$('connection').className='bad';stateFailures++}finally{oseerEvents.wait('state',Math.min(30000,2000*2**Math.min(stateFailures,4)),30000).then(refresh)}}refresh();
 (()=>{
   const panel=$('panel-planreview'), runList=$('planreview-runs'), detail=$('planreview-detail');
   const labels={
@@ -392,7 +351,7 @@ async function refresh(){try{const response=await fetch('/api/state',{cache:'no-
     }
   }
   async function refreshPlanReview(){
-    if(panel.hidden||loading)return;
+    if(panel.hidden||document.hidden||loading)return;
     loading=true;
     if(!listKey)notify('{{t:planreview.loading}}');
     try{
@@ -408,9 +367,10 @@ async function refresh(){try{const response=await fetch('/api/state',{cache:'no-
   }
   new MutationObserver(refreshPlanReview).observe(panel,{attributes:true,attributeFilter:['hidden']});
   document.addEventListener('DOMContentLoaded',refreshPlanReview);
-  setInterval(refreshPlanReview,4000);
+  (async()=>{for(;;){await oseerEvents.wait('changed',4000,30000);await refreshPlanReview()}})();
 })();
 {{SETTINGS_SCRIPT}}
 {{SHELL_SCRIPT}}
 {{LAUNCH_SCRIPT}}
+{{BOARD_SCRIPT}}
 </script></html>

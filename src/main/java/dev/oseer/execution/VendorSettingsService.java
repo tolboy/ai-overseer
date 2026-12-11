@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
 import static dev.oseer.execution.VendorCatalogLoader.Vendor;
@@ -40,6 +41,10 @@ public final class VendorSettingsService {
     private final Path project;
     private final ModelCheck checks;
     private final VendorCatalogLoader catalogLoader;
+    private final Function<String, String> environment;
+    private final Path cliHome;
+    /** Vendors whose catalog this process refreshed. A file on disk is not that. */
+    private final Set<String> refreshedLive = ConcurrentHashMap.newKeySet();
 
     public record CliCatalogResult(List<Map<String, Object>> models, String source,
                                    String fetchedAt, String freshness) {}
@@ -67,6 +72,8 @@ public final class VendorSettingsService {
         this.home = Preconditions.requireNonNull(home, "home").toAbsolutePath().normalize();
         this.project = project;
         this.checks = Preconditions.requireNonNull(checks, "checks");
+        this.environment = environment == null ? name -> null : environment;
+        this.cliHome = cliHome;
         this.catalogLoader = new VendorCatalogLoader(project, cliHome, environment, cliMetadata);
     }
 
@@ -77,7 +84,79 @@ public final class VendorSettingsService {
         for (Vendor vendor : inventory(user).values()) {
             rows.add(buildVendorRow(vendor, evidence));
         }
-        return Map.of("vendors", rows);
+        return Map.of("vendors", rows, "detected", detectedClients(user));
+    }
+
+    /**
+     * Subscription CLIs found on PATH that no profile uses yet, so the page can say "Claude Code is
+     * installed" instead of offering nothing. A PATH scan in this process: no child, no sign-in
+     * call, and a credentials file is reported only by existence, never opened.
+     */
+    List<Map<String, Object>> detectedClients(UserConfig user) {
+        Set<String> used = new HashSet<>();
+        for (Profile profile : user.profiles().values()) used.add(ServiceBinding.client(profile.command()));
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (String client : List.of("claude", "agy", "codex", "grok", "gemini")) {
+            if (used.contains(client)) continue;
+            Path executable = onPath(client, environment);
+            if (executable == null) continue;
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("client", client);
+            String service = ServiceBinding.nativeService(client);
+            row.put("service", service);
+            row.put("label", VendorCatalogLoader.providerLabel(service));
+            row.put("executable", executable.getFileName().toString());
+            Path credentials = credentialsFile(client);
+            row.put("sign_in_evidence", credentials != null && java.nio.file.Files.isRegularFile(credentials)
+                    ? "credentials_file_present" : "unknown");
+            row.put("next_step", "oseer setup");
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    private Path credentialsFile(String client) {
+        return switch (client) {
+            case "claude" -> {
+                String configured = environment.apply("CLAUDE_CONFIG_DIR");
+                yield (configured == null || configured.isBlank() ? cliHome.resolve(".claude") : Path.of(configured))
+                        .resolve(".credentials.json");
+            }
+            case "codex" -> {
+                String configured = environment.apply("CODEX_HOME");
+                yield (configured == null || configured.isBlank() ? cliHome.resolve(".codex") : Path.of(configured))
+                        .resolve("auth.json");
+            }
+            case "grok" -> cliHome.resolve(".grok").resolve("auth.json");
+            default -> null;
+        };
+    }
+
+    static Path onPath(String name, Function<String, String> environment) {
+        String path = environment.apply("PATH");
+        if (path == null) path = environment.apply("Path");
+        if (path == null || path.isBlank()) return null;
+        boolean windows = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
+        List<String> suffixes = new ArrayList<>(List.of(""));
+        if (windows) {
+            String extensions = environment.apply("PATHEXT");
+            for (String extension : (extensions == null ? ".COM;.EXE;.BAT;.CMD" : extensions).split(";")) {
+                if (!extension.isBlank()) suffixes.add(extension.toLowerCase(java.util.Locale.ROOT));
+            }
+        }
+        for (String directory : path.split(java.io.File.pathSeparator)) {
+            if (directory.isBlank()) continue;
+            for (String suffix : suffixes) {
+                try {
+                    Path candidate = Path.of(directory.strip()).resolve(name + suffix);
+                    if (java.nio.file.Files.isRegularFile(candidate)
+                            && (windows || java.nio.file.Files.isExecutable(candidate))) return candidate;
+                } catch (RuntimeException invalid) {
+                    // A malformed PATH entry names no executable.
+                }
+            }
+        }
+        return null;
     }
 
     public Map<String, Object> refresh(Set<String> ids) throws Exception {
@@ -107,6 +186,14 @@ public final class VendorSettingsService {
                 catalog = VendorCatalogLoader.unavailable("catalog_unavailable");
             }
             Map<String, Object> merged = mergeRefreshedCatalog(vendor, catalog);
+            // A CLI cache or cli_metadata query is advisory. Only a live remote list
+            // may later block a saved model that the list does not contain.
+            if ("available".equals(merged.get("status")) && !Boolean.TRUE.equals(merged.get("stale"))
+                    && "remote_metadata".equals(String.valueOf(merged.get("refresh_mode")))) {
+                refreshedLive.add(vendor.id());
+            } else {
+                refreshedLive.remove(vendor.id());
+            }
             ModelCheck.atomicWrite(cache(vendor.id(), "catalog"), Json.write(merged));
             rows.add(merged);
         }
@@ -237,6 +324,15 @@ public final class VendorSettingsService {
             catalog = VendorCatalogLoader.unavailable("catalog_not_loaded");
         }
         catalog = VendorCatalogLoader.catalogView(catalog, vendor);
+        // The in-memory flag is not enough: the row on disk must still be that remote
+        // refresh and must still match this vendor's configuration stamp.
+        if (refreshedLive.contains(vendor.id())
+                && "remote_metadata".equals(String.valueOf(catalog.get("refresh_mode")))
+                && "available".equals(catalog.get("status"))
+                && !Boolean.TRUE.equals(catalog.get("stale"))
+                && Objects.equals(catalog.get("configuration"), configStamp)) {
+            catalog.put("refreshed_live", true);
+        }
         row.put("catalog", catalog);
 
         Map<String, Map<String, Object>> models = new LinkedHashMap<>();
@@ -267,8 +363,9 @@ public final class VendorSettingsService {
         Set<String> removed = VendorCatalogLoader.ids(catalog.get("removed_models"));
         boolean known = "available".equals(catalog.get("status"))
                 && !Boolean.TRUE.equals(catalog.get("stale"))
-                && ("current".equals(catalog.get("freshness"))
-                        || "cli_metadata".equals(catalog.get("refresh_mode")));
+                && Boolean.TRUE.equals(catalog.get("refreshed_live"))
+                && "current".equals(catalog.get("freshness"))
+                && "remote_metadata".equals(catalog.get("refresh_mode"));
         for (Map.Entry<String, Map<String, Object>> entry : models.entrySet()) {
             Map<String, Object> item = new LinkedHashMap<>(entry.getValue());
             boolean listed = "catalog".equals(item.get("origin"));

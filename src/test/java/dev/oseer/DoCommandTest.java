@@ -331,6 +331,92 @@ public final class DoCommandTest implements Suite {
         ConfigLoader.Loaded fileTask = new ConfigLoader().load(drafts, "fromfile");
         check.eq("a goal read from a file keeps its paragraphs, quotes and backslashes",
                 fromFile, fileTask.resolved().goal());
+
+        // Preparation readiness must skip conditional stages whose condition is not met (e.g. look
+        // when visual_qa_required is false), matching LoopReadinessCheck.
+        Path prepHome = Files.createTempDirectory("oseer-do-prep-readiness-");
+        new dev.oseer.config.UserSetup().run(prepHome);
+        Files.writeString(prepHome.resolve("profiles/test-planner.yaml"), """
+                version: 1
+                profile: test-planner
+                role: planner
+                vendor: codex
+                command: echo
+                runner: direct
+                read_only: true
+                model: gpt-6.2-sol
+                args: ["{{prompt}}"]
+                prompt_template: prompts/planner.md
+                json_schema: schemas/planner.json
+                limits: { wall_clock_minutes: 5 }
+                verification: { verified_on: "2026-12-01" }
+                """);
+        Files.writeString(prepHome.resolve("profiles/test-writer.yaml"), """
+                version: 1
+                profile: test-writer
+                role: implementer
+                vendor: codex
+                command: echo
+                runner: direct
+                read_only: false
+                model: gpt-6.2-sol
+                args: ["{{prompt}}"]
+                prompt_template: prompts/implementer.md
+                json_schema: schemas/implementer.json
+                limits: { wall_clock_minutes: 5 }
+                verification: { verified_on: "2026-12-01" }
+                """);
+        Files.writeString(prepHome.resolve("profiles/test-visual.yaml"), """
+                version: 1
+                profile: test-visual
+                role: visual_qa
+                vendor: codex
+                command: codex
+                runner: orca
+                read_only: true
+                model: gpt-6.2-sol
+                prompt_template: prompts/visual_qa.md
+                json_schema: schemas/visual_qa.json
+                capabilities:
+                  vision:
+                    delivery: orca_workspace
+                    verified_on: "2026-12-01"
+                limits: { wall_clock_minutes: 5 }
+                verification: { verified_on: "2026-12-01" }
+                """);
+        Files.writeString(prepHome.resolve("policy.yaml"), """
+                version: 1
+                roles:
+                  planner:
+                    profiles: [test-planner]
+                    strategy: first
+                  implementer:
+                    profiles: [test-writer]
+                    strategy: first
+                  reviewer:
+                    profiles: [test-writer]
+                    strategy: first
+                  visual_qa:
+                    profiles: [test-visual]
+                    strategy: first
+                review:
+                  required_for_risk: [medium, high]
+                """);
+        List<String> checkedProfiles = new java.util.ArrayList<>();
+        dev.oseer.config.UserConfig prepUser = dev.oseer.config.UserConfig.load(prepHome);
+        DoCommand prepCheckCmd = new DoCommand(new ProcessRunner()).withReadiness((u, root, profiles, strict, prog) -> {
+            profiles.forEach(p -> checkedProfiles.add(p.name()));
+            return java.util.Map.of("ok", false, "code", "model_check_failed", "results", List.of());
+        });
+        DoCommand.Options prepOpts = new DoCommand.Options(
+                drafts, "Add a health endpoint", "code", "low", "prep-skip-vqa",
+                "run-prep-skip-vqa", "HEAD", true, false, false, false, false, false, null, "always");
+        prepCheckCmd.run(prepOpts, prepUser);
+        check.that("preparation readiness checks planner and implementer",
+                checkedProfiles.contains("test-planner") && checkedProfiles.contains("test-writer"));
+        check.that("preparation readiness skips unrequired conditional visual_qa stage",
+                !checkedProfiles.contains("test-visual"));
+        deleteTree(prepHome);
     }
 
     private static void git(Path cwd, String... args) throws Exception {

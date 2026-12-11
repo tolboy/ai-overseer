@@ -95,15 +95,21 @@ public final class DirectCliExecutor implements RoleExecutor {
         try (LiveCliOutput live = LiveCliOutput.follow(stdoutFile, stderrFile, activity)) {
             Objects.requireNonNull(live);
             java.util.function.LongSupplier extraActivity = null;
+            boolean progressProbe = false;
             if (GrokIsolation.applies(profile)) {
+                progressProbe = true;
                 GrokSessionActivity session = new GrokSessionActivity(request.projectRoot());
                 extraActivity = sessionProgress(session::activityNanos, activity);
                 evidence.put("grok_session_root", session.sessionRoot().toString());
+            } else if (!Profile.streamsProgress(built.command())) {
+                // Narration only: a buffered JSON envelope must not read "no output yet" for 12 minutes
+                // while the CLI works. It does not take part in stall detection.
+                extraActivity = processBusy(activity);
             }
             process = vendorProcesses.runVendor(built.command(), request.projectRoot(),
                     Duration.ofMinutes(profile.wallClockMinutes()), PREVIEW_BYTES, built.stdinText(),
                     stdoutFile, stderrFile, ProcessRunner.DEFAULT_RAW_BYTES,
-                    profile.stallTimeout(extraActivity != null || Profile.streamsProgress(built.command())),
+                    profile.stallTimeout(progressProbe || Profile.streamsProgress(built.command())),
                     extraActivity);
         } catch (ProcessRunner.CaptureException incomplete) {
             recordEffortTransmission(profile, evidence);
@@ -269,6 +275,20 @@ public final class DirectCliExecutor implements RoleExecutor {
      * narration can say "session log grew 40s ago" instead of only "still working"
      * while Grok's pipes stay empty (L15). The sink is lossy and guarded.
      */
+    public static ProcessRunner.ProcessCpu processBusy(Consumer<ExecutionActivity.Update> sink) {
+        return new ProcessRunner.ProcessCpu() {
+            private Duration previous;
+            @Override public long getAsLong() { return Long.MIN_VALUE; }
+            @Override public void cpu(Duration total) {
+                if (previous != null && total.compareTo(previous) > 0 && sink != null) {
+                    try { sink.accept(ExecutionActivity.Update.of(ExecutionActivity.Kind.PROCESS_BUSY)); }
+                    catch (RuntimeException ignored) { }
+                }
+                previous = total;
+            }
+        };
+    }
+
     public static java.util.function.LongSupplier sessionProgress(java.util.function.LongSupplier probe,
                                                          Consumer<ExecutionActivity.Update> sink) {
         long[] seen = {Long.MIN_VALUE};
