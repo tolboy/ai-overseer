@@ -133,5 +133,33 @@ public final class DashboardPollCostTest implements Suite {
         check.that("dispatch still reads the live value", statuses.resolve(gateway) != null);
         check.eq("dispatch is never served from the presence cache", dispatch + 1, valueReads.get());
 
+        // Concurrent startup requests must coalesce into a single vault probe per target.
+        AtomicInteger concurrentReads = new AtomicInteger();
+        java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        OsCredentialStore slowVault = new OsCredentialStore() {
+            public boolean available() { return true; }
+            public String read(String target) {
+                concurrentReads.incrementAndGet();
+                entered.countDown();
+                try { release.await(5, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
+                return "sk-or-v1-" + "c".repeat(40);
+            }
+            public void write(String target, String secret) {}
+            public void delete(String target) {}
+        };
+        var coalesced = new dev.oseer.execution.PresenceCachingStore(slowVault, clock::get);
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(6)) {
+            var futures = new java.util.ArrayList<java.util.concurrent.Future<OsCredentialStore.Presence>>();
+            for (int i = 0; i < 6; i++) futures.add(pool.submit(() -> coalesced.presence("oseer/gateway")));
+            check.that("first caller entered slow vault", entered.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            Thread.sleep(50);
+            release.countDown();
+            for (var future : futures) {
+                check.eq("every concurrent caller sees PRESENT", OsCredentialStore.Presence.PRESENT, future.get());
+            }
+        }
+        check.eq("six concurrent presence checks hit the vault once", 1, concurrentReads.get());
+
     }
 }

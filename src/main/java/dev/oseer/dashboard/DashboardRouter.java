@@ -356,11 +356,14 @@ final class DashboardRouter {
             }
         }
         if (path.startsWith("/api/runs/")) {
-            Path runProject = jobProject(exchange);
+            String runId = path.substring("/api/runs/".length());
+            Path runProject = runProject(exchange, runId);
             try {
                 if (runProject == null) throw new RunTimeline.NotFound();
-                return Response.json(200, RunTimeline.read(runProject, path.substring("/api/runs/".length())));
+                return Response.json(200, RunTimeline.read(runProject, runId));
             } catch (RunTimeline.NotFound missing) {
+                Map<String, Object> fallback = jobTimelineFallback(exchange, runId);
+                if (fallback != null) return Response.json(200, fallback);
                 return Response.json(404, Map.of("error", "run_not_found"));
             } catch (Exception unavailable) {
                 LOG.debug("Run timeline unavailable for " + path, unavailable);
@@ -444,7 +447,7 @@ final class DashboardRouter {
             return Response.jsonRaw(404, "{}");
         }
         try {
-            Path runProject = jobProject(exchange);
+            Path runProject = runProject(exchange, parts[0]);
             if (runProject == null) throw new RunTimeline.NotFound();
             RunTimeline.Evidence evidence = RunTimeline.evidence(runProject, parts[0], parts[1], parts[2]);
             return Response.binary(200, evidence.contentType(), evidence.bytes());
@@ -489,11 +492,83 @@ final class DashboardRouter {
         }
     }
 
-    private Path jobProject(HttpExchange exchange) {
+    private Path runProject(HttpExchange exchange, String runId) {
         String job = HttpResponses.parseQuery(exchange.getRequestURI().getRawQuery()).get("job");
-        if (job == null || job.isBlank()) return project;
+        if (job != null && !job.isBlank()) {
+            RunLauncher runs = launcherSupplier.get();
+            return runs == null ? null : runs.projectOf(job);
+        }
+        return DashboardState.locateRunRoot(project, runId);
+    }
+
+    /**
+     * Synthesizes a starting or failed-before-reservation timeline from an active/ended launcher
+     * job so opening a freshly started run never stalls on HTTP 404 "Run not found." while
+     * pre-run checks execute or when pre-run checks refuse launch before run.json exists.
+     */
+    private Map<String, Object> jobTimelineFallback(HttpExchange exchange, String runId) {
+        String jobId = HttpResponses.parseQuery(exchange.getRequestURI().getRawQuery()).get("job");
+        if (jobId == null || jobId.isBlank()) return null;
         RunLauncher runs = launcherSupplier.get();
-        return runs == null ? null : runs.projectOf(job);
+        if (runs == null) return null;
+        Map<String, Object> job;
+        try {
+            job = runs.job(jobId);
+        } catch (RunLauncher.Refused ignored) {
+            return null;
+        }
+        if (!runId.equals(job.get("run_id"))) return null;
+        String jobState = String.valueOf(job.getOrDefault("state", ""));
+        Map<String, Object> timeline = new java.util.LinkedHashMap<>();
+        timeline.put("run_id", runId);
+        timeline.put("task_id", job.get("label"));
+        timeline.put("observed_at", java.time.Instant.now().toString());
+        if (job.get("started_at") != null) timeline.put("started_at", job.get("started_at"));
+        timeline.put("steps", List.of());
+        timeline.put("workflow", List.of());
+        Map<String, Object> totals = new java.util.LinkedHashMap<>();
+        if (job.get("elapsed_ms") != null) totals.put("duration_ms", job.get("elapsed_ms"));
+        totals.put("duration_complete", !"running".equals(jobState));
+        timeline.put("totals", totals);
+        List<String> narration = job.get("narration") instanceof List<?> lines
+                ? lines.stream().map(String::valueOf).toList() : List.of();
+        if ("running".equals(jobState)) {
+            timeline.put("state", "starting");
+            if (!narration.isEmpty()) {
+                int from = Math.max(0, narration.size() - 6);
+                timeline.put("next_step", String.join("\n", narration.subList(from, narration.size())));
+            } else {
+                timeline.put("next_step", "Starting process and running pre-run checks…");
+            }
+            return timeline;
+        }
+        timeline.put("state", "finished");
+        timeline.put("ok", false);
+        Map<?, ?> result = job.get("result") instanceof Map<?, ?> map ? map : Map.of();
+        String code = result.get("code") instanceof String text && !text.isBlank() ? text : jobState;
+        timeline.put("reason", code);
+        List<Map<String, Object>> causes = new java.util.ArrayList<>();
+        if (result.get("failed_checks") instanceof List<?> rows) {
+            for (Object raw : rows) {
+                if (raw instanceof Map<?, ?> row) {
+                    Map<String, Object> cause = new java.util.LinkedHashMap<>();
+                    cause.put("stage", "pre-run check");
+                    if (row.get("profile") != null) cause.put("profile", row.get("profile"));
+                    if (row.get("code") != null) cause.put("code", row.get("code"));
+                    causes.add(cause);
+                }
+            }
+        }
+        if (!causes.isEmpty()) timeline.put("stop_causes", causes);
+        List<String> notes = new java.util.ArrayList<>();
+        if (result.get("message") instanceof String msg && !msg.isBlank()) notes.add(msg);
+        if (job.get("note") instanceof String note && !note.isBlank()) notes.add(note);
+        if (!narration.isEmpty()) {
+            int from = Math.max(0, narration.size() - 10);
+            notes.add(String.join("\n", narration.subList(from, narration.size())));
+        }
+        if (!notes.isEmpty()) timeline.put("next_step", String.join("\n", notes));
+        return timeline;
     }
 
     private static String notice(String text) {

@@ -101,6 +101,8 @@ public final class PipelineBoardPageTest implements Suite {
             check.contains("which answers exactly advance-to-gates against the decision it saw",
                     PipelineBoardUi.SCRIPT, "decision:'advance-to-gates',note:'',confirm:true,expected_updated_at:j.advance_to_gates.updated_at");
             check.contains("after asking first", PipelineBoardUi.SCRIPT, "window.confirm(");
+            check.contains("ineligible fallback cannot be promoted", PipelineBoardUi.SCRIPT, "if(slot.eligible===false){make.disabled=true");
+            check.contains("project field widens to show full paths", PipelineBoardUi.CSS, "label.b-project-field");
 
             HttpResponse<String> pipeline = get(client, server.url() + "api/pipeline");
             check.eq("GET /api/pipeline", 200, pipeline.statusCode());
@@ -317,6 +319,47 @@ public final class PipelineBoardPageTest implements Suite {
             check.eq("the Grok slot can still change its model", true, grokSlot.get("can_set_model"));
             check.eq("a valid model missing from the Grok cache is not stale", false, grokSlot.get("model_stale"));
             check.eq("and the Grok list stays cached", "cached", grokSlot.get("catalog"));
+
+            // Linked git worktree discovery: runs written inside a worktree appear in /api/state and /api/runs.
+            Path linkedWt = Files.createTempDirectory("oseer-board-linked-wt-");
+            Path wtMeta = project.resolve(".git/worktrees/wt-live");
+            Files.createDirectories(wtMeta);
+            Files.writeString(linkedWt.resolve(".git"), "gitdir: " + wtMeta.toAbsolutePath() + "\n");
+            Files.writeString(wtMeta.resolve("gitdir"), linkedWt.resolve(".git").toAbsolutePath() + "\n");
+            Path wtRun = linkedWt.resolve(".oseer/runs/run-from-wt");
+            Files.createDirectories(wtRun);
+            Files.writeString(wtRun.resolve("task-run.json"), Json.write(Map.of(
+                    "run_id", "run-from-wt", "task_id", "wt-task", "ok", true,
+                    "reason", "ready_for_human", "steps", List.of())));
+            check.eq("locateRunRoot finds a run stored in a linked worktree",
+                    linkedWt.toAbsolutePath().normalize(), DashboardState.locateRunRoot(project, "run-from-wt"));
+            Map<String, Object> wtState = DashboardState.snapshot(project, loaded);
+            List<Map<String, Object>> wtRuns = (List<Map<String, Object>>) wtState.get("runs");
+            check.that("DashboardState includes runs from linked git worktrees",
+                    wtRuns.stream().anyMatch(r -> "run-from-wt".equals(r.get("run_id"))));
+
+            // Launcher job timeline fallback: a job that failed before writing run.json returns 200 with cause, not 404.
+            Path jobDir = home.resolve("ui-jobs/job-0123456789");
+            Files.createDirectories(jobDir);
+            Files.writeString(jobDir.resolve("job.json"), Json.write(Map.ofEntries(
+                    Map.entry("id", "job-0123456789"), Map.entry("kind", "do"), Map.entry("label", "do · check-fail"),
+                    Map.entry("project", project.toAbsolutePath().normalize().toString()),
+                    Map.entry("worktree", project.toAbsolutePath().normalize().toString()),
+                    Map.entry("steps", 1L), Map.entry("step", 0L), Map.entry("run_id", "run-prefail"), Map.entry("state", "failed"),
+                    Map.entry("exit_code", 1L), Map.entry("started_at", Instant.now().minusSeconds(10).toString()),
+                    Map.entry("ended_at", Instant.now().toString()))));
+            Files.writeString(jobDir.resolve("stdout-0.json"), Json.write(Map.of(
+                    "ok", false, "code", "model_check_failed", "run_id", "run-prefail",
+                    "model_check", Map.of("ok", false, "results", List.of(
+                            Map.of("profile", "orca-visual@medium", "ok", false, "code", "check_orca_failed"))))));
+            server.enableLauncher(new RunLauncher(home, project));
+            HttpResponse<String> fallbackTimeline = get(client, server.url() + "api/runs/run-prefail?job=job-0123456789");
+            check.eq("failed pre-reservation job returns 200 timeline instead of 404", 200, fallbackTimeline.statusCode());
+            Map<String, Object> fallbackBody = Json.parseObject(fallbackTimeline.body());
+            check.eq("fallback timeline carries failure reason", "model_check_failed", fallbackBody.get("reason"));
+            List<Map<String, Object>> causes = (List<Map<String, Object>>) fallbackBody.get("stop_causes");
+            check.that("fallback timeline names the failed pre-run check",
+                    causes != null && causes.size() == 1 && "check_orca_failed".equals(causes.get(0).get("code")));
         }
     }
 

@@ -37,7 +37,8 @@ public final class EffortCapabilities {
                 if (profile.connectionRef()!=null && !"openrouter_reasoning".equals(
                         catalog.map(c -> c.deliveries().get(model)).orElse(null))) return List.of();
                 var offered=ordered(listed);
-                return profile.connectionRef()==null?offered:offered.stream().filter(API_LEVELS::contains).toList();
+                if (profile.connectionRef()!=null) return offered.stream().filter(API_LEVELS::contains).toList();
+                if (!offered.isEmpty()) return offered;
             }
         }
         if(profile.connectionRef()!=null)return List.of();
@@ -57,7 +58,8 @@ public final class EffortCapabilities {
                 "orca".equals(profile.runner())?"orca_launch_setting":"cli_argument_template");
         var catalog=profile==null?null:catalogs.get(VendorSettingsService.displayVendorId(profile));
         var entry=catalog==null?null:catalog.orElse(null);
-        boolean listed=entry!=null && entry.levels().containsKey(profile.model());
+        List<String> catalogLevels = (entry == null || profile.model() == null) ? null : entry.levels().get(profile.model());
+        boolean listed = catalogLevels != null && (profile.connectionRef() != null || !catalogLevels.isEmpty());
         result.put("source",listed?"model_catalog":levels.isEmpty()?"unavailable":"builtin_compatibility_table");
         result.put("source_description",listed?entry.source():null);
         result.put("observed_at",listed?entry.fetchedAt():null);
@@ -102,11 +104,15 @@ public final class EffortCapabilities {
         } catch(Exception unavailable){return "role_effort_unsupported";}
     }
 
-    /** Conservative table used only while no catalog lists the model. */
+    /** Conservative table used only while no catalog lists the model's effort levels. */
     static List<String> builtIn(Profile profile, String model) {
         String vendor = Profile.canonicalVendor(profile.modelVendor());
         if ("openai".equals(vendor) && model.startsWith("gpt-6")) return List.of("low", "medium", "high", "xhigh", "max");
-        if ("x-ai".equals(vendor) && "grok-4.7".equals(model)) return List.of("low", "medium", "high", "xhigh");
+        if ("x-ai".equals(vendor) && model.startsWith("grok-4.7")) return List.of("low", "medium", "high", "xhigh");
+        if ("google".equals(vendor) && "agy".equals(dev.oseer.config.ServiceBinding.client(profile.command()))
+                && (model.startsWith("gemini-4") || model.startsWith("gemini-pro-orchestrator"))) {
+            return List.of("low", "medium", "high", "xhigh");
+        }
         return List.of();
     }
 

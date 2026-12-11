@@ -16,20 +16,20 @@ final class PipelineBoardUi {
     static final String CSS = """
             #board{--b-bg:#12151c;--b-card:#191d26;--b-ink:#e8eaf0;--b-muted:#9aa3b2;--b-line:#2b3140;--b-accent:#8b93ff;--b-accent-ink:#0f1115;
             --b-run:#2563eb;--b-wait:#d97706;--b-ok:#059669;--b-bad:#dc2626;--b-radius:14px;display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:20px;
-            font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--b-ink);padding:4px 0 96px}
+            font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--b-ink);padding:4px 0 120px}
 
             #board .b-main{display:flex;flex-direction:column;gap:18px;min-width:0}
             #board .b-card{background:var(--b-card);border:1px solid var(--b-line);border-radius:var(--b-radius);padding:18px 20px;box-shadow:0 1px 2px rgba(0,0,0,.25)}
             #board h2{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--b-muted);margin:0 0 10px;font-weight:600}
             #board .b-goal textarea{width:100%;box-sizing:border-box;min-height:92px;font:inherit;font-size:17px;padding:12px 14px;border:1px solid var(--b-line);border-radius:10px;background:transparent;color:inherit;resize:vertical}
             #board .b-row{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin-top:12px}
-            #board .b-row label{flex:0 1 auto;max-width:100%}#board .b-row input:not([type=checkbox]){width:100%;box-sizing:border-box}
-            #board #board-project{width:min(520px,100%)}
+            #board .b-row label{flex:0 1 auto;max-width:100%}#board .b-row label.b-project-field{flex:1 1 340px;max-width:560px}#board .b-row input:not([type=checkbox]){width:100%;box-sizing:border-box}
+            #board #board-project{width:100%}
             #board label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--b-muted)}
             #board input,#board select{font:inherit;font-size:14px;color:inherit;background:var(--b-card);border:1px solid var(--b-line);border-radius:8px;padding:6px 8px;min-width:0}
             #board details summary{cursor:pointer;color:var(--b-muted);font-size:13px;margin-top:10px}
             #board .b-pipeline{display:flex;flex-wrap:wrap;gap:14px;align-items:stretch}
-            #board .b-stage{flex:1 1 230px;max-width:340px;background:var(--b-card);border:1px solid var(--b-line);border-radius:var(--b-radius);padding:14px;display:flex;flex-direction:column;gap:10px;position:relative}
+            #board .b-stage{flex:1 1 260px;max-width:360px;background:var(--b-card);border:1px solid var(--b-line);border-radius:var(--b-radius);padding:14px;display:flex;flex-direction:column;gap:10px;position:relative}
             #board .b-stage.b-check{flex:0 1 150px;justify-content:center;align-items:flex-start;background:transparent;border-style:dashed}
             #board .b-stage.b-check h3{font-size:14px;color:var(--b-muted)}
             #board .b-stage.b-changed::after{content:"";position:absolute;top:12px;right:12px;width:8px;height:8px;border-radius:50%;background:var(--b-accent)}
@@ -55,8 +55,9 @@ final class PipelineBoardUi {
             #board .b-gates{flex-basis:100%;border:1px solid var(--b-accent);background:none;color:var(--b-accent);border-radius:999px;font:inherit;font-size:12px;padding:2px 10px;cursor:pointer}
             #board .b-gates:disabled{opacity:.5;cursor:default}
             #board .b-link{border:0;background:none;color:var(--b-accent);font:inherit;font-size:12px;cursor:pointer;padding:0}
+            #board .b-link:disabled{opacity:.45;cursor:not-allowed;color:var(--b-muted)}
             #board .b-arrow{align-self:center;color:var(--b-muted);font-size:18px}
-            #board .b-bar{position:sticky;bottom:0;z-index:5;display:flex;flex-wrap:wrap;gap:12px;align-items:center;background:var(--b-card);border:1px solid var(--b-line);border-radius:var(--b-radius);padding:12px 16px;box-shadow:0 -6px 24px rgba(0,0,0,.06)}
+            #board .b-bar{position:sticky;bottom:10px;z-index:5;display:flex;flex-wrap:wrap;gap:12px;align-items:center;background:var(--b-card);border:1px solid var(--b-line);border-radius:var(--b-radius);padding:12px 16px;box-shadow:0 -8px 28px rgba(0,0,0,.55)}
             #board .b-btn{font:inherit;font-weight:600;border-radius:10px;padding:9px 18px;border:1px solid var(--b-line);background:var(--b-card);color:inherit;cursor:pointer}
             #board .b-btn.b-go{background:var(--b-accent);border-color:var(--b-accent);color:var(--b-accent-ink)}
             #board .b-btn:disabled{opacity:.5;cursor:not-allowed}
@@ -84,7 +85,7 @@ final class PipelineBoardUi {
             <div class="b-card b-goal"><h2>New run</h2>
             <label for="board-goal" class="b-sr">What should be done?</label>
             <textarea id="board-goal" placeholder="What should be done? e.g. Add a settings page with a dark mode switch"></textarea>
-            <div class="b-row"><label>Project<input id="board-project" spellcheck="false"></label></div>
+            <div class="b-row"><label class="b-project-field">Project<input id="board-project" spellcheck="false"></label></div>
             <details><summary>Options</summary><div class="b-row">
             <label>Scope<input id="board-scope" placeholder="src/**, docs/**" size="28"></label>
             <label>Risk<select id="board-risk"><option value="">auto</option><option>low</option><option>medium</option><option>high</option></select></label>
@@ -108,7 +109,7 @@ final class PipelineBoardUi {
             const key=(document.querySelector('meta[name=oseer-settings-token]')||{}).content||'';
             async function api(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Overseer-Token':key},body:JSON.stringify(body)});
             let d={};try{d=await r.json()}catch(e){}if(!r.ok){const e=new Error(d.message||d.error||('HTTP '+r.status));e.code=d.code||d.error;throw e}return d}
-            const state={stages:[],chosen:{},preview:null,generation:0};
+            const state={stages:[],chosen:{},preview:null,generation:0,jobs:null};
             const hue=s=>{let h=0;for(const c of String(s||''))h=(h*31+c.charCodeAt(0))%360;return h};
             function fresh(stage){return {order:(stage.slots||[]).map(s=>s.profile),model:{},effort:{},orderEdited:false}}
             function slotOf(stage,profile){for(const x of stage.slots||[])if(x.profile===profile)return x;return null}
@@ -121,8 +122,9 @@ final class PipelineBoardUi {
             // Drag rules, in one place: a fallback may become its stage's primary, and reviewer
             // stages may trade primaries. Extend here (e.g. ordering fallbacks) when the run supports it.
             function canDrop(src,dst){if(!src||!dst||src.profile===dst.profile&&src.stage===dst.stage)return false;
-            if(src.stage===dst.stage)return dst.index===0&&src.index>0;
             const a=state.stages.find(s=>s.stage===src.stage),b=state.stages.find(s=>s.stage===dst.stage);
+            const srcSlot=a?slotOf(a,src.profile):null;if(srcSlot&&srcSlot.eligible===false)return false;
+            if(src.stage===dst.stage)return dst.index===0&&src.index>0;
             return !!a&&!!b&&a.role==='reviewer'&&b.role==='reviewer'&&src.index===0&&dst.index===0}
             function drop(src,dst){if(!canDrop(src,dst))return;const a=state.chosen[src.stage],b=state.chosen[dst.stage];
             if(src.stage===dst.stage){const o=a.order;[o[0],o[src.index]]=[o[src.index],o[0]];a.orderEdited=true}
@@ -136,7 +138,9 @@ final class PipelineBoardUi {
             let dragging=null;
             function slotView(stage,slot,index){const isPrimary=index===0;const box=el('div','b-slot'+(isPrimary?' b-primary':''));
             const ref={stage:stage.stage,profile:slot.profile,index};
-            if(!slot.can_set_model&&isPrimary)ref.fixed=true;box.draggable=true;
+            const reviewerCount=state.stages.filter(s=>s.kind==='role'&&s.role==='reviewer').length;
+            const movable=isPrimary?(stage.role==='reviewer'&&reviewerCount>1&&slot.eligible!==false):(slot.eligible!==false);
+            if(!slot.can_set_model&&isPrimary)ref.fixed=true;box.draggable=movable;
             box.addEventListener('dragstart',e=>{dragging=ref;e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',slot.profile);
             for(const n of root.querySelectorAll('.b-slot'))if(n!==box&&!canDrop(ref,n._ref))n.classList.add('b-nodrop')});
             box.addEventListener('dragend',()=>{dragging=null;for(const n of root.querySelectorAll('.b-slot'))n.classList.remove('b-nodrop','b-over')});
@@ -166,7 +170,7 @@ final class PipelineBoardUi {
             es.addEventListener('change',()=>{const c=state.chosen[stage.stage];if(es.value===(slot.effort||''))delete c.effort[slot.profile];else c.effort[slot.profile]=es.value;invalidate();render()});
             elab.append(es);f.append(elab)}box.append(f);
             if(!slot.can_set_model&&slot.model_note)box.append(el('div','b-cap',slot.model_note))}
-            else{const make=el('button','b-link','Make primary');make.type='button';make.addEventListener('click',()=>drop(ref,{stage:stage.stage,profile:state.chosen[stage.stage].order[0],index:0}));box.append(make)}
+            else{const make=el('button','b-link','Make primary');make.type='button';if(slot.eligible===false){make.disabled=true;make.title='Not eligible: '+(slot.rejected||'unavailable')}make.addEventListener('click',()=>drop(ref,{stage:stage.stage,profile:state.chosen[stage.stage].order[0],index:0}));box.append(make)}
             return box}
             function stageView(stage){if(stage.kind!=='role'){const c=el('div','b-stage b-check');c.append(el('h3',null,stage.label));
             c.append(el('div','b-cap',stage.kind==='gates'?'Checks run here':stage.kind==='browser'?'Browser scenarios':stage.kind));
@@ -214,7 +218,7 @@ final class PipelineBoardUi {
             try{const j=await api('/api/launch/start',{preview_id:p.preview_id,confirm:true});state.preview=null;status('Started.');if(window.overseerOpenRun&&j.run_id)window.overseerOpenRun(j.run_id,j.id)}
             catch(e){status(e.message,true);$('board-start').disabled=false}});
             $('board-reset').addEventListener('click',()=>{state.chosen={};for(const s of state.stages)if(s.kind==='role')state.chosen[s.stage]=fresh(s);invalidate();render()});
-            for(const id of ['board-goal','board-project','board-scope','board-risk','board-in-place'])$(id).addEventListener('input',invalidate);
+            for(const id of ['board-goal','board-project','board-scope','board-risk','board-in-place'])$(id).addEventListener('input',()=>{invalidate();if(id==='board-project'&&state.jobs)drawJobs(state.jobs)});
             async function load(){try{const r=await fetch('/api/pipeline',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);const d=await r.json();
             // Snapshot the stages and choices this preview was built from. Reset replaces
             // choices without a saved lineup, and a later reload must still see that change.
@@ -242,14 +246,16 @@ final class PipelineBoardUi {
             state.chosen=next;
             if(hadChoice&&prevParams!==JSON.stringify(params()))lineupMoved=true;
             if(lineupMoved){state.preview=null;invalidate()}
-            if(!$('board-project').value&&d.project)$('board-project').value=d.project;render()}
+            if(!$('board-project').value&&d.project)$('board-project').value=d.project;render();if(state.jobs)drawJobs(state.jobs)}
             catch(e){$('board-pipeline').replaceChildren(el('p','b-cap','The pipeline is unavailable: '+e.message))}}
             function pill(j){const s=String(j.state||'');if(j.waiting||s==='waiting'||s==='awaiting_decision')return {cls:'waiting',text:'needs you'};
             if(s==='running'||s==='starting')return {cls:'running',text:'running'};if(['done','landed','finished','completed','succeeded'].includes(s))return {cls:'done',text:s};
             if(s==='failed'||s==='cancelled')return {cls:'failed',text:s};return {cls:'',text:s||'unknown'}}
-            function drawJobs(d){const box=$('board-jobs');box.replaceChildren();const jobs=(d&&d.jobs)||[];if(!jobs.length){box.append(el('p','b-cap','No runs yet.'));return}
+            function drawJobs(d){state.jobs=d;const box=$('board-jobs');box.replaceChildren();const jobs=(d&&d.jobs)||[];if(!jobs.length){box.append(el('p','b-cap','No runs yet.'));return}
+            const cur=($('board-project').value||'').replace(/[\\\\/]+$/,'').toLowerCase();
             for(const j of jobs.slice(0,8)){const row=el('div','b-job');const st=pill(j);row.append(el('span','b-pill '+st.cls,st.text));
-            row.append(el('b',null,j.label||j.id));if(j.elapsed_ms!=null)row.append(el('span','b-cap',Math.round(j.elapsed_ms/60000)+' min'));
+            const jp=(j.project||'').replace(/[\\\\/]+$/,'');const other=cur&&jp&&jp.toLowerCase()!==cur;
+            row.append(el('b',null,j.label||j.id));if(other){const base=jp.split(/[\\\\/]/).pop();const pb=el('span','b-badge',base);pb.title=j.project;row.append(pb)}if(j.elapsed_ms!=null)row.append(el('span','b-cap',Math.round(j.elapsed_ms/60000)+' min'));
             const o=el('button','b-link','Open');o.type='button';o.addEventListener('click',()=>{if(window.overseerOpenRun&&j.run_id)window.overseerOpenRun(j.run_id,j.id)});row.append(o);
             if(j.advance_to_gates)row.append(gatesButton(j));box.append(row)}}
             function gatesButton(j){const b=el('button','b-gates','Keep code, run gates');b.type='button';

@@ -312,6 +312,19 @@ final class LaunchJobStore {
                 if (value instanceof Boolean flag) shown.put(key, flag);
                 else if (value != null) shown.put(key, redact(List.of(String.valueOf(value))).get(0));
             }
+            if (result.get("model_check") instanceof Map<?, ?> check
+                    && check.get("results") instanceof List<?> rows) {
+                List<Map<String, Object>> failedChecks = new ArrayList<>();
+                for (Object raw : rows) {
+                    if (raw instanceof Map<?, ?> row && Boolean.FALSE.equals(row.get("ok"))) {
+                        Map<String, Object> item = new LinkedHashMap<>();
+                        if (row.get("profile") != null) item.put("profile", String.valueOf(row.get("profile")));
+                        if (row.get("code") != null) item.put("code", String.valueOf(row.get("code")));
+                        failedChecks.add(item);
+                    }
+                }
+                if (!failedChecks.isEmpty()) shown.put("failed_checks", failedChecks);
+            }
             view.put("result", shown);
         }
         HumanDecision pending = job.runId == null || job.live() ? null : pending(job.worktree, job.runId);

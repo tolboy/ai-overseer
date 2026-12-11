@@ -19,6 +19,7 @@ public final class PresenceCachingStore implements OsCredentialStore {
     private final OsCredentialStore delegate;
     private final LongSupplier clock;
     private final Map<String, Entry> answers = new ConcurrentHashMap<>();
+    private final Map<String, Object> locks = new ConcurrentHashMap<>();
 
     private record Entry(Presence presence, long at) {}
 
@@ -34,23 +35,36 @@ public final class PresenceCachingStore implements OsCredentialStore {
     @Override public String read(String target) { return delegate.read(target); }
 
     @Override public void write(String target, String secret) {
-        answers.remove(target);
-        delegate.write(target, secret);
-        answers.remove(target);
+        synchronized (lockFor(target)) {
+            answers.remove(target);
+            delegate.write(target, secret);
+            answers.remove(target);
+        }
     }
 
     @Override public void delete(String target) {
-        answers.remove(target);
-        delegate.delete(target);
-        answers.remove(target);
+        synchronized (lockFor(target)) {
+            answers.remove(target);
+            delegate.delete(target);
+            answers.remove(target);
+        }
     }
 
     @Override public Presence presence(String target) {
         long now = clock.getAsLong();
         Entry cached = answers.get(target);
         if (cached != null && now - cached.at() < TTL.toNanos()) return cached.presence();
-        Presence answer = delegate.presence(target);
-        answers.put(target, new Entry(answer, now));
-        return answer;
+        synchronized (lockFor(target)) {
+            now = clock.getAsLong();
+            cached = answers.get(target);
+            if (cached != null && now - cached.at() < TTL.toNanos()) return cached.presence();
+            Presence answer = delegate.presence(target);
+            answers.put(target, new Entry(answer, clock.getAsLong()));
+            return answer;
+        }
+    }
+
+    private Object lockFor(String target) {
+        return locks.computeIfAbsent(target, ignored -> new Object());
     }
 }

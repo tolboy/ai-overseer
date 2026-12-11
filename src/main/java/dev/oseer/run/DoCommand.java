@@ -601,9 +601,14 @@ public final class DoCommand {
         Map<String, Profile> checksByKey = new LinkedHashMap<>();
         Set<String> checkRoles = new LinkedHashSet<>(Preparation.payingRoles(user));
         Set<String> bootstrapRoles = Set.copyOf(checkRoles);
+        boolean reviewByRisk = user.policy() != null
+                && user.policy().reviewRequiredForRisk().contains(measured.risk());
         if (!options.draftOnly()) {
             for (Workflow.Stage stage : user.policy().workflow().stages()) {
-                if (stage.kind() == Workflow.Kind.ROLE) checkRoles.add(stage.role());
+                if (stage.kind() == Workflow.Kind.ROLE
+                        && WorkflowAdmission.skipReason(stage, user, measured, reviewByRisk) == null) {
+                    checkRoles.add(stage.role());
+                }
             }
         }
         for (String role : checkRoles) {
@@ -623,7 +628,8 @@ public final class DoCommand {
         }
         if (!options.draftOnly() && user.policy() != null && user.policy().workflow() != null) {
             for (Workflow.Stage stage : user.policy().workflow().stages()) {
-                if (stage.kind() == Workflow.Kind.ROLE) {
+                if (stage.kind() == Workflow.Kind.ROLE
+                        && WorkflowAdmission.skipReason(stage, user, measured, reviewByRisk) == null) {
                     addOverriddenReadinessProfile(checksByKey, user, stage.name(), stage.role());
                 }
             }
