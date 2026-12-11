@@ -134,6 +134,19 @@ public final class EffortCapabilitiesTest implements Suite {
         check.eq("describe reports builtin table when CLI catalog omits efforts",
                 "builtin_compatibility_table",
                 new EffortCapabilities(home, agyUser).describe(agyWriter).get("source"));
+        Files.writeString(home.resolve("vendors/" + agyVendor + "-catalog.json"), Json.write(Map.of(
+                "status", "available", "stale", false,
+                "configuration", VendorSettingsService.catalogConfiguration(agyUser, agyWriter),
+                "source", "Antigravity CLI agy models", "fetched_at", OBSERVED_AT,
+                "models", List.of(
+                        Map.of("id", "gemini-4-neon-high", "label", "Gemini 4 Neon (High)", "efforts", List.of()),
+                        Map.of("id", "gemini-4-other", "label", "Gemini 4 Other", "efforts", List.of("low", "high"))))));
+        check.eq("effort-reporting CLI catalog with explicitly empty model overrides built-in levels",
+                List.of(),
+                new EffortCapabilities(home, agyUser).levels(agyWriter));
+        check.eq("describe reports model_catalog for explicitly empty model in effort-reporting catalog",
+                "model_catalog",
+                new EffortCapabilities(home, agyUser).describe(agyWriter).get("source"));
         // Regression: a CLI profile with model: null (e.g. codex-visual-qa) must not throw NPE
         // inside ImmutableCollections.MapN.containsKey(null) once the CLI catalog is populated.
         var noModel = Profile.parse("""

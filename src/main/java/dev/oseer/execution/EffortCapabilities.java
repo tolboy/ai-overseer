@@ -32,17 +32,25 @@ public final class EffortCapabilities {
         if (home != null && user != null) {
             var catalog = catalogs.computeIfAbsent(VendorSettingsService.displayVendorId(profile),
                     id -> Optional.ofNullable(VendorSettingsService.catalogEfforts(home, user, profile)));
-            var listed = catalog.map(models -> models.levels().get(model)).orElse(null);
+            var entry = catalog.orElse(null);
+            var listed = entry == null ? null : entry.levels().get(model);
             if (listed != null) {
                 if (profile.connectionRef()!=null && !"openrouter_reasoning".equals(
-                        catalog.map(c -> c.deliveries().get(model)).orElse(null))) return List.of();
+                        entry.deliveries().get(model))) return List.of();
                 var offered=ordered(listed);
                 if (profile.connectionRef()!=null) return offered.stream().filter(API_LEVELS::contains).toList();
-                if (!offered.isEmpty()) return offered;
+                // Respect an explicitly empty effort list when the CLI catalog actually reports effort metadata;
+                // fall back to built-in levels only when the CLI catalog omits effort metadata across all models
+                // (e.g. `agy models` returns id/label only).
+                if (!offered.isEmpty() || catalogReportsEfforts(entry)) return offered;
             }
         }
         if(profile.connectionRef()!=null)return List.of();
         return builtIn(profile, model);
+    }
+
+    private static boolean catalogReportsEfforts(VendorSettingsService.CatalogEfforts entry) {
+        return entry != null && entry.levels().values().stream().anyMatch(l -> l != null && !l.isEmpty());
     }
 
     /** Same as {@link #levels} for the profile's configured model. */
@@ -59,7 +67,8 @@ public final class EffortCapabilities {
         var catalog=profile==null?null:catalogs.get(VendorSettingsService.displayVendorId(profile));
         var entry=catalog==null?null:catalog.orElse(null);
         List<String> catalogLevels = (entry == null || profile.model() == null) ? null : entry.levels().get(profile.model());
-        boolean listed = catalogLevels != null && (profile.connectionRef() != null || !catalogLevels.isEmpty());
+        boolean listed = catalogLevels != null
+                && (profile.connectionRef() != null || !catalogLevels.isEmpty() || catalogReportsEfforts(entry));
         result.put("source",listed?"model_catalog":levels.isEmpty()?"unavailable":"builtin_compatibility_table");
         result.put("source_description",listed?entry.source():null);
         result.put("observed_at",listed?entry.fetchedAt():null);
