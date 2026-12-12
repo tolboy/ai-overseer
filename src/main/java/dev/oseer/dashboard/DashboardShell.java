@@ -60,6 +60,30 @@ final class DashboardShell {
             .evidence img{display:block;width:150px;height:auto;border:1px solid var(--line);border-radius:6px;background:#0b1015}
             .attr{font-size:12px;border-radius:4px;padding:1px 6px}.attr.regression{background:#4a2420;color:var(--bad)}.attr.pre_existing,.attr.flaky{background:#3b3420;color:var(--warn)}.attr.no_baseline,.attr.unknown{background:#26323c;color:var(--muted)}
             .linkish{background:none;border:0;color:var(--accent);padding:0;text-decoration:underline;cursor:pointer;font:inherit}
+            .needs{margin:18px 0 8px}.decide-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
+            .decide{background:var(--panel);border:1px solid #6b4b2a;border-left:4px solid var(--warn);border-radius:10px;padding:14px 16px;min-width:0;overflow-wrap:anywhere}
+            .decide h3{margin:0 0 4px;font-size:16px}.decide p{margin:4px 0}.decide .opts{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+            .decide .advice{background:#16324a;border-radius:8px;padding:8px 10px;color:#d6ecff}.decide .advice.unsure{background:#3a2f1a;color:#f3dfb8}
+            .decide .chip.recommended{outline:2px solid #6fb7ff;font-weight:600}
+            .decide .acts,#run-detail-actions{display:flex;flex-wrap:wrap;gap:14px;align-items:center}.decide form,#run-detail-actions form{margin:0}
+            button.primary{background:var(--warn);color:#1b1408;border-color:var(--warn);font-weight:600}
+            .run-chart{margin:8px 0 16px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 16px}
+            .run-chart figcaption{font-size:13px;margin-bottom:6px}.run-chart svg{display:block;width:100%;height:96px;overflow:visible}
+            .run-chart rect.hit{fill:transparent;cursor:pointer}.run-chart rect.hit:hover+rect.bar,.run-chart rect.hit:focus+rect.bar{opacity:.75}
+            .run-legend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:12px;color:var(--muted);margin-top:6px}.run-legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+            .tabs .more-menu .group{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);padding:8px 14px 2px;border-top:1px solid var(--line);margin-top:4px}
+            #run-detail-actions{margin:10px 0}
+            #run-detail-findings{margin:12px 0}#run-detail-findings h4{margin:0 0 8px;font-size:15px}
+            .finding-card{border:1px solid var(--line);border-left:4px solid var(--idle);border-radius:8px;padding:10px 14px;margin:0 0 8px;background:var(--panel)}
+            .finding-card.sev-p0,.finding-card.sev-p1{border-left-color:var(--bad)}.finding-card.sev-p2{border-left-color:var(--warn)}
+            .finding-card .head{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:baseline;font-size:13px;color:var(--muted)}.finding-card .head b{color:var(--ink)}
+            .finding-card p{margin:6px 0 0;white-space:pre-wrap;max-width:110ch}.finding-card details{margin-top:6px;font-size:13px;color:var(--muted)}
+            #run-detail-plan{border:1px solid #2f5a4d;border-radius:10px;padding:14px 18px;margin:12px 0;background:#13221f}#run-detail-plan h4{margin:0 0 6px;font-size:15px}
+            #run-detail-plan .goal{white-space:pre-wrap;margin:0 0 10px;max-width:110ch}
+            ol.plan-steps{counter-reset:step;list-style:none;margin:8px 0;padding:0;display:grid;gap:8px}
+            ol.plan-steps li{counter-increment:step;position:relative;padding:8px 12px 8px 40px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
+            ol.plan-steps li::before{content:counter(step);position:absolute;left:10px;top:8px;width:20px;height:20px;border-radius:50%;background:#2f5a4d;color:var(--accent);font-size:12px;text-align:center;line-height:20px}
+            ol.plan-steps .after{margin-left:8px}.plan-file{font-size:12px;color:var(--muted);overflow-wrap:anywhere;margin-top:8px}
             @media(max-width:760px){body{padding:0 14px 40px}.recent li{grid-template-columns:1fr}.tl .nums{margin-left:0}}
             @media(prefers-reduced-motion:no-preference){.tabs button{transition:color .15s,border-color .15s}}
             """;
@@ -72,12 +96,13 @@ final class DashboardShell {
             <button role="tab" id="tab-board" aria-controls="panel-board" aria-selected="true">Run</button>
             <button role="tab" id="tab-runs" aria-controls="panel-runs" aria-selected="false" tabindex="-1">{{t:dash.runs}}</button>
             <details class="more" id="tabs-more"><summary>More</summary><div class="more-menu">
+            <button role="tab" id="tab-planreview" aria-controls="panel-planreview" aria-selected="false" tabindex="-1">{{t:planreview.tab}}</button>
+            <button role="tab" id="tab-roles" aria-controls="panel-roles" aria-selected="false" tabindex="-1">{{t:shell.roles_and_vendors}}</button>
+            <button role="tab" id="tab-connections" aria-controls="panel-connections" aria-selected="false" tabindex="-1">{{t:shell.connections}}</button>
+            <button role="tab" id="tab-analytics" aria-controls="panel-analytics" aria-selected="false" tabindex="-1">{{t:shell.analytics}}</button>
+            <div class="group" aria-hidden="true">Advanced</div>
             <button role="tab" id="tab-overview" aria-controls="panel-overview" aria-selected="false" tabindex="-1">{{t:shell.overview}}</button>
             <button role="tab" id="tab-launch" aria-controls="panel-launch" aria-selected="false" tabindex="-1">{{t:launch.tab}}</button>
-            <button role="tab" id="tab-roles" aria-controls="panel-roles" aria-selected="false" tabindex="-1">{{t:shell.roles_and_vendors}}</button>
-            <button role="tab" id="tab-analytics" aria-controls="panel-analytics" aria-selected="false" tabindex="-1">{{t:shell.analytics}}</button>
-            <button role="tab" id="tab-connections" aria-controls="panel-connections" aria-selected="false" tabindex="-1">{{t:shell.connections}}</button>
-            <button role="tab" id="tab-planreview" aria-controls="panel-planreview" aria-selected="false" tabindex="-1">{{t:planreview.tab}}</button>
             </div></details>
             </nav></header>
             <div id="credential-warning" class="banner-warning" role="alert" hidden><b>{{t:cred.title}}</b> <span id="credential-warning-list"></span><p>{{t:cred.fix}}</p></div>
@@ -104,6 +129,9 @@ final class DashboardShell {
             <div class="facts" id="run-detail-facts"></div>
             <div class="stages" id="run-detail-stages" aria-label="{{t:shell.workflow_stages}}"></div>
             <div id="run-detail-baseline"></div>
+            <div id="run-detail-plan" hidden></div>
+            <div id="run-detail-findings" hidden></div>
+            <div id="run-detail-actions" hidden></div>
             <p id="run-detail-next" class="note" hidden></p>
             <ol class="tl" id="run-detail-steps"></ol>
             <p id="run-detail-status" class="muted" role="status" aria-live="polite"></p>
@@ -115,8 +143,8 @@ final class DashboardShell {
             (()=>{'use strict';document.documentElement.classList.add('js');
             const el=id=>document.getElementById(id),pageToken=document.querySelector('meta[name=oseer-token]').content;
             const make=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n};
-            const panels=['board','runs','overview','launch','roles','analytics','connections','planreview'];
-            const more=['overview','launch','roles','analytics','connections','planreview'];
+            const panels=['board','runs','planreview','roles','connections','analytics','overview','launch'];
+            const more=['planreview','roles','connections','analytics','overview','launch'];
             const legacy={'next-run':'board','tab-next':'board','personal-settings':'roles','analytics':'analytics','runs':'runs','model-settings':'roles','api-auth-settings':'connections'};
             function show(name,focus){if(!panels.includes(name))name='board';for(const p of panels){const on=p===name;el('panel-'+p).hidden=!on;const tab=el('tab-'+p);tab.setAttribute('aria-selected',on);tab.tabIndex=on?0:-1;if(on&&focus)tab.focus()}
             const menu=el('tabs-more');if(menu){menu.classList.toggle('has-current',more.includes(name));if(!focus)menu.open=false}
@@ -130,7 +158,7 @@ final class DashboardShell {
             let next=null;if(e.key==='ArrowRight')next=(i+1)%panels.length;else if(e.key==='ArrowLeft')next=(i-1+panels.length)%panels.length;else if(e.key==='Home')next=0;else if(e.key==='End')next=panels.length-1;
             if(next==null)return;e.preventDefault();history.replaceState(null,'','#tab-'+panels[next]);show(panels[next],true)});
             addEventListener('hashchange',route);
-            const statusText={passed:'{{t:shell.passed}}',failed:'{{t:shell.failed}}',running:'{{t:shell.in_progress}}',skipped:'{{t:shell.skipped}}',unknown:'{{t:next.unknown}}',completed:'{{t:shell.completed}}',pending:'{{t:shell.still_open}}',not_reached:'{{t:shell.not_reached}}',earlier_candidate:'{{t:shell.earlier_candidate}}',finished:'{{t:shell.completed_2}}',stopped:'{{t:shell.stopped_without_results}}',no_summary:'{{t:shell.no_results}}',starting:'{{t:shell.starting}}',awaiting_decision:'{{t:shell.ready_for_decision}}',controller_stopped:'{{t:dash.controller_stopped_agent_unchecked}}'};
+            const statusText={passed:'{{t:shell.passed}}',failed:'{{t:shell.failed}}',running:'{{t:shell.in_progress}}',skipped:'{{t:shell.skipped}}',unknown:'{{t:next.unknown}}',completed:'{{t:shell.completed}}',pending:'{{t:shell.still_open}}',not_reached:'{{t:shell.not_reached}}',earlier_candidate:'{{t:shell.earlier_candidate}}',finished:'{{t:shell.completed_2}}',stopped:'{{t:shell.stopped_without_results}}',no_summary:'{{t:shell.no_results}}',starting:'{{t:shell.starting}}',awaiting_decision:'{{t:shell.ready_for_decision}}',plan_ready:'Plan ready',controller_stopped:'{{t:dash.controller_stopped_agent_unchecked}}'};
             const roleText={implementer:'{{t:shell.implementer}}',reviewer:'{{t:shell.review}}',planner:'{{t:shell.planning}}',plan_reviewer:'{{t:shell.plan_review}}',visual_qa:'{{t:shell.visual_qa}}'};
             const money=v=>costText(v,0);
             function duration(ms){if(ms==null)return '—';if(ms<1000)return Math.round(ms)+' {{t:shell.ms}}';if(ms<10000)return (ms/1000).toFixed(1).replace('.',',')+' {{t:next.s}}';const s=Math.round(ms/1000);if(s<60)return s+' {{t:next.s}}';const m=Math.floor(s/60);if(m<60)return m+' {{t:shell.min}} '+(s%60)+' {{t:next.s}}';return Math.floor(m/60)+' {{t:shell.h}} '+(m%60)+' {{t:shell.min}}'}
@@ -144,9 +172,9 @@ final class DashboardShell {
             const chips=make('div');chips.style.marginTop='8px';if(off){chips.append(make('span',off,'chip skipped'));card.append(chips);box.append(card);continue}chips.append(make('span',main.rejected?reason(main.rejected):main.verified?'{{t:shell.eligibility_confirmed}}':'{{t:shell.not_verified}}',!main.rejected&&main.verified?'chip verified':'chip unverified'));
             if(main.strategy==='rotate')chips.append(document.createTextNode(' '),make('span','{{t:shell.rotation}}','chip'));card.append(chips);
             const rest=rows.filter(r=>r!==main).map(r=>r.profile);if(rest.length)card.append(make('div','{{t:shell.next_in_line}} '+rest.join(', '),'reserve'));box.append(card)}}
-            function drawKpis(){const pending=data.pending_decisions||[],runs=data.runs||[],active=(data.attempts||[]).filter(a=>a.view_state==='running');
+            function drawKpis(){window.oseerProject=data.project||'';if(window.oseerReannounceJobs)window.oseerReannounceJobs();const pending=data.pending_decisions||[],runs=data.runs||[],active=(data.attempts||[]).filter(a=>a.view_state==='running');
             el('kpi-decisions-value').textContent=pending.length;el('kpi-decisions').classList.toggle('attention',pending.length>0);el('kpi-decisions-note').textContent=pending.length?'{{t:shell.list_and_buttons_further_down}}':'{{t:shell.no_open_questions}}';
-            const badge=el('tab-overview');let count=badge.querySelector('.count');if(pending.length){if(!count){count=make('span',null,'count');badge.append(count)}count.textContent=pending.length}else if(count)count.remove();
+            for(const badge of [el('tab-overview'),el('tab-runs')]){let count=badge.querySelector('.count');if(pending.length){if(!count){count=make('span',null,'count');badge.append(count)}count.textContent=pending.length}else if(count)count.remove()}
             const busy=activeKpi(active,runs);el('kpi-active-value').textContent=busy.value;el('kpi-active-note').textContent=busy.note;
             const last=runs[0];el('kpi-last-value').textContent=last?runLabel(last):'—';el('kpi-last-note').textContent=last?(last.task_id??last.run_id)+(last.reason?' · '+last.reason:''):'{{t:shell.no_runs_yet}}';
             const spend=costKpi(runs,active);el('kpi-cost-value').textContent=spend.value;el('kpi-cost-note').textContent=spend.note}
@@ -166,7 +194,7 @@ final class DashboardShell {
             function activeKpi(active,runs){active=active||[];if(active.length)return {value:active.length,note:active.map(a=>(a.stage??a.role)+' · '+(a.vendor??a.profile)).join(', ')};
             const starting=(runs||[]).filter(r=>r.state==='starting');
             return {value:0,note:starting.length?'{{t:shell.run_starting_no_agent_yet}} '+starting.map(r=>r.task_id??r.run_id).join(', '):'{{t:shell.no_agents_running}}'}}
-            function runLabel(r){if(r.state==='running')return '{{t:shell.in_progress}}';if(r.state==='starting')return '{{t:shell.starting}}';if(r.state==='controller_stopped')return '{{t:dash.controller_stopped_agent_unchecked}}';if(r.state==='no_summary')return '{{t:shell.no_results}}';if(r.ok===true)return '{{t:shell.ready_for_decision}}';if(r.ok===false)return '{{t:shell.stopped}}';return '—'}
+            function runLabel(r){if(r.state==='plan_ready')return 'Plan ready';if(r.state==='running')return '{{t:shell.in_progress}}';if(r.state==='starting')return '{{t:shell.starting}}';if(r.state==='controller_stopped')return '{{t:dash.controller_stopped_agent_unchecked}}';if(r.state==='no_summary')return '{{t:shell.no_results}}';if(r.ok===true)return '{{t:shell.ready_for_decision}}';if(r.ok===false)return '{{t:shell.stopped}}';return '—'}
             // L8: a stage the newest run's task skips (visual QA not required) is
             // shown muted with why, not as a working card.
             function castSkip(rows){if(!rows.length||!rows.every(r=>r.skipped))return null;const r=rows[0];const why=String(r.skipped).replace('condition_not_met:','');
@@ -179,6 +207,32 @@ final class DashboardShell {
             const verdict=make('div');verdict.append(make('span',label,cls),make('div',r.state==='running'?'{{t:shell.agent_running}}':r.state==='starting'?'{{t:shell.no_agent_dispatched_yet}}':(r.reason??''),'sub'));
             const open=make('button','{{t:dash.timeline}}');open.type='button';open.addEventListener('click',()=>{location.hash='run/'+encodeURIComponent(r.run_id)});
             li.append(id,verdict,strip(r.steps),open);list.append(li)}}
+            // The Runs tab: one card per run, newest first, and a bar per run for cost and outcome.
+            function outcomeOf(r){if(r.state==='running'||r.state==='starting')return 'running';if(r.state==='plan_ready')return 'plan';const pending=(data.pending_decisions||[]).some(p=>p.run_id===r.run_id);if(pending)return 'waiting';return r.ok===true?'passed':r.ok===false?'failed':'unknown'}
+            const outcomeText={plan:'Plan ready',running:'{{t:shell.in_progress}}',waiting:'{{t:dash.awaiting_your_decision}}',passed:'{{t:shell.ready_for_decision}}',failed:'{{t:shell.stopped}}',unknown:'—'};
+            const outcomeColor={plan:'#7fb8d8',running:'var(--warn)',waiting:'#e0a040',passed:'var(--ok)',failed:'var(--bad)',unknown:'var(--idle)'};
+            function runCost(r){const c=r.chain||{};return {usd:c.cost_usd??r.total_cost_usd,unpriced:c.unpriced_calls??r.unpriced_calls}}
+            function drawRunCards(){const list=el('run-cards');if(!list)return;list.replaceChildren();const runs=(data.runs||[]).slice(0,30);el('run-cards-empty').hidden=runs.length>0;list.hidden=!runs.length;
+            for(const r of runs){const li=make('li');const id=make('div');const open=make('button',r.task_id??r.run_id,'linkish id');open.type='button';open.addEventListener('click',()=>{location.hash='run/'+encodeURIComponent(r.run_id)});
+            id.append(open,make('div',r.run_id+(r.started_at?' · '+new Date(r.started_at).toLocaleString():''),'sub'));
+            const o=outcomeOf(r);const verdict=make('div');verdict.append(make('span',outcomeText[o],'chip '+(o==='waiting'?'pending':o==='plan'?'passed':o)),make('div',r.state==='running'?'{{t:shell.agent_running}}':r.state==='starting'?'{{t:shell.no_agent_dispatched_yet}}':String(r.reason??'').replaceAll('_',' '),'sub'));
+            const c=runCost(r);const nums=make('div',[costText(c.usd,c.unpriced),(r.chain?.role_runs??r.role_runs)!=null?(r.chain?.role_runs??r.role_runs)+' {{t:shell.role_calls}}':null,r.open_blocking_findings?r.open_blocking_findings+' {{t:dash.blockers}}':null].filter(Boolean).join(' · '),'sub');
+            const mid=make('div');mid.append(strip(r.steps),nums);li.append(id,verdict,mid);
+            const act=make('div');if(o==='waiting'&&window.overseerDecideForm){const f=overseerDecideForm(r.run_id);if(f)act.append(f)}li.append(act);list.append(li)}}
+            const SVG='http://www.w3.org/2000/svg';const svg=(tag,attrs)=>{const n=document.createElementNS(SVG,tag);for(const k in attrs)n.setAttribute(k,attrs[k]);return n};
+            function drawRunChart(){const fig=el('run-chart');if(!fig)return;const runs=(data.runs||[]).slice(0,30).reverse();fig.hidden=runs.length<2;if(fig.hidden)return;
+            const plot=el('run-chart-plot');plot.replaceChildren();const W=600,H=96,gap=2,bw=Math.min(56,(W-gap*(runs.length-1))/runs.length);
+            const costs=runs.map(r=>Number(runCost(r).usd||0));const max=Math.max(...costs,0.0001);const g=svg('svg',{viewBox:'0 0 '+W+' '+H,preserveAspectRatio:'none',role:'img','aria-label':'{{t:dash.cost}}'});
+            g.append(svg('line',{x1:0,x2:W,y1:H-0.5,y2:H-0.5,stroke:'var(--line)','stroke-width':1}));
+            runs.forEach((r,i)=>{const x=i*(bw+gap);const c=runCost(r);const v=Number(c.usd||0);const h=Math.max(4,(v/max)*(H-8));const o=outcomeOf(r);
+            const tip=svg('title',{});tip.textContent=(r.task_id??r.run_id)+' · '+outcomeText[o]+' · '+costText(c.usd,c.unpriced);
+            const hit=svg('rect',{class:'hit',x,y:0,width:bw,height:H,tabindex:0});hit.append(tip);hit.addEventListener('click',()=>{location.hash='run/'+encodeURIComponent(r.run_id)});
+            hit.addEventListener('keydown',e=>{if(e.key==='Enter')location.hash='run/'+encodeURIComponent(r.run_id)});
+            const bar=svg('rect',{class:'bar',x,y:H-h,width:bw,height:h,rx:Math.min(4,bw/2),fill:outcomeColor[o],'pointer-events':'none'});
+            if(!v&&c.unpriced)bar.setAttribute('fill-opacity','.35');g.append(hit,bar)});plot.append(g);
+            const total=costs.reduce((a,b)=>a+b,0),unpriced=runs.reduce((a,r)=>a+Number(runCost(r).unpriced||0),0),passed=runs.filter(r=>r.ok===true).length,done=runs.filter(r=>r.ok===true||r.ok===false).length;
+            el('run-chart-caption').textContent=runs.length+' {{t:shell.run_s}} · '+costText(total,unpriced)+(done?' · '+passed+' of '+done+' finished runs passed review':'')+' · bar height is cost';
+            const legend=el('run-chart-legend');legend.replaceChildren();for(const o of ['passed','plan','failed','waiting','running']){if(!runs.some(r=>outcomeOf(r)===o))continue;const s=make('span',outcomeText[o]);const i=make('i');i.style.background=outcomeColor[o];s.prepend(i);legend.append(s)}}
             let detailRun=null,detailJob=null,detailTimer=null,detailGeneration=0;
             function evidenceLink(dir,file){return '/evidence/'+encodeURIComponent(detailRun)+'/'+encodeURIComponent(dir)+'/'+file.path.split('/').map(encodeURIComponent).join('/')+'?t='+encodeURIComponent(pageToken)+(detailJob?'&job='+encodeURIComponent(detailJob):'')}
             const evidenceText={prompt:'{{t:shell.prompt}}',stdout:'{{t:shell.agent_output}}',stderr:'stderr',artifact:'{{t:shell.artifact}}',report:'{{t:shell.report}}',log:'{{t:shell.log}}',screenshot:'{{t:shell.screenshot}}'};
@@ -195,28 +249,70 @@ final class DashboardShell {
             tr.append(td);t.append(tr)}parent.append(t)}
             function drawDetail(d){el('run-detail-title').textContent=(d.task_id??'—')+' · '+d.run_id;const state=el('run-detail-state');
             const causes=(d.stop_causes||[]).map(c=>[c.stage,c.profile,c.http_status?'HTTP '+c.http_status:null,c.code].filter(Boolean).join(' · ')).join(' → ');
-            const verdict=(d.state==='finished'||d.state==='awaiting_decision')?(d.ok===true?'{{t:shell.ready_for_decision}}':'{{t:shell.stopped}}: '+(causes||d.reason||'—')):statusText[d.state]??d.state;state.textContent=verdict;state.className='chip '+(d.state==='running'||d.state==='starting'?'running':d.ok===true?'passed':d.ok===false?'failed':'unknown');
+            const nFindings=(d.findings||[]).length;const reviewDone=d.mode==='review'&&(d.state==='finished'||d.state==='awaiting_decision');
+            const verdict=reviewDone?('Review done · '+(nFindings?nFindings+(nFindings===1?' finding':' findings'):'no findings')):(d.state==='finished'||d.state==='awaiting_decision')?(d.ok===true?'{{t:shell.ready_for_decision}}':'{{t:shell.stopped}}: '+(causes||d.reason||'—')):statusText[d.state]??d.state;state.textContent=verdict;state.className='chip '+(d.state==='running'||d.state==='starting'?'running':d.ok===true?'passed':d.ok===false?'failed':'unknown');
             const facts=el('run-detail-facts');facts.replaceChildren();const fact=(k,v)=>{const s=make('span',k+' ');s.append(make('b',v));facts.append(s)};const t=d.totals||{};
-            fact('{{t:dash.time}}',duration(t.duration_ms)+(t.duration_complete?'':' {{t:shell.incomplete}}'));fact('{{t:dash.cost}}',costText(t.cost_usd_known,t.unpriced_calls??t.unpriced_steps)+(t.may_be_billed?' · {{t:dash.may_be_billed}}':''));
+            // A live run's steps have no duration until they end; show the wall clock since it started.
+            const seen=Date.parse(d.observed_at),since=v=>{const x=Date.parse(v);return isNaN(x)||isNaN(seen)?null:Math.max(0,seen-x)};
+            const wall=unsettled(d)&&d.started_at?since(d.started_at):null;
+            fact('{{t:dash.time}}',wall!=null?duration(Math.max(wall,t.duration_ms||0))+' · {{t:shell.in_progress}}':duration(t.duration_ms)+(t.duration_complete?'':' {{t:shell.incomplete}}'));fact('{{t:dash.cost}}',costText(t.cost_usd_known,t.unpriced_calls??t.unpriced_steps)+(t.may_be_billed?' · {{t:dash.may_be_billed}}':''));
             if(d.mode)fact('{{t:next.mode}}',d.mode);if(d.risk)fact('{{t:dash.risk}}',d.risk);if(d.role_runs!=null)fact('{{t:shell.role_calls}}',String(d.role_runs));if(d.open_blocking_findings!=null)fact('{{t:dash.blockers}}',String(d.open_blocking_findings));if(Array.isArray(d.unverified_findings)&&d.unverified_findings.length)fact('{{t:shell.unverified_findings}}',String(d.unverified_findings.length));
             const dr=d.decision_record;if(dr)fact('{{t:dash.decision}}',(dr.state==='superseded'?'{{t:dash.decision_superseded}}':(dr.state??'—'))+(dr.decision?' · '+dr.decision:'')+(dr.actor?' · '+dr.actor:''));
             const stages=el('run-detail-stages');stages.replaceChildren();for(const s of d.workflow||[]){const c=make('span',s.stage+(s.state?' · '+(statusText[s.state]??s.state):''),'chip '+(s.state??''));if(s.reason)c.title=s.reason;stages.append(c)}
             const base=el('run-detail-baseline');base.replaceChildren();const b=d.baseline||{};
             if(b.required){const p=make('p',null,'note');p.textContent='{{t:shell.pre_task_baseline}} '+(b.baseline_ok===true?'{{t:shell.passing}}':b.baseline_ok===false?'{{t:shell.failing_no_vendors_were_called}}':'{{t:shell.not_recorded}}')+(b.baseline_reused_from?' {{t:shell.reused_from}} '+b.baseline_reused_from+')':'')+(b.declared?' · '+b.declared.join(', '):'')+'{{t:shell.a_failing_check_that_passed}}';base.append(p)}
             else if(d.state==='finished'||d.state==='awaiting_decision'){base.append(make('p','{{t:shell.no_baseline_declared_defaults_baseline}}','note'))}
+            drawPlan(d);drawFindings(d);
+            lastDetail=d;drawDetailActions();
             const next=el('run-detail-next');next.hidden=!d.next_step;next.textContent=d.next_step?'{{t:shell.next_step}} '+d.next_step:'';
             const list=el('run-detail-steps');list.replaceChildren();
             for(const s of d.steps||[]){const st=stepStatus(s);const li=make('li',null,st);const head=make('div',null,'head');head.append(make('strong',s.stage??s.step??'—'),make('span',s.kind==='gate'?'{{t:shell.check}}':'{{t:shell.role}}','chip'),make('span',statusText[st]??st,'chip '+st));
             if(s.reused)head.append(make('span','{{t:shell.verdict_reused_from}} '+s.reused_from,'chip'));
             if(s.audit)head.append(make('span','{{t:shell.audit}}','chip'));
             if(s.subtask)head.append(make('span','{{t:shell.subtask}} '+s.subtask_index+'/'+s.subtasks_total+' · '+s.subtask,'chip'));
-            const cost=s.cost_usd!=null||s.unpriced_calls?costText(s.cost_usd,s.unpriced_calls):'';head.append(make('span',[duration(s.duration_ms),cost,s.vendor_attempts>1?s.vendor_attempts+' {{t:shell.attempts}}':''].filter(Boolean).join(' · '),'nums'));li.append(head);
+            const cost=s.cost_usd!=null||s.unpriced_calls?costText(s.cost_usd,s.unpriced_calls):'';head.append(make('span',[st==='running'&&s.duration_ms==null&&s.started_at?duration(since(s.started_at)):duration(s.duration_ms),cost,s.vendor_attempts>1?s.vendor_attempts+' {{t:shell.attempts}}':''].filter(Boolean).join(' · '),'nums'));li.append(head);
             const who=[s.role?roleText[s.role]??s.role:null,s.profile,s.vendor,s.model,s.effort?('effort '+s.effort):null,s.runner].filter(Boolean);if(who.length)li.append(make('div',who.join(' · '),'who'));
             if(s.tokens)li.append(make('div','{{t:shell.tokens}} '+(s.tokens.input??'—')+' in · '+(s.tokens.output??'—')+' out','who'));
             if(st==='failed'&&s.code&&s.code!=='ok')li.append(make('div','{{t:shell.code_2}} '+s.code+(s.http_status?' · HTTP '+s.http_status:''),'code'));for(const f of s.failed_attempts||[])li.append(make('div','{{t:timeline.attempt_failed}} '+[f.profile,f.vendor,f.http_status?'HTTP '+f.http_status:null,f.code,f.failure_phase,f.duration_ms!=null?duration(f.duration_ms):null,f.may_be_billed?'{{t:dash.may_be_billed}}':null].filter(Boolean).join(' · '),'code'));for(const f of s.failovers||[])li.append(make('div','{{t:timeline.switched}} '+(f.from_profile||'?')+' → '+(f.to_profile||'?')+(f.cause?' · '+f.cause:'')+(f.authorized_by?' · '+f.authorized_by:''),'muted'));if(s.blocking_findings)li.append(make('div','{{t:shell.blocking_findings}} '+s.blocking_findings,'code'));
             if(s.scope_violations)li.append(make('div','{{t:shell.scope_violations}} '+s.scope_violations,'code'));commandsTable(li,s.commands);drawEvidence(li,s.evidence_dir,s.evidence);list.append(li)}
             if(!(d.steps||[]).length)list.append(make('li','{{t:shell.no_steps_yet}}','unknown'));
             el('run-detail-status').textContent=(unsettled(d)?'{{t:shell.refreshes_every_2_seconds}} ':'')+'{{t:next.read}} '+new Date(d.observed_at).toLocaleTimeString()}
+            // The decision button depends on /api/state, which may arrive after the run itself.
+            let lastDetail=null;
+            function drawDetailActions(){const d=lastDetail,acts=el('run-detail-actions');if(!d||d.run_id!==detailRun){acts.hidden=true;return}
+            const waiting=typeof data==='object'&&data&&(data.pending_decisions||[]).some(p=>p.run_id===d.run_id);
+            const shown=acts.firstChild&&acts.firstChild.dataset.run;if(waiting&&shown===d.run_id)return;acts.replaceChildren();
+            if(waiting&&window.overseerDecideForm){const f=overseerDecideForm(d.run_id);if(f){f.dataset.run=d.run_id;acts.append(f)}}acts.hidden=!acts.childNodes.length}
+            const categoryText={contract_gap:'gap in the task checks',product_defect:'defect',security:'security',regression:'regression',scope:'scope',test_gap:'missing test'};
+            function drawFindings(d){const box=el('run-detail-findings');box.replaceChildren();const rows=d.findings||[];box.hidden=!rows.length;if(!rows.length)return;
+            box.append(make('h4','Findings · '+rows.length));
+            if(rows.some(f=>f.category==='contract_gap'))box.append(make('p','A gap in the task checks: nothing the run executes tests this change. Add the command that does (for example a test script the writer added) to acceptance: in the task file named in Next step, or under checks: in .oseer/project.yaml, then answer Continue. Or accept the gap once you have checked the change yourself.','note'));
+            for(const f of rows){const sev=String(f.severity||'').toLowerCase();const card=make('div',null,'finding-card sev-'+sev);const head=make('div',null,'head');
+            head.append(make('b',f.severity||'—'),make('span',categoryText[f.category]??String(f.category||'').replaceAll('_',' ')),make('span',f.stage||''));if(f.file)head.append(make('code',f.file+(f.line?':'+f.line:'')));if(f.unverified)head.append(make('span','{{t:shell.unverified_findings}}','chip'));
+            card.append(head,make('p',f.message||''));const more=['expected','actual','suggestion'].filter(k=>f[k]);
+            if(more.length){const dd=make('details');dd.append(make('summary','Expected, actual, suggestion'));for(const k of more){const p=make('p');p.append(make('b',k+': '),document.createTextNode(f[k]));dd.append(p)}card.append(dd)}
+            box.append(card)}}
+            const settingsKey=(document.querySelector('meta[name=oseer-settings-token]')||{}).content||'';
+            async function launch(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Overseer-Token':settingsKey},body:JSON.stringify(body)});
+            let d={};try{d=await r.json()}catch(e){}if(!r.ok)throw Error(d.message||d.error||('HTTP '+r.status));return d}
+            // A plan-only run's result: the reviewed contract, and one button that builds it where it was drafted.
+            function drawPlan(d){const box=el('run-detail-plan');box.replaceChildren();const p=d.plan;box.hidden=!p;if(!p)return;
+            box.append(make('h4','Plan · '+p.task_id),make('p',p.goal,'goal'));
+            const ol=make('ol',null,'plan-steps');for(const st of p.subtasks||[]){const li=make('li');li.append(make('b',st.id));if((st.depends_on||[]).length)li.append(make('span','after '+st.depends_on.join(', '),'chip after'));li.append(make('div',st.goal));ol.append(li)}
+            if(ol.childNodes.length)box.append(ol);
+            if((p.non_goals||[]).length){const nd=make('details');nd.append(make('summary','Not in this plan ('+p.non_goals.length+')'));const ul=make('ul');for(const n of p.non_goals)ul.append(make('li',n));nd.append(ul);box.append(nd)}
+            const build=make('button','Build this plan','primary');build.type='button';const note=make('span',null,'muted');
+            const trustLabel=make('label',null,'muted');trustLabel.style.cssText='display:inline-flex;gap:6px;align-items:center';const trust=document.createElement('input');trust.type='checkbox';
+            trustLabel.title='At your own risk: the coordinator answers the decisions of this build itself (accepts what the reviewers passed, sends must-fix findings back, retries, switches vendors). It never lands or pushes.';
+            trustLabel.append(trust,document.createTextNode('Trust the coordinator'));
+            build.addEventListener('click',async()=>{build.disabled=true;note.textContent='Checking who would build it… nothing is paid for yet.';
+            try{const pv=await launch('/api/launch/preview',{kind:'run',params:{task:p.task_id,project:p.project,in_place:true}});
+            if(!pv.preview_id||pv.dry_run_exit!==0)throw Error('the dry run refused: '+[pv.dry_run_code,pv.dry_run_message].filter(Boolean).join(' · '));
+            const cast=(pv.cast||[]).filter(r=>r.profile&&!r.skipped).map(r=>r.stage+': '+r.profile+(r.model?' ('+r.model+')':'')).join('\\n');
+            if(!window.confirm('Build '+p.task_id+' in its worktree with:\\n'+cast+'\\n\\nThese calls can pay vendors.')){note.textContent='';return}
+            const j=await launch('/api/launch/start',{preview_id:pv.preview_id,confirm:true,trust_coordinator:trust.checked});note.textContent='Started.';if(j.run_id)window.overseerOpenRun(j.run_id,j.id)}
+            catch(e){note.textContent='Could not start: '+e.message}finally{build.disabled=false}});
+            const row=make('div',null,'acts');row.style.cssText='display:flex;gap:14px;align-items:center;margin-top:12px';row.append(build,trustLabel,note);box.append(row,make('div',p.file,'plan-file'))}
             const unsettled=d=>d.state==='running'||d.state==='starting'||d.state==='no_summary';
             async function loadRun(){const generation=detailGeneration,id=detailRun;if(!id)return;
             try{const r=await fetch('/api/runs/'+encodeURIComponent(id)+(detailJob?'?job='+encodeURIComponent(detailJob):''),{cache:'no-store'});if(generation!==detailGeneration)return;if(!r.ok){el('run-detail-status').textContent=r.status===404?'{{t:shell.run_not_found}}':'{{t:shell.run_data_unavailable}}';return}
@@ -228,7 +324,7 @@ final class DashboardShell {
             el('run-detail-close').addEventListener('click',()=>{clearTimeout(detailTimer);detailGeneration++;detailRun=null;el('run-detail').hidden=true;history.replaceState(null,'','#tab-runs')});
             window.overseerOpenRun=(id,job)=>{location.hash='run/'+encodeURIComponent(id)+(job?'@'+encodeURIComponent(job):'')};
             function drawCredentialWarning(){const box=document.getElementById('credential-warning');const rows=data.credential_warnings||[];box.hidden=!rows.length;document.getElementById('credential-warning-list').textContent=rows.map(r=>r.credential_ref+' ('+r.connection+' · '+r.state+' · '+(r.profiles||[]).join(', ')+')').join('; ')}
-            window.overseerShellDraw=()=>{if(!data)return;drawCredentialWarning();drawKpis();drawCast();drawRecent()};
+            window.overseerShellDraw=()=>{if(!data)return;drawCredentialWarning();drawKpis();drawCast();drawRecent();drawRunCards();drawRunChart();drawDetailActions()};
             route()})();
             """;
 }

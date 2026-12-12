@@ -53,6 +53,7 @@ public final class RunLauncherTest implements Suite {
                 exit 0
             fi
             case "$*" in *wouldstop*) echo '{"ok":true,"reason":"done","would_stop":"the plan would stop before any vendor","cast":[{"stage":"review","profile":"other","unresolved":"missing"}]}'; exit 0;; esac
+            case "$*" in *budgetshort*) echo '{"ok":true,"reason":"dry_run","budget_plan":{"requested_cap":6,"minimum_success_calls":7,"sufficient_for_success":false},"cast":[{"stage":"implement","profile":"codex-implement"}]}'; exit 0;; esac
             case "$*" in *routingwarn*) echo '{"ok":true,"reason":"done","routing_warning":"independent_review_unavailable","resolution":"live routing can pick another vendor","cast":[{"stage":"review","profile":"codex-review","model":"sonnet"}]}'; exit 0;; esac
             case "$*" in *unresolved*) echo '{"ok":true,"reason":"done","cast":[{"stage":"review","profile":"codex-review","unresolved":"the profile is missing"},{"stage":"implement","effort":"high"}]}'; exit 0;; esac
             case "$*" in *bothbad*) echo '{"ok":true,"reason":"done","cast":[{"stage":"review","unresolved":"the profile is missing"},{"stage":"implement","profile":"codex-implement","model":"opus"}]}'; exit 0;; esac
@@ -341,6 +342,7 @@ public final class RunLauncherTest implements Suite {
         check.that("redaction masks bearer tokens", !String.valueOf(redact("Authorization: Bearer abcdefghijkl1234")).contains("abcdefghijkl1234"));
 
         Files.writeString(repo.resolve(".oseer/tasks/wouldstop.yaml"), "id: wouldstop\n");
+        Files.writeString(repo.resolve(".oseer/tasks/budgetshort.yaml"), "id: budgetshort\n");
         Files.writeString(repo.resolve(".oseer/tasks/unresolved.yaml"), "id: unresolved\n");
         // The HTTP block closed the first launcher. These previews need their own.
         try (RunLauncher previews = new RunLauncher(home, repo, fake)) {
@@ -375,6 +377,12 @@ public final class RunLauncherTest implements Suite {
             check.contains("the stop text is the reason", String.valueOf(wouldStop.get("dry_run_message")),
                     "the plan would stop before any vendor");
             check.that("would_stop wins over an unresolved cast row", !wouldStop.containsKey("preview_id"));
+            Map<String, Object> budgetShort = previews.preview(Map.of("kind", "run", "params", Map.of("task", "budgetshort")));
+            check.eq("an under-budget preview is not startable", false, budgetShort.get("ok"));
+            check.eq("and the refusal code is budget_insufficient", "budget_insufficient", budgetShort.get("dry_run_code"));
+            check.contains("the message names both the cap and minimum", String.valueOf(budgetShort.get("dry_run_message")), "7");
+            check.that("budget_plan is exposed on preview", budgetShort.get("budget_plan") instanceof Map<?, ?>);
+            check.that("no preview id is issued when cap cannot finish", !budgetShort.containsKey("preview_id"));
             Map<String, Object> unresolved = previews.preview(Map.of("kind", "run", "params", Map.of("task", "unresolved",
                     "use", Map.of("review", "codex-review"))));
             check.eq("a selected unresolved cast row is not startable", false, unresolved.get("ok"));

@@ -188,7 +188,15 @@ public final class RunTimelineTest implements Suite {
         check.eq("only open contract gap IDs populate the waiver suggestions", List.of("contract acceptance / case 1"), timeline.get("contract_gap_ids"));
         check.eq("an unverified citation is on the run page", "file_missing",
                 ((Map<?, ?>) ((List<?>) timeline.get("unverified_findings")).get(0)).get("verification_reason"));
-        check.that("waiver suggestions contain only IDs", !json.contains("FINDING_PROSE"));
+        check.that("waiver suggestions contain only IDs",
+                !Json.write(timeline.get("contract_gap_ids")).contains("FINDING_PROSE"));
+        // The open findings are listed with their prose, so a review run reads as its report.
+        List<?> findings = (List<?>) timeline.get("findings");
+        check.that("open findings are on the run page", findings != null && !findings.isEmpty());
+        check.that("each finding carries its message and stage", findings != null && findings.stream()
+                .anyMatch(f -> "FINDING_PROSE".equals(((Map<?, ?>) f).get("message"))
+                        && "contract_gap".equals(((Map<?, ?>) f).get("category"))
+                        && ((Map<?, ?>) f).get("stage") != null));
         check.that("raw output paths and prose are not in the projection", !json.contains("SECRET_RAW_MARKER"));
         check.that("the person's note stays on the decision page", !json.contains("PRIVATE_NOTE_MARKER"));
         check.that("the command projection masks credential values", !json.contains("gate-credential-value"));

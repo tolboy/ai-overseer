@@ -29,7 +29,7 @@ public final class Cli {
                 entry("init", ProjectCommands::init),
                 entry("gates", ProjectCommands::gates),
                 entry("visual-qa", ProjectCommands::visualQa),
-                entry("setup", args -> ProfileCommands.setup()),
+                entry("setup", ProfileCommands::setup),
                 entry("profiles", ProfileCommands::profiles),
                 entry("connections", ProfileCommands::connections),
                 entry("check", ProfileCommands::check),

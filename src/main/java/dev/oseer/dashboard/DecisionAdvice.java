@@ -1,0 +1,134 @@
+package dev.oseer.dashboard;
+
+import dev.oseer.approval.HumanDecision;
+import dev.oseer.ledger.Findings;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * The coordinator's recommendation for one pending decision: which option, why, and whether it
+ * is sure enough to answer by itself when the person trusted it for the run.
+ *
+ * Rules over the run's own evidence, not a model: what the reviewers left open, what stopped
+ * the run, which options the decision offers. A person can read every reason, and the same
+ * evidence always gives the same answer. A decision the rules cannot settle (an unexplained
+ * failure, a contract change) is marked unsure and waits for the person even under trust.
+ */
+public record DecisionAdvice(String option, String reason, String note, boolean sure, String finding) {
+
+    /** Severities that block acceptance: the reviewers' "must fix". */
+    static final List<String> BLOCKING = List.of("P1", "CRITICAL", "HIGH");
+
+    public static DecisionAdvice recommend(HumanDecision decision, Map<String, Object> summary) {
+        if (decision == null) return null;
+        Map<String, Object> evidence = summary == null ? Map.of() : summary;
+        List<Map<String, Object>> open = Findings.openByStage(evidence);
+        List<Map<String, Object>> blocking = new ArrayList<>();
+        for (Map<String, Object> finding : open) {
+            if (BLOCKING.contains(String.valueOf(finding.get("severity")).toUpperCase(Locale.ROOT))) blocking.add(finding);
+        }
+        String reason = String.valueOf(decision.reason()).toLowerCase(Locale.ROOT);
+        List<String> options = decision.options();
+        DecisionAdvice advice = switch (decision.kind()) {
+            case SUCCESS -> blocking.isEmpty()
+                    ? new DecisionAdvice("accept", open.isEmpty()
+                            ? "Checks passed and the reviewers left nothing open."
+                            : "Checks passed; the reviewers left only minor notes (" + open.size() + ").", "", true, null)
+                    : new DecisionAdvice("reject", blocking.size() + " must-fix finding(s) are still open, so the writer fixes them first.",
+                            fixNote(blocking), true, null);
+            case FAILOVER -> new DecisionAdvice("switch",
+                    "A vendor ran out mid-run; the work so far is kept and another vendor finishes it.", "", true, null);
+            case PREPARATION -> preparation(reason);
+            case CONTRACT_CHANGE -> new DecisionAdvice("abort",
+                    "The run wants to change what was agreed. That is the person's call.", "", false, null);
+            case FAILURE -> failure(decision, reason, open, blocking);
+        };
+        if (advice == null || !options.contains(advice.option())) {
+            return new DecisionAdvice(options.isEmpty() ? "" : options.get(0),
+                    "No rule covers this stop; read the evidence and decide.", "", false, null);
+        }
+        return advice;
+    }
+
+    private static DecisionAdvice preparation(String reason) {
+        if (reason.contains("findings") || reason.contains("objection") || reason.contains("rejected")) {
+            return new DecisionAdvice("replan",
+                    "The plan reviewer still objects; the planner drafts again with its objections.", "", true, null);
+        }
+        if (transientStop(reason)) {
+            return new DecisionAdvice("replan", "Planning stopped for a temporary reason (" + reason
+                    + ", e.g. a vendor at capacity); planning again.", "", true, null);
+        }
+        return new DecisionAdvice("replan", "Planning stopped (" + reason + "); planning again is the safe next step.",
+                "", false, null);
+    }
+
+    static boolean transientStop(String reason) {
+        for (String transient_ : List.of("quota", "rate_limit", "rate limit", "session_limit", "timeout", "timed_out",
+                "stalled", "capacity", "unavailable", "model_check", "network", "overloaded", "infra")) {
+            if (reason.contains(transient_)) return true;
+        }
+        return false;
+    }
+
+    private static DecisionAdvice failure(HumanDecision decision, String reason, List<Map<String, Object>> open,
+                                          List<Map<String, Object>> blocking) {
+        if (HumanDecision.WRITER_BLOCKED_BY_HOST_DESKTOP.equals(decision.reason())) {
+            return new DecisionAdvice(HumanDecision.ADVANCE_TO_GATES,
+                    "Only the sandbox's missing desktop stopped the writer, and the checks passed outside it.", "", true, null);
+        }
+        if (transientStop(reason)) {
+            return new DecisionAdvice("retry", "The stop looks temporary (" + decision.reason() + "); trying again.", "", true, null);
+        }
+        if (reason.contains("blocking_findings")) {
+            List<String> gaps = new ArrayList<>();
+            boolean product = false;
+            // Every open finding: the run already judged them blocking, whatever their label.
+            for (Map<String, Object> finding : open) {
+                if ("contract_gap".equals(finding.get("category"))) {
+                    if (finding.get("id") instanceof String id && !id.isBlank() && !gaps.contains(id)) gaps.add(id);
+                } else {
+                    product = true;
+                }
+            }
+            if (product) {
+                return new DecisionAdvice("retry", "Reviewers found defects in the product; the writer gets another attempt with them.",
+                        fixNote(open), true, null);
+            }
+            if (gaps.size() == 1) {
+                return new DecisionAdvice("waive", "Only a gap in the agreed checks is open, not a defect in the product; accepting the gap.",
+                        "", true, gaps.get(0));
+            }
+            if (!gaps.isEmpty()) {
+                return new DecisionAdvice("waive", gaps.size() + " gaps in the agreed checks are open; pick which to accept.",
+                        "", false, gaps.get(0));
+            }
+        }
+        return new DecisionAdvice("abort", "The run failed for a reason the coordinator cannot judge (" + decision.reason() + ").",
+                "", false, null);
+    }
+
+    private static String fixNote(List<Map<String, Object>> findings) {
+        StringBuilder note = new StringBuilder("Coordinator: fix these before review again:");
+        int shown = 0;
+        for (Map<String, Object> finding : findings) {
+            if (shown++ == 5) break;
+            String message = String.valueOf(finding.get("message")).strip();
+            if (message.length() > 300) message = message.substring(0, 300) + "...";
+            note.append("\n- ").append(message);
+        }
+        return note.toString();
+    }
+
+    public Map<String, Object> toMap() {
+        Map<String, Object> view = new java.util.LinkedHashMap<>();
+        view.put("option", option);
+        view.put("reason", reason);
+        view.put("sure", sure);
+        if (finding != null) view.put("finding", finding);
+        return view;
+    }
+}

@@ -97,7 +97,7 @@ final class RunCommand {
                         loaded.project().setup(), root);
                 if (failedSetup != null) throw new RunIsolation.SetupFailed(failedSetup);
             }
-            UserConfig user = UserConfig.load();
+            UserConfig user = reviewers(UserConfig.load(), args, root, continueFrom);
             Carried carried = continuation(root, continueFrom);
             Workspace card = observation.forRun(args).at(root);
             Path narration = narrationFile(root, runId);
@@ -183,12 +183,43 @@ final class RunCommand {
     }
 
     /**
+     * {@code --reviewers N} (1 to 3) for this run only. A continuation without the flag keeps the
+     * count the run it continues used, read from that run's recorded workflow, so answering a
+     * decision does not quietly put back a reviewer the person removed.
+     */
+    static UserConfig reviewers(UserConfig user, String[] args, Path root, String continueFrom) {
+        String raw = option(args, "--reviewers", null);
+        int count = 0;
+        if (raw != null) {
+            try {
+                count = Integer.parseInt(raw.strip());
+            } catch (NumberFormatException invalid) {
+                throw new IllegalArgumentException("--reviewers needs a number from 1 to " + dev.oseer.config.Workflow.MAX_REVIEWERS);
+            }
+            if (count < 1 || count > dev.oseer.config.Workflow.MAX_REVIEWERS) {
+                throw new IllegalArgumentException("--reviewers needs a number from 1 to " + dev.oseer.config.Workflow.MAX_REVIEWERS);
+            }
+        } else if (root != null && continueFrom != null && continueFrom.matches("[A-Za-z0-9._-]{1,120}")) {
+            try {
+                Path summary = root.resolve(".oseer/runs").resolve(continueFrom).resolve("task-run.json");
+                if (java.nio.file.Files.isRegularFile(summary)) {
+                    count = UserConfig.reviewersIn(dev.oseer.json.Json.parseObject(
+                            java.nio.file.Files.readString(summary)).get("workflow"));
+                }
+            } catch (Exception unreadable) {
+                count = 0;
+            }
+        }
+        return count > 0 ? user.withReviewers(count) : user;
+    }
+
+    /**
      * Goal plus project. Isolates via Orca, writes a task, runs the loop, stops at the human
      * gate. Never lands.
      */
     int doIntent(String[] args) throws Exception {
         DoCommand.Options options = DoCommand.parse(args);
-        UserConfig user = UserConfig.load();
+        UserConfig user = reviewers(UserConfig.load(), args, null, null);
         DoCommand.Outcome outcome = new DoCommand(new ProcessRunner(), narration(args))
                 .withTaskRouting(TaskRouting.live())
                 .withReadiness(RunReadiness.live(new ProcessRunner()))

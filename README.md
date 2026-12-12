@@ -319,15 +319,22 @@ still waiting for you. A button there opens that decision's page, or puts it bac
 the run that asked has stopped waiting, so a question left unanswered never needs
 `oseer decide` typed in the worktree.
 
-The same panel has a **Next run** form: select a task and role profiles,
-inspect model/effort/runner and the call budget, then copy a CLI dry-run, run command
-or task `use:` block. Save task choices and budgets, or personal fallback/retry policy,
-through a reviewed diff and versioned **Apply**. Stale settings require a reload.
-The **Analytics** section separates vendor success, workflow readiness and
-human acceptance, with cost/token coverage, retries, failovers and continuation context.
-See [the setup guide](docs/SETUP.md#build-the-next-run-in-the-dashboard).
+The page opens on **Run**, which starts the three things a solo developer does every day:
+**Build** (plan if needed, write the code, run the checks, have independent vendors review
+it), **Plan** (a planner drafts the task contract and a second model reviews it; no code is
+written, and the run page shows the plan with a **Build this plan** button) and **Review**
+(name the branch to compare with and who wrote the changes; reviewers from other vendors
+report findings and change nothing). The pipeline below shows only the stages the chosen kind
+uses; drag a fallback onto a stage, or pick a model and effort, for this run only. **Preview**
+is a free dry run of exactly the cast that **Start** will run. When Jev routing is on, an
+effort you did not pin reads "Jev picks at start".
+**Runs** lists the decisions waiting for you first, each with an **Open decision** button,
+then a bar per recent run (height is cost, colour is outcome) and one card per run.
+Opening a run shows its findings, its plan, and its timeline.
+Everything else is under **More**: plan review, roles and vendors, connections, analytics,
+and, under *Advanced*, the older Overview and Launch panels.
 
-The page is organised in tabs. **Overview** answers "what needs me and who works next": the
+**Overview** (under More › Advanced) answers "what needs me and who works next": the
 decisions waiting, the agents active now, the last run and its known cost (unpriced calls
 are counted, never guessed), the cast of the next run — role, vendor, model, effort,
 rotation position, verified or not — and the recent runs as one strip of stages each.

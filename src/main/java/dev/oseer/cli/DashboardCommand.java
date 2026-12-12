@@ -45,7 +45,7 @@ public final class DashboardCommand {
         if (port < 0 || port > 65535) throw new IllegalArgumentException("dashboard port must be 0..65535");
         DecisionPageOpener pages = new DecisionPageOpener();
         OrcaClient orca = new OrcaClient(new ProcessRunner());
-        Dashboard.DecisionOpener opener = runId -> openDecision(pages, project, runId,
+        Dashboard.DecisionOpener opener = runId -> openDecision(pages, Dashboard.runRoot(project, runId), runId,
                 new String[] {"decide", runId, "--quiet"}, ApproveEnv.realtime().withObservation(observation),
                 url -> orca.openTab(project, url).ok());
         try (var dashboard = new Dashboard(project, port, opener)) {
@@ -56,6 +56,7 @@ public final class DashboardCommand {
                 actions.add("launch_runs");
             }
             dashboard.start();
+            dashboard.refreshCatalogs();
             CliOutput.json(Map.of("ok", true, "url", dashboard.url(), "project", project.toString(),
                     "read_only", false, "actions", actions));
             warnUnresolvedCredentials();

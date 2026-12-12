@@ -33,6 +33,8 @@ final class RunFailurePolicy {
             "visual_qa_unavailable", "visual_qa_port_occupied", "preflight_outside_scope", "model_check_failed",
             "visual_qa_no_evidence", "mcp_config_missing", "role_sandbox_disabled",
             "visual_qa_contract_invalid",
+            // The overlay was refused before any role ran: the run said nothing about the work.
+            "run_override_invalid",
             "turn_ceiling_reached",
             "budget_exhausted",
             "budget_insufficient_to_finish",
@@ -84,6 +86,12 @@ final class RunFailurePolicy {
             Map.entry("role_orca_no_worktree", "orca_worker_not_started"),
             Map.entry("role_orca_worker_active", "orca_worker_not_started"),
             Map.entry("role_orca_timeout", "role_timed_out"),
+            // Orca could not prove its worker gone, or did not confirm the launch it was asked
+            // for: a worktree-safety stop, not a reading of the candidate. Live 2026-12-12 a
+            // passing second review lost to a release race became `reviewer_failed`, and the
+            // retry threw away the implementer's and the first reviewer's passed stages.
+            Map.entry("role_orca_lifecycle_unaccounted", "worktree_recovery_required"),
+            Map.entry("role_orca_launch_unverified", "orca_worker_not_started"),
             // An API reader that the network, the provider or its own output limit stopped
             // has said nothing about the candidate. They used to become `reviewer_failed`, so a
             // `--continue` after a GonkaRouter 502 on the review declined the implementer's

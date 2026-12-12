@@ -59,6 +59,35 @@ public final class ContinuationCommand {
         return startAdvance(root, resolved, args, env, false);
     }
 
+    /**
+     * A planner that stopped before writing any contract (a vendor at capacity stalled it,
+     * measured 2026-12-12) left `replan` nothing to plan on: `oseer run <task>` refused with
+     * "task not found" after the decision was already used. The stop records the goal, scope and
+     * risk; replan writes the deterministic draft from them, and `--prepare always` plans over it.
+     * Only on an explicit replan, so a later `do` with --prepare auto still plans afresh.
+     */
+    public static void draftForReplan(Path root, HumanDecision resolved) throws Exception {
+        Path task = root.resolve(".oseer/tasks").resolve(resolved.taskId() + ".yaml");
+        if (java.nio.file.Files.exists(task)) return;
+        Path summary = root.resolve(".oseer/runs").resolve(resolved.runId()).resolve("task-run.json");
+        if (!java.nio.file.Files.isRegularFile(summary)) return;
+        Map<String, Object> stop = dev.oseer.json.Json.parseObject(java.nio.file.Files.readString(summary));
+        if (!(stop.get("goal") instanceof String goal) || goal.isBlank()) {
+            throw new IllegalStateException("the plan stopped before any contract and its goal was not recorded; "
+                    + "start the plan again from the board");
+        }
+        Path projectFile = root.resolve(".oseer/project.yaml");
+        dev.oseer.config.ProjectConfig project = dev.oseer.config.ProjectConfig.parse(
+                java.nio.file.Files.readString(projectFile), projectFile.toString());
+        String scope = stop.get("scope") instanceof String s ? s
+                : project.scopes().size() == 1 ? project.scopes().keySet().iterator().next() : null;
+        String risk = stop.get("risk") instanceof String r ? r : project.defaultRisk();
+        if (scope == null) throw new IllegalStateException("the plan stopped before any contract and its scope was not recorded");
+        List<String> checks = project.defaultChecks() == null ? List.of()
+                : project.checks().getOrDefault(project.defaultChecks(), List.of());
+        new dev.oseer.config.TaskDraft().write(root, resolved.taskId(), goal, scope, risk, checks.isEmpty());
+    }
+
     static Map<String, Object> startAdvance(Path root, HumanDecision resolved, String[] args,
                                             ApproveEnv env, boolean waiterObserved) {
         String nextId = nextRunId(root, resolved.runId());
@@ -101,6 +130,7 @@ public final class ContinuationCommand {
         UserConfig user;
         Carried carried;
         try {
+            if (replan) draftForReplan(root, resolved);
             loaded = new ConfigLoader().load(root, resolved.taskId());
             user = env.user();
             carried = continuation(root, resolved.runId());

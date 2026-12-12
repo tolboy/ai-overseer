@@ -1014,7 +1014,8 @@ public final class StubVendor {
                         + "\"total_cost_usd\":0.004}");
             }
             case "plan", "plan-shell", "plan-scope", "plan-goal", "plan-access", "plan-sneaky",
-                    "plan-commit", "plan-stage", "plan-schema", "plan-amend", "plan-visual-redraft" -> {
+                    "plan-commit", "plan-stage", "plan-schema", "plan-amend", "plan-visual-redraft",
+                    "plan-bad-scenario", "plan-bad-scenario-late", "plan-multi", "plan-multi-visual" -> {
                 String prompt = "";
                 String promptFile = flag(args, "--prompt-file");
                 if (promptFile != null && Files.isRegularFile(Path.of(promptFile))) {
@@ -1056,17 +1057,26 @@ public final class StubVendor {
                 artifact.put("task_kind", mode.equals("plan-schema") ? "not-a-kind" : "feature");
                 artifact.put("deliverable", "src/result.txt containing ok");
                 artifact.put("non_goals", java.util.List.of("Do not rewrite the harness"));
-                artifact.put("subtasks", java.util.List.of(java.util.Map.of(
-                        "id", "write-file", "goal", "write src/result.txt", "depends_on", java.util.List.of())));
+                artifact.put("subtasks", (mode.equals("plan-multi") || mode.equals("plan-multi-visual"))
+                        ? java.util.List.of(
+                                java.util.Map.of("id", "part-one", "goal", "prepare step one", "depends_on", java.util.List.of()),
+                                java.util.Map.of("id", "part-two", "goal", "prepare step two", "depends_on", java.util.List.of("part-one")),
+                                java.util.Map.of("id", "part-three", "goal", "write src/result.txt", "depends_on", java.util.List.of("part-two")))
+                        : java.util.List.of(java.util.Map.of(
+                                "id", "write-file", "goal", "write src/result.txt", "depends_on", java.util.List.of())));
                 artifact.put("acceptance", acceptance);
                 artifact.put("target", "local");
                 artifact.put("required_access", access);
-                artifact.put("risk", "low");
+                artifact.put("risk", (mode.equals("plan-multi") || mode.equals("plan-multi-visual")) ? "medium" : "low");
                 artifact.put("scope", mode.equals("plan-scope") ? "invented" : "app");
                 artifact.put("estimate", estimate);
                 artifact.put("stop_conditions", java.util.List.of("stop if the file already exists"));
                 artifact.put("summary", "drafted");
                 artifact.put("call_plan_reserved_before_dispatch", reserved);
+                if (mode.equals("plan-multi-visual")) {
+                    artifact.put("visual_qa", java.util.Map.of("required", true, "scenarios", java.util.List.of(
+                            "1280x720: testid=auto visible")));
+                }
                 if (mode.equals("plan-amend")) {
                     // An amending planner answering "the acceptance never checks the text".
                     artifact.put("visual_qa", java.util.Map.of("required", true, "scenarios", java.util.List.of(
@@ -1080,6 +1090,19 @@ public final class StubVendor {
                     String scenario = n <= 1
                             ? "1280x720: testid=first-draft visible"
                             : "1280x720: testid=second-draft visible";
+                    artifact.put("visual_qa", java.util.Map.of("required", true,
+                            "scenarios", java.util.List.of(scenario)));
+                }
+                if (mode.equals("plan-bad-scenario") || mode.equals("plan-bad-scenario-late")) {
+                    // The 2026-12-12 draft: an attribute value written as a step the harness has not got.
+                    // `-late` writes it only in the redraft that answers the plan review, as the
+                    // live planner did when it followed the reviewer's ungrammatical suggestion.
+                    succeedsNow(args);
+                    int n = Integer.parseInt(Files.readString(Path.of(flag(args, "--counter"))).trim());
+                    boolean bad = mode.equals("plan-bad-scenario") ? n <= 1 : n == 2;
+                    String scenario = bad
+                            ? "1280x720: testid=auto aria-pressed=false"
+                            : "1280x720: testid=auto visible";
                     artifact.put("visual_qa", java.util.Map.of("required", true,
                             "scenarios", java.util.List.of(scenario)));
                 }

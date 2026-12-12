@@ -18,7 +18,7 @@ final class DoArguments {
     static final Set<String> VALUE_FLAGS = Set.of(
             "--goal", "--goal-file", "--project", "--scope", "--risk", "--task-id", "--run-id",
             "--base-ref", "--isolation", "--prepare", "--wait-for-gate", "--use", "--model", "--effort",
-            "--host", "--mode", "--max-role-runs", "--max-cost-usd");
+            "--host", "--mode", "--max-role-runs", "--max-cost-usd", "--reviewers");
 
     static final Set<String> SWITCH_FLAGS = Set.of(
             "--in-place", "--no-worktree", "--dry-run", "--conductor", "--auto-reject-gates",

@@ -345,7 +345,7 @@ public final class DoCommandTest implements Suite {
                 runner: direct
                 read_only: true
                 model: gpt-6.2-sol
-                args: ["{{prompt}}"]
+                args: ["--model", "{{model}}", "{{prompt}}"]
                 prompt_template: prompts/planner.md
                 json_schema: schemas/planner.json
                 limits: { wall_clock_minutes: 5 }
@@ -416,6 +416,23 @@ public final class DoCommandTest implements Suite {
                 checkedProfiles.contains("test-planner") && checkedProfiles.contains("test-writer"));
         check.that("preparation readiness skips unrequired conditional visual_qa stage",
                 !checkedProfiles.contains("test-visual"));
+        List<dev.oseer.config.Profile> overrideChecked = new java.util.ArrayList<>();
+        DoCommand overrideCmd = new DoCommand(new ProcessRunner())
+                .withOverride(new dev.oseer.config.RunOverride(
+                        java.util.Map.of(), java.util.Map.of("prepare", "gpt-6.1-sol"),
+                        java.util.Map.of(), java.util.Map.of()))
+                .withReadiness((u, root, profiles, strict, prog) -> {
+                    overrideChecked.addAll(profiles);
+                    return java.util.Map.of("ok", false, "code", "model_check_failed", "results", List.of());
+                });
+        DoCommand.Options overrideOpts = new DoCommand.Options(
+                drafts, "Add a health endpoint", "code", "low", "prep-override-model",
+                "run-prep-override-model", "HEAD", true, false, false, false, false, false, null, "always");
+        overrideCmd.run(overrideOpts, prepUser);
+        dev.oseer.config.Profile firstPlanner = overrideChecked.stream()
+                .filter(p -> "test-planner".equals(p.name())).findFirst().orElse(null);
+        check.eq("preparation readiness puts overridden model ahead of default model",
+                "gpt-6.1-sol", firstPlanner == null ? null : firstPlanner.model());
         deleteTree(prepHome);
     }
 

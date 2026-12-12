@@ -166,6 +166,10 @@ public final class ModelCheckTest implements Suite {
         Profile stale = cliProfile("stdin", "stale-error");
         var result = new ModelCheck(new ProcessRunner()).run(user(home, stale, null), home, Set.of(stale.name()), ignored -> {});
         check.eq("a later protocol failure cannot reuse an earlier pong", false, result.get("ok"));
+        Profile quotaLimit = cliProfile("stdin", "quota-limit");
+        var quotaResult = new ModelCheck(new ProcessRunner()).run(user(home, quotaLimit, null), home, Set.of(quotaLimit.name()), ignored -> {});
+        check.eq("a CLI 5-hour usage limit fails readiness", false, quotaResult.get("ok"));
+        check.eq("and classifies as check_quota_exhausted", "check_quota_exhausted", row(quotaResult).get("code"));
     }
     private static Profile cliProfile(String delivery) { return cliProfile(delivery, "success"); }
     private static Profile cliProfile(String delivery, String scenario) {
@@ -181,6 +185,10 @@ public final class ModelCheckTest implements Suite {
     public static final class Cli {
         public static void main(String[] args) throws Exception {
             if (!args[1].equals("test/model")) System.exit(2);
+            if (args.length > 3 && args[3].equals("quota-limit")) {
+                System.out.println("{\"type\":\"result\",\"is_error\":true,\"api_error_status\":429,\"api_error_type\":\"rate_limit_error\",\"api_error\":\"usage_limit_reached\",\"result\":\"You've hit your 5-hour limit\"}");
+                System.exit(1);
+            }
             String prompt = args[0].equals("stdin") ? new String(System.in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
                     : Files.readString(Path.of(args[2]));
             String nonce = nonce(prompt);

@@ -16,7 +16,7 @@ final class PipelineBoardUi {
     static final String CSS = """
             #board{--b-bg:#12151c;--b-card:#191d26;--b-ink:#e8eaf0;--b-muted:#9aa3b2;--b-line:#2b3140;--b-accent:#8b93ff;--b-accent-ink:#0f1115;
             --b-run:#2563eb;--b-wait:#d97706;--b-ok:#059669;--b-bad:#dc2626;--b-radius:14px;display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:20px;
-            font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--b-ink);padding:4px 0 120px}
+            font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--b-ink);padding:4px 0 32px}
 
             #board .b-main{display:flex;flex-direction:column;gap:18px;min-width:0}
             #board .b-card{background:var(--b-card);border:1px solid var(--b-line);border-radius:var(--b-radius);padding:18px 20px;box-shadow:0 1px 2px rgba(0,0,0,.25)}
@@ -27,6 +27,8 @@ final class PipelineBoardUi {
             #board #board-project{width:100%}
             #board label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--b-muted)}
             #board input,#board select{font:inherit;font-size:14px;color:inherit;background:var(--b-card);border:1px solid var(--b-line);border-radius:8px;padding:6px 8px;min-width:0}
+            #board select{max-width:100%;box-sizing:border-box;text-overflow:ellipsis}
+            #board .b-runid{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px}
             #board details summary{cursor:pointer;color:var(--b-muted);font-size:13px;margin-top:10px}
             #board .b-pipeline{display:flex;flex-wrap:wrap;gap:14px;align-items:stretch}
             #board .b-stage{flex:1 1 260px;max-width:360px;background:var(--b-card);border:1px solid var(--b-line);border-radius:var(--b-radius);padding:14px;display:flex;flex-direction:column;gap:10px;position:relative}
@@ -55,9 +57,29 @@ final class PipelineBoardUi {
             #board .b-gates{flex-basis:100%;border:1px solid var(--b-accent);background:none;color:var(--b-accent);border-radius:999px;font:inherit;font-size:12px;padding:2px 10px;cursor:pointer}
             #board .b-gates:disabled{opacity:.5;cursor:default}
             #board .b-link{border:0;background:none;color:var(--b-accent);font:inherit;font-size:12px;cursor:pointer;padding:0}
+            #board .b-trust{margin:4px 0 0}#board .b-trust label{display:flex;flex-direction:row;gap:8px;align-items:center;justify-content:flex-start;cursor:pointer;width:auto}#board .b-trust input{width:auto;margin:0;flex:0 0 auto}
+            #board .b-trust-warn{margin:6px 0 0;padding:8px 10px;border-radius:8px;background:#3a2f1a;color:#f3dfb8;font-size:13px;max-width:760px}
+            #board .b-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+            #board .b-head h3{margin:0}
+            #board .b-remove{color:var(--b-muted)}
+            #board .b-add{flex:0 0 140px;align-items:center;justify-content:center;border-style:dashed;color:var(--b-accent);font:inherit;font-size:15px;cursor:pointer;min-height:120px}
             #board .b-link:disabled{opacity:.45;cursor:not-allowed;color:var(--b-muted)}
             #board .b-arrow{align-self:center;color:var(--b-muted);font-size:18px}
-            #board .b-bar{position:sticky;bottom:10px;z-index:5;display:flex;flex-wrap:wrap;gap:12px;align-items:center;background:var(--b-card);border:1px solid var(--b-line);border-radius:var(--b-radius);padding:12px 16px;box-shadow:0 -8px 28px rgba(0,0,0,.55)}
+            #board .b-modes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:14px}
+            #board .b-mode{display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;font:inherit;color:var(--b-muted);background:var(--b-bg);border:1px solid var(--b-line);border-radius:10px;padding:10px 14px;cursor:pointer}
+            #board .b-mode b{color:var(--b-ink);font-size:15px}#board .b-mode span{font-size:12px}
+            #board .b-mode[aria-checked=true]{border-color:var(--b-accent);box-shadow:inset 0 0 0 1px var(--b-accent);background:rgba(139,147,255,.08)}
+            #board .b-authors{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px}
+            #board .b-authors-box summary{cursor:pointer}
+            #board .b-chip{font:inherit;font-size:13px;border:1px solid var(--b-line);border-radius:999px;padding:3px 11px;background:transparent;color:var(--b-muted);cursor:pointer}
+            #board .b-chip[aria-pressed=true]{border-color:var(--b-accent);color:var(--b-ink);background:rgba(139,147,255,.16)}
+            #board .b-model{font-size:13px;overflow-wrap:anywhere;padding:6px 0}
+            #board details.b-fallbacks>summary{margin-top:0;font-size:12px}
+            #board details.b-fallbacks[open]>summary{margin-bottom:6px}
+            #board .b-hint{font-size:13px;color:var(--b-muted);margin:10px 0 0}
+            #board .b-pill.stopped{background:var(--b-bad)}
+            #board [hidden]{display:none!important}
+            #board .b-bar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;background:var(--b-card);border:1px solid var(--b-line);border-radius:var(--b-radius);padding:12px 16px;box-shadow:0 1px 2px rgba(0,0,0,.25)}
             #board .b-btn{font:inherit;font-weight:600;border-radius:10px;padding:9px 18px;border:1px solid var(--b-line);background:var(--b-card);color:inherit;cursor:pointer}
             #board .b-btn.b-go{background:var(--b-accent);border-color:var(--b-accent);color:var(--b-accent-ink)}
             #board .b-btn:disabled{opacity:.5;cursor:not-allowed}
@@ -83,8 +105,16 @@ final class PipelineBoardUi {
             <section id="board" aria-label="Run board">
             <div class="b-main">
             <div class="b-card b-goal"><h2>New run</h2>
+            <div class="b-modes" role="radiogroup" aria-label="Kind of run">
+            <button type="button" role="radio" class="b-mode" data-mode="build" aria-checked="true"><b>Build</b><span>Plan, write the code, check and review it</span></button>
+            <button type="button" role="radio" class="b-mode" data-mode="plan" aria-checked="false"><b>Plan</b><span>A reviewed plan only. No code is written</span></button>
+            <button type="button" role="radio" class="b-mode" data-mode="review" aria-checked="false"><b>Review</b><span>Independent review of changes already made</span></button></div>
             <label for="board-goal" class="b-sr">What should be done?</label>
             <textarea id="board-goal" placeholder="What should be done? e.g. Add a settings page with a dark mode switch"></textarea>
+            <div class="b-row" id="board-review" hidden><label>Compare with branch<input id="board-base" value="main" spellcheck="false" size="18"></label>
+            <details class="b-authors-box"><summary class="b-cap">Authors: found from Overseer's runs and commit trailers · name them myself</summary>
+            <div class="b-authors" role="group" aria-label="Who wrote the changes"><span class="b-cap">Written by</span></div></details></div>
+            <p class="b-hint" id="board-mode-hint"></p>
             <div class="b-row"><label class="b-project-field">Project<input id="board-project" spellcheck="false"></label></div>
             <details><summary>Options</summary><div class="b-row">
             <label>Scope<input id="board-scope" placeholder="src/**, docs/**" size="28"></label>
@@ -94,6 +124,8 @@ final class PipelineBoardUi {
             <div><h2>Pipeline <span class="b-cap">changes apply to this run only</span> <button type="button" class="b-link" id="board-reset">Reset</button></h2>
             <div class="b-pipeline" id="board-pipeline" aria-live="polite"><p class="b-cap">Loading the pipeline…</p></div></div>
             <div class="b-card b-result" id="board-result" hidden><h2>Preview</h2><div id="board-result-body"></div></div>
+            <div class="b-trust"><label><input type="checkbox" id="board-trust"> Trust the coordinator: it answers this run's decisions itself</label>
+            <p class="b-trust-warn" id="board-trust-warn" hidden>At your own risk. It accepts work the reviewers passed (including the visual check), sends must-fix findings back to the writer, retries temporary failures and switches vendors, without asking you. That can spend money and accept work nobody looked at. It never lands, commits or pushes, stops after 4 answers in a row, and leaves anything it is not sure of to you.</p></div>
             <div class="b-bar"><button type="button" class="b-btn" id="board-preview">Preview</button>
             <button type="button" class="b-btn b-go" id="board-start" disabled>Start run</button>
             <span class="b-status" id="board-status" role="status" aria-live="polite"></span></div>
@@ -109,7 +141,30 @@ final class PipelineBoardUi {
             const key=(document.querySelector('meta[name=oseer-settings-token]')||{}).content||'';
             async function api(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Overseer-Token':key},body:JSON.stringify(body)});
             let d={};try{d=await r.json()}catch(e){}if(!r.ok){const e=new Error(d.message||d.error||('HTTP '+r.status));e.code=d.code||d.error;throw e}return d}
-            const state={stages:[],chosen:{},preview:null,generation:0,jobs:null};
+            const state={reviewers:null,stages:[],chosen:{},preview:null,generation:0,jobs:null,jobsAt:0,mode:'build',authors:new Set(),openFallbacks:new Set()};
+            // Three everyday runs. Each shows only the stages it uses, and sends only what its kind needs.
+            const MODES={build:{start:'Start run',goal:'What should be done? e.g. Add a settings page with a dark mode switch',
+            hint:'A planner drafts the task when it needs one, a writer changes the code, then checks and independent reviewers judge it.',shows:s=>true},
+            plan:{start:'Start planning',goal:'What should be planned? e.g. Split the settings page into tabs',
+            hint:'A planner drafts the task contract and a second model reviews it. No code is written. The plan opens on its run page, with a button that builds it.',shows:s=>s.role==='planner'||s.role==='plan_reviewer'},
+            review:{start:'Start review',goal:'What should the reviewers look at? (optional) e.g. error handling in the upload flow',
+            hint:'Reviewers read the changes against the branch below and report findings. Nothing is changed. Overseer finds who wrote the changes, and no reviewer shares a vendor with them.',shows:s=>s.role==='reviewer'||s.kind==='gates'}};
+            const AUTHORS=[['claude','Claude'],['codex','Codex / GPT'],['google','Gemini'],['grok','Grok'],['deepseek','DeepSeek'],['human','Me'],['other','Someone else']];
+            // Reviewers: the policy's stages, plus one virtual "Review third" the board may add. Only
+            // the first state.reviewers of them run; the count goes to the CLI as --reviewers.
+            const reviewerStages=()=>state.stages.filter(s=>s.kind==='role'&&s.role==='reviewer');
+            const policyReviewers=()=>reviewerStages().filter(s=>!s.virtual).length;
+            function reviewerIndex(stage){return reviewerStages().indexOf(stage)}
+            const shown=()=>state.stages.filter(MODES[state.mode].shows).filter(s=>!(s.kind==='role'&&s.role==='reviewer')||reviewerIndex(s)<state.reviewers);
+            function withVirtualReviewer(stages){const rs=stages.filter(s=>s.kind==='role'&&s.role==='reviewer');if(!rs.length||rs.length>=3)return stages;
+            const last=rs[rs.length-1];const used=new Set(rs.map(s=>(s.slots&&s.slots[0]&&s.slots[0].vendor_id)||''));
+            const slots=(last.slots||[]).slice();const pick=slots.findIndex(x=>x.eligible!==false&&!used.has(x.vendor_id));if(pick>0)slots.unshift(...slots.splice(pick,1));
+            const extra={stage:rs.length===2?'review-third':'review-second',kind:'role',role:'reviewer',label:rs.length===2?'Review third':'Review second',strategy:last.strategy,when:last.when,slots,virtual:true};
+            const out=stages.slice();out.splice(out.indexOf(last)+1,0,extra);return out}
+            function removeReviewer(stage){const rs=reviewerStages();const i=rs.indexOf(stage);if(i<0||state.reviewers<=1)return;
+            // The stages after it move up one place, with what the person chose for them.
+            for(let j=i;j<rs.length-1;j++){const from=state.chosen[rs[j+1].stage];if(from)state.chosen[rs[j].stage]=JSON.parse(JSON.stringify(from))}
+            state.chosen[rs[rs.length-1].stage]=fresh(rs[rs.length-1]);state.reviewers--;invalidate();render()}
             const hue=s=>{let h=0;for(const c of String(s||''))h=(h*31+c.charCodeAt(0))%360;return h};
             function fresh(stage){return {order:(stage.slots||[]).map(s=>s.profile),model:{},effort:{},orderEdited:false}}
             function slotOf(stage,profile){for(const x of stage.slots||[])if(x.profile===profile)return x;return null}
@@ -154,45 +209,73 @@ final class PipelineBoardUi {
             if(slot.model_stale)badges.append(el('span','b-badge b-warn','saved model not listed'));
             if(slot.model_hint&&isPrimary)badges.append(el('span','b-badge',slot.model_hint));
             if(slot.catalog==='unavailable'&&isPrimary)badges.append(el('span','b-badge','model list unavailable'));
-            if(slot.catalog==='cached'&&isPrimary)badges.append(el('span','b-badge','cached model list'));
+            if((slot.catalog==='cached'||slot.catalog==='stale')&&isPrimary){const b=el('span','b-badge','model list may be old');b.title='Fetched '+(slot.catalog_fetched_at||'at an unknown time')+'. The dashboard asks every vendor again at start and every 6 hours.';badges.append(b)}
             if(!slot.can_set_model&&isPrimary){const f=el('span','b-badge','model fixed');if(slot.model_note)f.title=slot.model_note;badges.append(f)}
             if(badges.childNodes.length)box.append(badges);
-            if(isPrimary){const f=el('div','b-fields');const ml=el('label',null,'Model');const ms=el('select');ms.setAttribute('aria-label','Model for '+stage.label);
+            if(isPrimary){const f=el('div','b-fields');const ml=el('label',null,'Model');
+            if(!slot.can_set_model){const fixed=el('div','b-model',modelFor(stage,slot)||'agent default');if(slot.model_note)fixed.title=slot.model_note;ml.append(fixed);f.append(ml)}
+            const ms=el('select');ms.setAttribute('aria-label','Model for '+stage.label);
             const current=modelFor(stage,slot);const ids=new Set((slot.models||[]).map(m=>m.id));
             if(current&&!ids.has(current))ms.append(new Option(current+(slot.model_stale?' (not listed)':''),current));
             if(!current)ms.append(new Option('CLI default',''));
-            for(const m of slot.models||[])ms.append(new Option(m.label&&m.label!==m.id?m.label+' · '+m.id:m.id,m.id));
+            // The vendor's name for a model, not "name · id": the id is on hover and in the preview.
+            for(const m of slot.models||[]){const raw=String(m.label||m.id);const text=raw.replace(/\\s*\\(Claude Code alias for the latest model\\)/i,' (alias)');const o=new Option(text,m.id);if(text!==raw)o.title=raw+(m.id&&m.id!==raw?' · '+m.id:'');else if(m.label&&m.label!==m.id)o.title=m.id;ms.append(o)}
             ms.value=current;ms.disabled=!slot.can_set_model;if(!slot.can_set_model&&slot.model_note)ms.title=slot.model_note;
             ms.addEventListener('change',()=>{const c=state.chosen[stage.stage];if(ms.value===(slot.model||''))delete c.model[slot.profile];else c.model[slot.profile]=ms.value;invalidate();render()});
-            ml.append(ms);f.append(ml);
+            if(slot.can_set_model){ml.append(ms);f.append(ml)}
             if((slot.efforts||[]).length){const elab=el('label',null,'Effort');const es=el('select');es.setAttribute('aria-label','Effort for '+stage.label);
             const ce=effortFor(stage,slot);if(!slot.effort)es.append(new Option('default',''));for(const x of slot.efforts)es.append(new Option(x,x));es.value=ce;
             es.addEventListener('change',()=>{const c=state.chosen[stage.stage];if(es.value===(slot.effort||''))delete c.effort[slot.profile];else c.effort[slot.profile]=es.value;invalidate();render()});
             elab.append(es);f.append(elab)}box.append(f);
-            if(!slot.can_set_model&&slot.model_note)box.append(el('div','b-cap',slot.model_note))}
+            }
             else{const make=el('button','b-link','Make primary');make.type='button';if(slot.eligible===false){make.disabled=true;make.title='Not eligible: '+(slot.rejected||'unavailable')}make.addEventListener('click',()=>drop(ref,{stage:stage.stage,profile:state.chosen[stage.stage].order[0],index:0}));box.append(make)}
             return box}
             function stageView(stage){if(stage.kind!=='role'){const c=el('div','b-stage b-check');c.append(el('h3',null,stage.label));
             c.append(el('div','b-cap',stage.kind==='gates'?'Checks run here':stage.kind==='browser'?'Browser scenarios':stage.kind));
             if((stage.when||[]).length)c.append(el('div','b-cap','only when '+stage.when.join(', ').replaceAll('_',' ')));return c}
             const card=el('div','b-stage'+(changed(stage)?' b-changed':'')+(blocked(stage)?' b-blocked':''));
-            card.append(el('h3',null,stage.label));card.append(el('div','b-cap',(stage.role||'').replaceAll('_',' ')+(stage.strategy==='rotate'?' · rotates':'')+((stage.when||[]).length?' · only when '+stage.when.join(', ').replaceAll('_',' '):'')));
+            const head=el('div','b-head');head.append(el('h3',null,stage.label));
+            if(stage.role==='reviewer'&&state.reviewers>1){const x=el('button','b-link b-remove','Remove');x.type='button';x.title='Run this review without this reviewer';x.setAttribute('aria-label','Remove '+stage.label);x.addEventListener('click',()=>removeReviewer(stage));head.append(x)}
+            card.append(head);card.append(el('div','b-cap',(stage.role||'').replaceAll('_',' ')+(stage.strategy==='rotate'?' · rotates':'')+((stage.when||[]).length?' · only when '+stage.when.join(', ').replaceAll('_',' '):'')+(state.mode==='build'&&(stage.role==='planner'||stage.role==='plan_reviewer')?' · only when the goal needs a plan':'')));
             const c=state.chosen[stage.stage];const order=c?c.order:[];
             if(!order.length){card.append(el('div','b-badge b-err','no profile can fill this stage'));return card}
             card.append(slotView(stage,slotOf(stage,order[0]),0));
+            if(stage.independent_of){const other=state.stages.find(x=>x.stage===stage.independent_of);const a=primary(stage),b=other&&primary(other);
+            if(a&&b&&a.vendor_id&&a.vendor_id===b.vendor_id)card.append(el('div','b-badge b-warn','Same vendor as the planner: not an independent second opinion. Pick another vendor under fallbacks.'))}
             if(blocked(stage))card.append(el('div','b-badge b-warn','Pick a listed model before Preview'));
-            if(order.length>1){const fb=el('div','b-fallbacks');fb.append(el('div','b-cap','Fallbacks (in order)'));
+            if(order.length>1){const fb=el('details','b-fallbacks');const n=order.length-1;fb.append(el('summary',null,'+'+n+(n===1?' fallback':' fallbacks')+' if '+(order[0]||'it')+' is unavailable'));
+            fb.open=state.openFallbacks.has(stage.stage);fb.addEventListener('toggle',()=>{if(fb.open)state.openFallbacks.add(stage.stage);else state.openFallbacks.delete(stage.stage)});
             order.slice(1).forEach((p,i)=>{const s=slotOf(stage,p);if(s)fb.append(slotView(stage,s,i+1))});card.append(fb)}
             return card}
-            function render(){const box=$('board-pipeline');box.replaceChildren();state.stages.forEach((s,i)=>{if(i)box.append(el('span','b-arrow','›'));box.append(stageView(s))});
+            function usedReviewerVendors(){const rs=reviewerStages();return new Set(rs.slice(0,state.reviewers).map(s=>{const c=state.chosen[s.stage];const sl=c&&slotOf(s,(c.order||[])[0]);return sl?sl.vendor_id:null}).filter(Boolean))}
+            function canAddReviewer(){const rs=reviewerStages();const target=rs[state.reviewers];if(!target)return false;
+            const used=usedReviewerVendors();return (target.slots||[]).some(sl=>sl&&sl.eligible!==false&&!used.has(sl.vendor_id))}
+            function addReviewerCard(){const b=el('button','b-stage b-add','+ Reviewer');b.type='button';b.title='One more independent reviewer, from another vendor where one is free';
+            b.addEventListener('click',()=>{addReviewer();invalidate();render()});return b}
+            // The reviewer shown again starts from its default lineup, with a vendor no active
+            // reviewer already has in front: a stale choice made all three the same profile.
+            function addReviewer(){const rs=reviewerStages();const target=rs[state.reviewers];if(!target)return;
+            const used=usedReviewerVendors();
+            const c=fresh(target);const pick=(c.order||[]).findIndex(p=>{const sl=slotOf(target,p);return sl&&sl.eligible!==false&&!used.has(sl.vendor_id)});
+            if(pick<0)return;
+            if(pick>0){c.order.unshift(...c.order.splice(pick,1));c.orderEdited=true}state.chosen[target.stage]=c;state.reviewers++}
+            function render(){const box=$('board-pipeline');box.replaceChildren();const list=shown();
+            list.forEach((s,i)=>{if(i)box.append(el('span','b-arrow','›'));box.append(stageView(s));
+            if(s.role==='reviewer'&&reviewerIndex(s)===state.reviewers-1&&canAddReviewer()){box.append(el('span','b-arrow','›'));box.append(addReviewerCard())}});
             if(!state.stages.length)box.append(el('p','b-cap','No workflow stages are configured. Open More › Roles and vendors.'))}
+            // A dry run that died before its summary leaves the reason only in its last line.
+            function refusal(d){const lines=(d.plan||[]).filter(Boolean);const last=lines.length?String(lines[lines.length-1]):'';
+            try{const j=JSON.parse(last);return [j.code,j.message].filter(Boolean).join(' · ')||last}catch(_){return last||('the dry run exited '+d.dry_run_exit)}}
             function invalidate(){state.preview=null;state.generation++;$('board-start').disabled=true;$('board-result').hidden=true;status('')}
             function status(text,bad){const s=$('board-status');s.textContent=text;s.className='b-status'+(bad?' b-bad':'')}
             function params(){const p={goal:$('board-goal').value,project:$('board-project').value,use:{},model:{},effort:{}};
+            if(state.mode==='plan'){p.prepare='always';p.draft_only=true}
+            if(state.mode==='review'){p.base_ref=$('board-base').value.trim();p.prior_writers=AUTHORS.map(a=>a[0]).filter(a=>state.authors.has(a))}
+            if(state.reviewers!=null&&state.reviewers!==policyReviewers()&&state.mode!=='plan')p.reviewers=state.reviewers;
             if($('board-scope').value.trim())p.scope=$('board-scope').value.trim();if($('board-risk').value)p.risk=$('board-risk').value;if($('board-in-place').checked)p.in_place=true;
             // Only what the person changed. An empty use/model/effort leaves policy defaults, and prepare, untouched.
-            for(const stage of state.stages){if(stage.kind!=='role')continue;const s=primary(stage);if(!s)continue;const base=fresh(stage);
-            if(s.profile!==base.order[0])p.use[stage.stage]=s.profile;
+            for(const stage of shown()){if(stage.kind!=='role')continue;const s=primary(stage);if(!s)continue;const base=fresh(stage);
+            if(stage.virtual||s.profile!==(stage.would_run||base.order[0]))p.use[stage.stage]=s.profile;
             const picked=state.chosen[stage.stage]&&state.chosen[stage.stage].model[s.profile];
             if(picked&&s.can_set_model)p.model[stage.stage]=picked;
             const effort=state.chosen[stage.stage]&&state.chosen[stage.stage].effort[s.profile];
@@ -200,25 +283,45 @@ final class PipelineBoardUi {
             // The edit was made on this slot. Pin that profile so it cannot land on another.
             if((picked&&s.can_set_model)||effort)p.use[stage.stage]=s.profile}return p}
             function showResult(d){const body=$('board-result-body');body.replaceChildren();$('board-result').hidden=false;
-            if((d.command||[]).length)body.append(el('code',null,d.command.join(' ')));
-            const want=params();const rows=d.cast||[];
+            if(state.mode==='review'&&d.label)body.append(el('p','b-cap',d.label.replace(/^review · /,'Compared with ')));
+            if((d.command||[]).length){const cmd=el('details');cmd.append(el('summary',null,'Command'),el('code',null,d.command.join(' ')));body.append(cmd)}
+            // A plan-only run calls the planner and its reviewer; a review never plans or writes.
+            const usedBy={plan:r=>r.stage==='prepare'||r.stage==='plan-review',review:r=>r.stage!=='prepare'&&r.stage!=='plan-review'&&r.stage!=='implement',build:r=>true};
+            const want=params();const rows=(d.cast||[]).filter(usedBy[state.mode]||usedBy.build);
             if(rows.length){const t=el('table');const h=el('tr');for(const x of ['Stage','Profile','Model','Effort',''])h.append(el('th',null,x));t.append(h);
             for(const r of rows){const tr=el('tr');const ok=!r.unresolved&&!r.refused&&!r.skipped&&(!want.use[r.stage]||want.use[r.stage]===r.profile)&&(!want.model[r.stage]||want.model[r.stage]===r.model)&&(!want.effort[r.stage]||want.effort[r.stage]===r.effort);
-            for(const x of [r.stage,r.profile||'—',r.model||'CLI default',r.effort||'default'])tr.append(el('td',null,x));tr.append(r.skipped?el('td','b-cap','skipped'):el('td',ok?'b-yes':'b-no',ok?'✓':'✗'));t.append(tr)}body.append(t)}
+            const jev=state.effortRouting&&!want.effort[r.stage]&&r.stage!=='prepare'&&r.stage!=='plan-review';
+            for(const x of [r.stage,r.profile||'—',r.model||'CLI default',jev?'Jev picks at start':r.effort||'default'])tr.append(el('td',null,x));tr.append(r.skipped?el('td','b-cap','skipped'):el('td',ok?'b-yes':'b-no',ok?'✓':'✗'));t.append(tr)}body.append(t)}
+            if(d.budget_plan){const bp=d.budget_plan,min=Number(bp.minimum_success_calls||0),cap=Number(bp.requested_cap||0);
+            const fit=bp.sufficient_for_success!==false;const extra=cap>0&&cap>=min?' · '+(cap-min)+' left for repairs':'';
+            body.append(el('p',fit?'b-cap':'b-no','Calls: '+min+' minimum · '+(cap>0?'cap '+cap:'no cap')+extra+(fit?'':' (cap too small to finish)')))}
             for(const m of d.model_drift||[]){let text;if(m.expected_model!=null)text=m.stage+': chose '+m.expected_model+', would run '+(m.actual_model||'the CLI default');else if(m.expected_profile!=null)text=m.stage+': chose profile '+m.expected_profile+', would run '+(m.actual_profile||'another profile');else if(m.expected_effort!=null)text=m.stage+': chose effort '+m.expected_effort+', would run '+(m.actual_effort||'none');else text=m.stage+': the dry run refused this stage';if(m.message)text+=' — '+m.message;body.append(el('p','b-no',text))}}
             $('board-preview').addEventListener('click',async()=>{invalidate();const g=state.generation;
-            if(!$('board-goal').value.trim()){status('Describe what should be done first.',true);$('board-goal').focus();return}
-            const stale=state.stages.filter(blocked);if(stale.length){status('Pick a listed model for: '+stale.map(s=>s.label).join(', '),true);return}
+            if(state.mode!=='review'&&!$('board-goal').value.trim()){status('Describe what should be done first.',true);$('board-goal').focus();return}
+            if(state.mode==='review'&&!$('board-base').value.trim()){status('Name the branch to compare with, for example main.',true);$('board-base').focus();return}
+            const stale=shown().filter(blocked);if(stale.length){status('Pick a listed model for: '+stale.map(s=>s.label).join(', '),true);return}
             $('board-preview').disabled=true;status('Previewing… nothing is paid for yet.');
-            try{const d=await api('/api/launch/preview',{kind:'do',params:params()});if(g!==state.generation)return;showResult(d);
+            try{const d=await api('/api/launch/preview',{kind:state.mode==='review'?'review':'do',params:params()});if(g!==state.generation)return;showResult(d);
             const ready=!!d.preview_id&&d.dry_run_exit===0;state.preview=ready?d:null;$('board-start').disabled=!ready;
-            status(ready?'Ready. Start runs exactly this cast.':'Preview refused: '+[d.dry_run_code,d.dry_run_message].filter(Boolean).join(' · '),!ready)}
+            status(ready?'Ready. Start runs exactly this cast.':'Preview refused: '+([d.dry_run_code,d.dry_run_message].filter(Boolean).join(' · ')||refusal(d)),!ready)}
             catch(e){if(g===state.generation)status(e.message,true)}finally{$('board-preview').disabled=false}});
+            $('board-trust').addEventListener('change',()=>{$('board-trust-warn').hidden=!$('board-trust').checked});
             $('board-start').addEventListener('click',async()=>{const p=state.preview;if(!p)return;$('board-start').disabled=true;status('Starting…');
-            try{const j=await api('/api/launch/start',{preview_id:p.preview_id,confirm:true});state.preview=null;status('Started.');if(window.overseerOpenRun&&j.run_id)window.overseerOpenRun(j.run_id,j.id)}
+            try{const j=await api('/api/launch/start',{preview_id:p.preview_id,confirm:true,trust_coordinator:$('board-trust').checked});state.preview=null;status('Started.');if(window.overseerOpenRun&&j.run_id)window.overseerOpenRun(j.run_id,j.id)}
             catch(e){status(e.message,true);$('board-start').disabled=false}});
-            $('board-reset').addEventListener('click',()=>{state.chosen={};for(const s of state.stages)if(s.kind==='role')state.chosen[s.stage]=fresh(s);invalidate();render()});
-            for(const id of ['board-goal','board-project','board-scope','board-risk','board-in-place'])$(id).addEventListener('input',()=>{invalidate();if(id==='board-project'&&state.jobs)drawJobs(state.jobs)});
+            function setMode(mode,quiet){if(!MODES[mode])mode='build';state.mode=mode;const m=MODES[mode];
+            for(const b of root.querySelectorAll('.b-mode'))b.setAttribute('aria-checked',String(b.dataset.mode===mode));
+            $('board-goal').placeholder=m.goal;$('board-start').textContent=m.start;$('board-mode-hint').textContent=m.hint;$('board-review').hidden=mode!=='review';
+            try{localStorage.setItem('oseer.board.mode',mode)}catch(e){}if(!quiet){invalidate();render()}}
+            for(const b of root.querySelectorAll('.b-mode'))b.addEventListener('click',()=>setMode(b.dataset.mode));
+            root.querySelector('.b-modes').addEventListener('keydown',e=>{const order=Object.keys(MODES);const i=order.indexOf(state.mode);
+            const d=e.key==='ArrowRight'||e.key==='ArrowDown'?1:e.key==='ArrowLeft'||e.key==='ArrowUp'?-1:0;if(!d)return;e.preventDefault();
+            const next=order[(i+d+order.length)%order.length];setMode(next);root.querySelector('.b-mode[data-mode='+next+']').focus()});
+            {const box=root.querySelector('.b-authors');for(const [id,label] of AUTHORS){const c=el('button','b-chip',label);c.type='button';c.setAttribute('aria-pressed','false');
+            c.addEventListener('click',()=>{if(state.authors.has(id))state.authors.delete(id);else state.authors.add(id);c.setAttribute('aria-pressed',String(state.authors.has(id)));invalidate()});box.append(c)}}
+            let savedMode='build';try{savedMode=localStorage.getItem('oseer.board.mode')||'build'}catch(e){}setMode(savedMode,true);
+            $('board-reset').addEventListener('click',()=>{state.chosen={};for(const s of state.stages)if(s.kind==='role')state.chosen[s.stage]=fresh(s);state.reviewers=policyReviewers();invalidate();render()});
+            for(const id of ['board-goal','board-project','board-scope','board-risk','board-in-place','board-base'])$(id).addEventListener('input',()=>{invalidate();if(id==='board-project'){if(state.jobs)drawJobs(state.jobs);if(window.oseerReannounceJobs)window.oseerReannounceJobs()}});
             async function load(){try{const r=await fetch('/api/pipeline',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);const d=await r.json();
             // Snapshot the stages and choices this preview was built from. Reset replaces
             // choices without a saved lineup, and a later reload must still see that change.
@@ -226,7 +329,7 @@ final class PipelineBoardUi {
             for(const name of Object.keys(state.chosen)){const prior=state.chosen[name];choices[name]={order:(prior.order||[]).slice(),model:Object.assign({},prior.model||{}),effort:Object.assign({},prior.effort||{}),orderEdited:!!prior.orderEdited}}
             const hadChoice=Object.keys(choices).length>0;
             const prevParams=hadChoice?JSON.stringify(params()):null;
-            state.stages=d.stages||[];const next={};let lineupMoved=false;
+            state.stages=withVirtualReviewer(d.stages||[]);if(state.reviewers==null)state.reviewers=policyReviewers();state.effortRouting=!!d.effort_routing;const next={};let lineupMoved=false;
             for(const s of state.stages){if(s.kind!=='role')continue;const known=new Set((s.slots||[]).map(x=>x.profile));
             const prior=choices[s.stage];const previousStage=previous.find(p=>p.stage===s.stage);
             if(!prior){const created=fresh(s);if(hadChoice||(previousStage&&effectLine(previousStage,created)!==effectLine(s,created)))lineupMoved=true;next[s.stage]=created;continue}
@@ -246,18 +349,27 @@ final class PipelineBoardUi {
             state.chosen=next;
             if(hadChoice&&prevParams!==JSON.stringify(params()))lineupMoved=true;
             if(lineupMoved){state.preview=null;invalidate()}
-            if(!$('board-project').value&&d.project)$('board-project').value=d.project;render();if(state.jobs)drawJobs(state.jobs)}
+            if(!$('board-project').value&&d.project){$('board-project').value=d.project;if(window.oseerReannounceJobs)window.oseerReannounceJobs()}render();if(state.jobs)drawJobs(state.jobs)}
             catch(e){$('board-pipeline').replaceChildren(el('p','b-cap','The pipeline is unavailable: '+e.message))}}
             function pill(j){const s=String(j.state||'');if(j.waiting||s==='waiting'||s==='awaiting_decision')return {cls:'waiting',text:'needs you'};
             if(s==='running'||s==='starting')return {cls:'running',text:'running'};if(['done','landed','finished','completed','succeeded'].includes(s))return {cls:'done',text:s};
-            if(s==='failed'||s==='cancelled')return {cls:'failed',text:s};return {cls:'',text:s||'unknown'}}
-            function drawJobs(d){state.jobs=d;const box=$('board-jobs');box.replaceChildren();const jobs=(d&&d.jobs)||[];if(!jobs.length){box.append(el('p','b-cap','No runs yet.'));return}
-            const cur=($('board-project').value||'').replace(/[\\\\/]+$/,'').toLowerCase();
-            for(const j of jobs.slice(0,8)){const row=el('div','b-job');const st=pill(j);row.append(el('span','b-pill '+st.cls,st.text));
-            const jp=(j.project||'').replace(/[\\\\/]+$/,'');const other=cur&&jp&&jp.toLowerCase()!==cur;
-            row.append(el('b',null,j.label||j.id));if(other){const base=jp.split(/[\\\\/]/).pop();const pb=el('span','b-badge',base);pb.title=j.project;row.append(pb)}if(j.elapsed_ms!=null)row.append(el('span','b-cap',Math.round(j.elapsed_ms/60000)+' min'));
-            const o=el('button','b-link','Open');o.type='button';o.addEventListener('click',()=>{if(window.overseerOpenRun&&j.run_id)window.overseerOpenRun(j.run_id,j.id)});row.append(o);
-            if(j.advance_to_gates)row.append(gatesButton(j));box.append(row)}}
+            if(s==='failed'||s==='cancelled')return {cls:'failed',text:s};if(s==='stopped')return {cls:'stopped',text:'stopped'};return {cls:'',text:s||'unknown'}}
+            function ago(ms){const s=Math.max(0,Math.round(ms/1000));if(s<60)return s+' s';const m=Math.round(s/60);return m<60?m+' min':Math.floor(m/60)+' h '+(m%60)+' min'}
+            function drawJobs(d,tick){if(!tick&&d!==state.jobs){state.jobs=d;state.jobsAt=Date.now()}const box=$('board-jobs');box.replaceChildren();const jobs=(d&&d.jobs)||[];if(!jobs.length){box.append(el('p','b-cap','No runs yet.'));return}
+            const norm=s=>String(s||'').replace(/\\\\/g,'/').replace(/\\/+$/,'').toLowerCase();
+            const cur=norm($('board-project').value);
+            // Runs of this project and its worktrees come first; the rest wait behind one link.
+            const home=cur.replace(/-worktrees\\/.*$/,'');
+            const mine=j=>{const p=norm(j.project),hp=norm(j.home_project);return !cur||(!p&&!hp)||p===home||hp===home||p.startsWith(home+'-worktrees/')||(hp&&hp.startsWith(home+'-worktrees/'))};
+            const own=jobs.filter(mine),rest=jobs.filter(j=>!mine(j));const list=(state.showAllJobs?own.concat(rest):own).slice(0,state.showAllJobs?20:8);
+            if(!list.length)box.append(el('p','b-cap','No runs for this project yet.'));
+            for(const j of list){const row=el('div','b-job');const st=pill(j);row.append(el('span','b-pill '+st.cls,st.text));
+            const jp=(j.project||'').replace(/[\\\\/]+$/,'');const other=cur&&jp&&norm(jp)!==cur;
+            row.append(el('b',null,j.label||j.id));if(j.run_id&&j.run_id!==j.label){const rid=el('span','b-cap b-runid',j.run_id);rid.title='Run '+j.run_id;row.append(rid)}if(other){const base=jp.split(/[\\\\/]/).pop();const pb=el('span','b-badge',base);pb.title=j.project;row.append(pb)}if(j.elapsed_ms!=null){const live=st.cls==='running'?Date.now()-state.jobsAt:0;row.append(el('span','b-cap',ago(j.elapsed_ms+live)))}
+            const o=el('button','b-link',st.cls==='waiting'?'Decide':'Open');o.type='button';o.addEventListener('click',()=>{if(window.overseerOpenRun&&j.run_id)window.overseerOpenRun(j.run_id,j.id)});row.append(o);
+            if(j.advance_to_gates)row.append(gatesButton(j));box.append(row)}
+            if(rest.length){const more=el('button','b-link',state.showAllJobs?'Only this project':'Show '+rest.length+' from other projects');more.type='button';
+            more.addEventListener('click',()=>{state.showAllJobs=!state.showAllJobs;drawJobs(state.jobs,true)});box.append(more)}}
             function gatesButton(j){const b=el('button','b-gates','Keep code, run gates');b.type='button';
             b.title='The writer stopped only on tests that need the host desktop (screen capture), which the baseline passed. Keep its code and go straight to the machine gates and reviews, without running the writer again.';
             b.addEventListener('click',async()=>{if(!window.confirm('Keep the code the writer left and run the gates and reviews for '+j.run_id+'? Reviews can pay vendors.'))return;
@@ -268,6 +380,7 @@ final class PipelineBoardUi {
             function pollJobs(){const wait=window.oseerEvents?window.oseerEvents.wait('jobs',3000,30000):new Promise(r=>setTimeout(r,3000));wait.then(()=>fetchJobsOnce().then(pollJobs))}
             document.addEventListener('oseer:connections-changed',load);
             document.addEventListener('oseer:config-saved',load);
+            setInterval(()=>{if(state.jobs&&!document.hidden&&(state.jobs.jobs||[]).some(j=>pill(j).cls==='running'))drawJobs(state.jobs,true)},15000);
             load();fetchJobsOnce();pollJobs();window.oseerBoardReload=load})();
             """;
 }

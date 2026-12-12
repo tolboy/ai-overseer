@@ -112,6 +112,31 @@ public final class TaskDraft {
         return null;
     }
 
+    /**
+     * Raises the call ceiling in a drafted contract when the workflow chain needs more than the
+     * default 6 calls (e.g. planner + plan review + subtasks + multiple reviewers + visual QA).
+     * Never changes a contract where the operator explicitly set {@code budgets.max_role_runs}.
+     */
+    public static boolean applyDefaultCallCap(Path file, long maxRoleRuns) throws IOException {
+        if (maxRoleRuns < 1 || maxRoleRuns > 50) {
+            throw new IllegalArgumentException("max_role_runs must be 1..50");
+        }
+        String text = Files.readString(file, StandardCharsets.UTF_8);
+        if (TaskSpec.hasExplicitMaxRoleRuns(text)) return false;
+        TaskSpec.parse(text, file.toString());
+        String newline = text.contains("\r\n") ? "\r\n" : "\n";
+        String candidate = text.endsWith("\n") ? text : text + newline;
+        if (!candidate.lines().anyMatch(line -> line.startsWith("budgets:"))) {
+            candidate += "budgets:" + newline + "  max_role_runs: " + maxRoleRuns + newline;
+        } else {
+            candidate = ModelSettingsService.replaceValue(
+                    candidate, List.of("budgets", "max_role_runs"), Long.toString(maxRoleRuns));
+        }
+        TaskSpec.parse(candidate, file.toString());
+        dev.oseer.execution.ModelCheck.atomicWrite(file, candidate);
+        return true;
+    }
+
     public Written write(Path projectRoot, String id, String goal, String scope, String risk)
             throws IOException {
         return write(projectRoot, id, goal, scope, risk, false);

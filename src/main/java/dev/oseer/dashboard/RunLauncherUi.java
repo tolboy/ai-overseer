@@ -207,10 +207,17 @@ final class RunLauncherUi {
             g('launch-jobs-empty').hidden=(d.jobs||[]).length>0||!!job;announce(d.jobs||[])}catch(e){}finally{waitFor('jobs',3000,30000).then(jobs)}}
             const whenVisible=()=>typeof oseerWhenVisible==='function'?oseerWhenVisible():Promise.resolve();
             const waitFor=(kind,pollMs,liveMs)=>typeof oseerEvents==='object'?oseerEvents.wait(kind,pollMs,liveMs):whenVisible().then(()=>new Promise(r=>setTimeout(r,pollMs)));
-            const baseTitle=document.title,announced=new Set();let primed=false;
-            function announce(list){const waiting=list.filter(j=>j.waiting);document.title=(waiting.length?'('+waiting.length+') {{t:launch.waiting_for_you}} · ':'')+baseTitle;
+            const baseTitle=document.title,announced=new Set();let primed=false,lastJobs=[];
+            const normPath=s=>String(s||'').replace(/\\\\/g,'/').replace(/\\/+$/,'').toLowerCase();
+            function sameProject(j){const raw=document.getElementById('board-project')?.value||window.oseerProject||'';if(!raw)return true;
+            const cur=normPath(raw),home=cur.replace(/-worktrees\\/.*$/,''),p=normPath(j.project),hp=normPath(j.home_project);
+            return (!p&&!hp)||p===cur||p===home||hp===cur||hp===home||p.startsWith(home+'-worktrees/')||(hp&&hp.startsWith(home+'-worktrees/'))}
+            function announce(list){lastJobs=list||[];const seen=new Set();
+            const waiting=lastJobs.filter(j=>j.waiting&&sameProject(j)&&(!j.run_id||(!seen.has(j.run_id)&&seen.add(j.run_id))));
+            document.title=(waiting.length?'('+waiting.length+') {{t:launch.waiting_for_you}} · ':'')+baseTitle;
             for(const j of waiting){if(announced.has(j.id))continue;announced.add(j.id);if(primed&&'Notification'in window&&Notification.permission==='granted'){const n=new Notification('{{t:launch.waiting_for_you}}',{body:j.label+(j.run_id?' · '+j.run_id:''),tag:j.id});n.onclick=()=>{focus();openJob(j.id)}}}
             for(const id of [...announced])if(!waiting.some(j=>j.id===id))announced.delete(id);primed=true}
+            window.oseerReannounceJobs=()=>announce(lastJobs);
             function askToNotify(){if('Notification'in window&&Notification.permission==='default')Notification.requestPermission().catch(()=>{})}
             function resetDecision(){decisionKey=null;g('launch-choice').replaceChildren();g('launch-switch-stage').value='';
             g('launch-switch-profile').replaceChildren(new Option('—',''));g('launch-note').value='';

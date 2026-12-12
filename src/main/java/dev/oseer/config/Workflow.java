@@ -219,6 +219,43 @@ public record Workflow(List<Stage> stages) {
         return new Workflow(next);
     }
 
+    /** The most independent reviewers one run may ask for. */
+    public static final int MAX_REVIEWERS = 3;
+
+    /**
+     * This workflow with {@code count} reviewer stages, for one run. Fewer drops the last ones;
+     * more adds copies of the last reviewer stage after it ({@code review-third}), which rotate
+     * through the same roster and so land on further vendors. The board's "+ reviewer" and
+     * "remove" use it; the policy file is not touched. A run's summary records the workflow it
+     * ran, and a continuation reads the count back from there.
+     */
+    public Workflow withReviewers(int count) {
+        List<Stage> reviewers = stagesFor("reviewer");
+        if (count < 1 || count > MAX_REVIEWERS || reviewers.isEmpty() || count == reviewers.size()) return this;
+        List<Stage> next = new ArrayList<>();
+        if (count < reviewers.size()) {
+            java.util.Set<String> dropped = new java.util.HashSet<>();
+            for (Stage stage : reviewers.subList(count, reviewers.size())) dropped.add(stage.name());
+            for (Stage stage : stages) if (!dropped.contains(stage.name())) next.add(stage);
+            return new Workflow(next);
+        }
+        Stage last = reviewers.get(reviewers.size() - 1);
+        java.util.Set<String> names = new java.util.HashSet<>();
+        for (Stage stage : stages) names.add(stage.name());
+        for (Stage stage : stages) {
+            next.add(stage);
+            if (stage != last) continue;
+            for (int added = reviewers.size(); added < count; added++) {
+                String name = added == 1 ? "review-second" : added == 2 ? "review-third" : "review-" + (added + 1);
+                while (names.contains(name)) name = name + "-x";
+                names.add(name);
+                next.add(new Stage(name, last.kind(), last.role(), last.when(), last.onFail(),
+                        last.onFindings(), last.recheckAfterFix(), last.fixWith(), last.sees(), last.evidence()));
+            }
+        }
+        return new Workflow(next);
+    }
+
     public static Workflow builtIn() {
         return new Workflow(List.of(
                 new Stage("implement", Kind.ROLE, "implementer", List.of(),

@@ -437,6 +437,12 @@ public final class TaskLoop {
         Continuation continuation = carried == null ? Continuation.NONE : carried;
         try (var execution = dryRun ? WorktreeLease.preview()
                      : WorktreeLease.acquire(loaded.root(), runId)) {
+            if (!dryRun && config.orcaGate() && user.profiles().values().stream().anyMatch(p -> "orca".equals(p.runner()))
+                    && Files.isDirectory(loaded.root().resolve(".oseer/runs"))) {
+                // Close what Orca already finished before anything checks the fence.
+                dev.oseer.execution.orca.OrcaRecovery.settleRecorded(loaded.root(),
+                        new dev.oseer.execution.orca.OrcaClient(config.processes()));
+            }
             if (!dryRun && user.profiles().values().stream().noneMatch(p -> "orca".equals(p.runner()))) {
                 WorktreeLease.requireLocalDispatch(loaded.root());
             }
@@ -447,6 +453,8 @@ public final class TaskLoop {
     private Outcome runOwned(ConfigLoader.Loaded loaded, UserConfig user, String runId, boolean dryRun,
                              Map<String, String> authorizedFailover, Continuation carried) throws Exception {
         Path root = loaded.root();
+        // A gate killed in an earlier run can have left sources read-only; the writer needs them.
+        dev.oseer.gate.GateRunner.recoverReadOnly(root);
         TaskSpec.ResolvedTask task = loaded.resolved();
         Progress progress = config.progress();
         Workspace workspace = config.workspace();
@@ -477,11 +485,18 @@ public final class TaskLoop {
         RoleRunner roles = buildRoleRunner(diffBaseCommit, runId, authorizedFailover, budget);
         applyConfirmedFailover(root, carried, authorizedFailover, roles);
 
+        // A continuation that does not plan again has no prepare or plan-review stage. The
+        // run it continues may have pinned them on the board, and carrying those pins made
+        // every retry or advance of such a run stop as run_override_invalid (live 2026-12-12).
+        Set<String> unplanned = new java.util.LinkedHashSet<>(dev.oseer.run.Preparation.BOOTSTRAP_STAGES);
+        unplanned.removeAll(dev.oseer.run.Preparation.bootstrapStagesFor(user, prior));
         RunOverride inheritedSelection = carried.continuesRun()
-                ? LoopModelRouting.priorModelSelection(root, carried.fromRunId(), user) : RunOverride.NONE;
+                ? LoopModelRouting.priorModelSelection(root, carried.fromRunId(), user).withoutStages(unplanned)
+                : RunOverride.NONE;
         RunOverride overlay = inheritedSelection
                 .merged(loaded.task().use())
-                .merged(carried.continuesRun() ? priorOverride(root, carried.fromRunId()) : RunOverride.NONE)
+                .merged(carried.continuesRun()
+                        ? priorOverride(root, carried.fromRunId()).withoutStages(unplanned) : RunOverride.NONE)
                 .merged(handedOver(root, runId))
                 .merged(config.override());
         GateRunner gates = new GateRunner(config.processes()).withHome(user.home());

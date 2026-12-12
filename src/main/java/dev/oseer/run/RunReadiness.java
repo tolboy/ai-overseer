@@ -10,6 +10,7 @@ import dev.oseer.process.ProcessRunner;
 import dev.oseer.role.RoleResolver;
 import dev.oseer.role.RoleRunner;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -53,7 +54,7 @@ public interface RunReadiness {
     static void narrateStandbys(ModelCheck.StandbyReadiness standby, Consumer<String> progress) {
         for (var row : standby.covered()) progress.accept("warn  check " + row.get("profile") + " · " + row.get("code")
                 + "; standby fallback " + row.get("fallback") + " answered");
-        for (var row : standby.unavailable()) progress.accept("warn  standby check " + row.get("profile") + " · " + row.get("code"));
+        for (var row : standby.unavailable()) progress.accept("warn  fallback check " + row.get("profile") + " · " + row.get("code") + "; the run goes on without it");
     }
 
     /** Shared by production and offline transport tests; only the selected representatives infer. */
@@ -76,9 +77,43 @@ public interface RunReadiness {
             }
             Map<String, Profile> scoped = new LinkedHashMap<>();
             for (Profile profile : representatives.values()) scoped.putIfAbsent(checkId(profile), profile);
-            UserConfig snapshot = new UserConfig(user.home(), user.policy(), scoped, user.problems(),
-                    user.policyPresent(), user.connections());
-            Map<String,Object> report = new LinkedHashMap<>(checks.run(snapshot, project, new LinkedHashSet<>(scoped.keySet()), progress));
+            // A pong this process received a few minutes ago still answers "is it reachable".
+            // Jev routing changes efforts after preparation, and the old check id carried the
+            // effort, so every vendor was pinged twice per run (a minute of waiting each time).
+            List<Map<String, Object>> recent = new ArrayList<>();
+            Map<String, Profile> toCheck = new LinkedHashMap<>();
+            scoped.forEach((id, profile) -> {
+                Map<String, Object> fresh = checks.pingsLive() ? RecentChecks.fresh(profile) : null;
+                if (fresh == null) { toCheck.put(id, profile); return; }
+                Map<String, Object> row = new LinkedHashMap<>(fresh);
+                row.put("profile", id);
+                recent.add(row);
+                progress.accept("check " + id + " · responded " + row.get("age_seconds") + " s ago");
+            });
+            Map<String,Object> report;
+            if (toCheck.isEmpty()) {
+                report = new LinkedHashMap<>();
+                report.put("ok", true);
+                report.put("code", "check_passed");
+                report.put("results", recent);
+            } else {
+                UserConfig snapshot = new UserConfig(user.home(), user.policy(), toCheck, user.problems(),
+                        user.policyPresent(), user.connections());
+                report = new LinkedHashMap<>(checks.run(snapshot, project, new LinkedHashSet<>(toCheck.keySet()), progress));
+                if (report.get("results") instanceof List<?> rows) {
+                    for (Object raw : rows) {
+                        if (checks.pingsLive() && raw instanceof Map<?, ?> row && Boolean.TRUE.equals(row.get("ok"))
+                                && toCheck.get(String.valueOf(row.get("profile"))) instanceof Profile checked) {
+                            RecentChecks.remember(checked);
+                        }
+                    }
+                    if (!recent.isEmpty()) {
+                        List<Object> all = new ArrayList<>(recent);
+                        all.addAll(rows);
+                        report.put("results", all);
+                    }
+                }
+            }
             report.put("scope", "cli_vendor_representatives_and_selected_api_models");
             report.put("selected_profiles", profiles.size());
             report.put("checked_representatives", scoped.size());
@@ -92,5 +127,39 @@ public interface RunReadiness {
 
     private static String checkId(Profile profile) {
         return profile.name() + "@" + profile.effort();
+    }
+
+    /**
+     * Successful checks this process made, by profile, model and channel (never by effort:
+     * effort does not change whether a vendor answers). Held for {@link #TTL}. Only a pong is
+     * remembered; a failure is always checked again.
+     */
+    final class RecentChecks {
+        private RecentChecks() {}
+        static final java.time.Duration TTL = java.time.Duration.ofMinutes(10);
+        private static final Map<String, Long> PASSED = new java.util.concurrent.ConcurrentHashMap<>();
+
+        static String key(Profile profile) {
+            return profile.name() + "|" + profile.vendor() + "|" + profile.model() + "|" + profile.runner()
+                    + "|" + profile.connectionRef() + "|" + profile.command();
+        }
+
+        static void remember(Profile profile) { PASSED.put(key(profile), System.nanoTime()); }
+
+        static Map<String, Object> fresh(Profile profile) {
+            Long at = PASSED.get(key(profile));
+            if (at == null) return null;
+            long age = System.nanoTime() - at;
+            if (age >= TTL.toNanos()) { PASSED.remove(key(profile)); return null; }
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("ok", true);
+            row.put("code", "pong_recent");
+            row.put("model", profile.model());
+            row.put("vendor", profile.vendor());
+            row.put("age_seconds", java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(age));
+            return row;
+        }
+
+        static void clear() { PASSED.clear(); }
     }
 }

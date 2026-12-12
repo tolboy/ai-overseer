@@ -1,5 +1,9 @@
 package dev.oseer.execution.orca;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -154,6 +158,64 @@ public final class OrcaRecovery {
             case "dispatched", "pending", "ready", "running", "working" -> true;
             default -> false;
         };
+    }
+
+    /**
+     * Close the records of workers Orca has already finished with. A run that stopped after its
+     * worker reported done, but before Orca let the dispatch be released, leaves that worker
+     * recorded active; only a resume of that same run id used to reconcile it, and a
+     * continuation is a new run id, so the worktree stayed fenced until a person edited the
+     * record (live 2026-12-12). Each active record is asked about by its exact dispatch: a
+     * settled one is released (idempotent in Orca) and marked settled, one Orca has never heard
+     * of is marked stopped, and anything else, uncertain or still running, is left to fence.
+     *
+     * @return one entry per record it closed, for evidence
+     */
+    public static List<Map<String, Object>> settleRecorded(Path projectRoot, OrcaClient orca) {
+        List<Map<String, Object>> closed = new ArrayList<>();
+        Path runs = projectRoot.toAbsolutePath().normalize().resolve(".oseer/runs");
+        if (!Files.isDirectory(runs)) return closed;
+        List<Path> directories;
+        try (var entries = Files.list(runs)) {
+            directories = entries.filter(dir -> Files.isRegularFile(dir.resolve(OrcaLifecycle.FILE_NAME))).toList();
+        } catch (Exception unreadable) {
+            return closed;
+        }
+        for (Path directory : directories) {
+            try {
+                OrcaLifecycle lifecycle = new OrcaLifecycle(projectRoot, directory.getFileName().toString());
+                for (OrcaLifecycle.Worker worker : lifecycle.read().active()) {
+                    if (worker.dispatchId() == null) continue;
+                    OrcaClient.Rpc shown = orca.invoke(projectRoot, Duration.ofSeconds(15), List.of(
+                            "orchestration", "worker-show", "--dispatch", worker.dispatchId(), "--full"));
+                    Assessment verdict = assess(shown.envelope(), worker.dispatchId());
+                    OrcaLifecycle.State next;
+                    if (verdict.verdict() == Verdict.GONE) {
+                        next = OrcaLifecycle.State.STOPPED;
+                    } else if (verdict.verdict() == Verdict.SETTLED) {
+                        OrcaClient.Rpc released = orca.invoke(projectRoot, Duration.ofSeconds(30), List.of(
+                                "orchestration", "worker-release", "--dispatch", worker.dispatchId()));
+                        if (!released.ok()) continue;
+                        next = OrcaLifecycle.State.SETTLED;
+                    } else {
+                        continue;
+                    }
+                    lifecycle.mutate(OrcaLifecycle.of(snapshot -> snapshot.worker(worker.key())
+                            .filter(OrcaLifecycle.Worker::active)
+                            .map(current -> snapshot.withWorker(current.at(next, null, Instant.now())))
+                            .orElse(snapshot)));
+                    Map<String, Object> entry = new LinkedHashMap<>();
+                    entry.put("run_id", lifecycle.runId());
+                    entry.put("dispatch_id", worker.dispatchId());
+                    entry.put("state", next.jsonValue());
+                    entry.put("reason", verdict.reason());
+                    closed.add(entry);
+                }
+            } catch (Exception uncertain) {
+                // Cannot tell: leave the record active, so the worktree fence still holds.
+            }
+        }
+        return closed;
     }
 
     private static boolean orphaned(Map<String, Object> envelope) {

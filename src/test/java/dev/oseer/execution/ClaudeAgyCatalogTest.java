@@ -148,6 +148,7 @@ public final class ClaudeAgyCatalogTest implements Suite {
         Files.delete(bare.resolve("profiles/claude-review.yaml"));
         Files.delete(bare.resolve("profiles/claude-visual-qa-mcp.yaml"));
         Files.delete(bare.resolve("profiles/claude-implement.yaml"));
+        Files.delete(bare.resolve("profiles/claude-plan-review.yaml"));
         Path bin = Files.createTempDirectory("oseer-claude-bin-");
         Path claude = bin.resolve(System.getProperty("os.name", "").toLowerCase().contains("win") ? "claude.exe" : "claude");
         Files.writeString(claude, "#!/bin/sh\nexit 0\n");

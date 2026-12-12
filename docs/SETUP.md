@@ -266,7 +266,7 @@ keys: the runs it starts inherit its environment and its `OSEER_CONFIG_HOME`.
 2. **What to run.** A goal (`oseer do`: task id, scope, risk, mode, planner preparation,
    `--max-role-runs`, `--max-cost-usd`, draft-only, in-place) or a task contract
    (`oseer run`, optionally `--continue` a run). Budgets of an existing contract are edited
-   on the Next run tab.
+   in its file under `.oseer/tasks`.
 3. **Vendors and gates.** Leave each stage on the policy's choice or pin a profile and an
    effort for this run (`--use`, `--effort`); skip the Orca gate mirror if you want.
 4. **Preview plan and estimate** runs the same command with `--dry-run` and shows its

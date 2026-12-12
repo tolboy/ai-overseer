@@ -25,7 +25,16 @@ import java.util.regex.Pattern;
  */
 final class LaunchCommandBuilder {
 
-    record PreviewCommand(List<String> argv, Path goalFile, String goalText, String label, String draftedTask) {}
+    record PreviewCommand(List<String> argv, Path goalFile, String goalText, String label, String draftedTask,
+                          Path taskFile, String taskText) {
+        PreviewCommand(List<String> argv, Path goalFile, String goalText, String label, String draftedTask) {
+            this(argv, goalFile, goalText, label, draftedTask, null, null);
+        }
+    }
+
+    /** Vendors a person may name as the authors of a branch under review; "human" is a person. */
+    static final Set<String> AUTHORS = Set.of("human", "codex", "openai", "google", "grok", "anthropic",
+            "claude", "deepseek", "zhipu", "qwen", "moonshot", "mistral", "other");
 
     record AnswerCommand(String decision, String note, List<List<String>> chain, boolean requiresUnsupervised) {}
 
@@ -76,18 +85,96 @@ final class LaunchCommandBuilder {
             if (from != null) argv.addAll(List.of("--continue", from));
             if (flag(params, "in_place")) argv.add("--in-place");
             label = "run · " + task + (from == null ? "" : " ← " + from);
+        } else if ("review".equals(kind)) {
+            // A review of changes that already exist: Overseer drafts the `mode: review` task a
+            // person would otherwise write by hand (docs/WALKTHROUGH.md), with the authors the
+            // person vouched for, and runs it. Every reader must differ from those authors.
+            String base = string(params.get("base_ref"), "").strip();
+            if (base.isEmpty() || base.length() > 200 || !dev.oseer.config.RepoPath.isSafeRef(base)) {
+                throw new RunLauncher.Refused(400, "base_invalid",
+                        "name the branch the changes are compared with, for example main");
+            }
+            List<String> authors = new ArrayList<>();
+            if (params.get("prior_writers") instanceof List<?> raw) {
+                for (Object item : raw) {
+                    String name = String.valueOf(item).strip().toLowerCase(java.util.Locale.ROOT);
+                    if (!AUTHORS.contains(name)) {
+                        throw new RunLauncher.Refused(400, "authors_invalid", "unknown author " + name);
+                    }
+                    if (!authors.contains(name)) authors.add(name);
+                }
+            }
+            // Named by the person, or found: Overseer's run records and agents' commit trailers
+            // say who wrote the branch, and a wrong tick would let an author review itself.
+            String authorSource = "named";
+            if (authors.isEmpty()) {
+                ReviewAuthors.Found found = ReviewAuthors.detect(project, base);
+                authors.addAll(found.authors());
+                authorSource = "detected: " + String.join("; ", found.evidence());
+            }
+            String focus = string(params.get("goal"), "").strip().replaceAll("\\s+", " ");
+            if (focus.length() > 8000) {
+                throw new RunLauncher.Refused(400, "goal_invalid", "the review focus is limited to 8000 characters");
+            }
+            String goal = (focus.isEmpty() ? "Review the changes on this branch against " + base : focus)
+                    + " (review only: report findings, do not change the code)";
+            String risk = choice(params, "risk", RunLauncher.RISKS);
+            String scope = optional(params, "scope", RunLauncher.SCOPE, "scope");
+            if (scope == null) scope = singleScope(project);
+            String taskId = "review-" + runId.replaceFirst("^run-", "");
+            Path taskFile = project.resolve(".oseer/tasks").resolve(taskId + ".yaml");
+            String yaml = "version: 1\n"
+                    + "id: " + taskId + "\n"
+                    + "goal: " + TaskDraft.quote(goal) + "\n"
+                    + "mode: review\n"
+                    + "prior_writers: [" + String.join(", ", authors) + "]\n"
+                    + "risk: " + (risk == null ? "medium" : risk) + "\n"
+                    + "scope: " + scope + "\n"
+                    + "base_ref: " + base + "\n";
+            argv.addAll(List.of("run", taskFile.toString()));
+            if (flag(params, "in_place")) argv.add("--in-place");
+            label = "review · " + base + " · by " + String.join(", ", authors)
+                    + ("named".equals(authorSource) ? "" : " (" + authorSource + ")");
+            argv.addAll(overrides(params, admittedStages(home, false)));
+            argv.addAll(reviewers(params));
+            if (flag(params, "no_orca_gate")) argv.add("--no-orca-gate");
+            argv.addAll(List.of("--no-wait-for-gate", "--no-decision-page", "--run-id", runId));
+            return new PreviewCommand(argv, null, null, label, null, taskFile, yaml);
         } else {
-            throw new RunLauncher.Refused(400, "kind_invalid", "kind must be do or run");
+            throw new RunLauncher.Refused(400, "kind_invalid", "kind must be do, run or review");
         }
         argv.addAll(overrides(params, admittedStages(home, "do".equals(kind))));
+        argv.addAll(reviewers(params));
         if (flag(params, "no_orca_gate")) argv.add("--no-orca-gate");
         argv.addAll(List.of("--no-wait-for-gate", "--no-decision-page", "--run-id", runId));
         return new PreviewCommand(argv, goalFile, goalText, label, draftedTask);
     }
 
+    /** The project's only scope; a project with several must be told which one. */
+    private static String singleScope(Path project) throws RunLauncher.Refused {
+        try {
+            Path file = project.resolve(".oseer/project.yaml");
+            var config = dev.oseer.config.ProjectConfig.parse(java.nio.file.Files.readString(file), file.toString());
+            if (config.scopes().size() == 1) return config.scopes().keySet().iterator().next();
+            throw new RunLauncher.Refused(400, "scope_required",
+                    "the project has several scopes " + config.scopes().keySet() + "; pick one under Options");
+        } catch (RunLauncher.Refused refused) {
+            throw refused;
+        } catch (Exception unreadable) {
+            throw new RunLauncher.Refused(400, "project_unreadable", "the project has no readable .oseer/project.yaml");
+        }
+    }
+
     static AnswerCommand buildAnswer(Map<String, Object> payload, String runId,
                                      HumanDecision pending, String commandFirst, String nextRunId,
                                      Path home)
+            throws RunLauncher.Refused {
+        return buildAnswer(payload, runId, pending, commandFirst, nextRunId, home, "dashboard-launcher");
+    }
+
+    static AnswerCommand buildAnswer(Map<String, Object> payload, String runId,
+                                     HumanDecision pending, String commandFirst, String nextRunId,
+                                     Path home, String actor)
             throws RunLauncher.Refused {
         if (!pending.updatedAt().toString().equals(payload.get("expected_updated_at"))) {
             throw new RunLauncher.Refused(409, "stale_decision", "the decision changed; reload it before answering");
@@ -107,7 +194,7 @@ final class LaunchCommandBuilder {
         }
 
         List<String> approve = new ArrayList<>(List.of("approve", runId, "--decision", decision,
-                "--actor", "dashboard-launcher", "--expected-updated-at", pending.updatedAt().toString()));
+                "--actor", "coordinator".equals(actor) ? "coordinator" : "dashboard-launcher", "--expected-updated-at", pending.updatedAt().toString()));
         if (Set.of("accept", "waive").contains(decision) && pending.expiredAt(Instant.now())) {
             if (!flag(payload, "acknowledge_expired")) {
                 throw new RunLauncher.Refused(409, "gate_expired",
@@ -172,6 +259,23 @@ final class LaunchCommandBuilder {
         return admittedStages(home, false);
     }
 
+    /** {@code --reviewers N} when the board changed how many reviewers this run has. */
+    static List<String> reviewers(Map<String, Object> params) throws RunLauncher.Refused {
+        Object raw = params.get("reviewers");
+        if (raw == null) return List.of();
+        int count;
+        try {
+            count = raw instanceof Number n ? n.intValue() : Integer.parseInt(String.valueOf(raw).strip());
+        } catch (NumberFormatException invalid) {
+            count = -1;
+        }
+        if (count < 1 || count > Workflow.MAX_REVIEWERS) {
+            throw new RunLauncher.Refused(400, "reviewers_invalid",
+                    "a run has from 1 to " + Workflow.MAX_REVIEWERS + " reviewers");
+        }
+        return List.of("--reviewers", String.valueOf(count));
+    }
+
     /**
      * Bootstrap names are admitted only when this command can run preparation.
      * A workflow role stage that happens to use the same name stays admitted.
@@ -189,6 +293,8 @@ final class LaunchCommandBuilder {
         }
         Workflow workflow = user == null || user.policy() == null
                 ? Workflow.builtIn() : user.policy().workflow();
+        // A run may ask for more reviewers than the policy lists; their stages may be pinned too.
+        if (workflow != null) workflow = workflow.withReviewers(Workflow.MAX_REVIEWERS);
         Set<String> names = new LinkedHashSet<>();
         if (workflow != null) {
             for (Workflow.Stage stage : workflow.stages()) {

@@ -35,11 +35,20 @@ contract. Overseer compiles that draft; Overseer does not trust it.
    than granted. The invocation's grants are in the context below.
 6. **Ask for a visual contract when a person will look at the result.** Set
    `visual_qa.required` to true and give `visual_qa.scenarios` the harness already
-   understands (`testid=`, `css=`, `role=`, `text=` with `visible`, `hidden`, `click`,
-   `focused`, or `press=KEY` for Escape, Enter, Tab, Space, an arrow or one character,
-   plus `wait`, `wait-for` and `no-console-errors`). Do not demand a scenario
-   the grammar cannot run — a key chord, a hover, a drag — and do not invent a
-   data-testid. Say that such a check needs manual verification. If you omit
+   understands. Each scenario is one string of this exact shape, and nothing else:
+   `WxH: <step> -> <step> -> …`, for example
+   `800x600: testid=auto click -> wait 3 -> testid=state visible` or
+   `800x600: no-console-errors`. A step is a matcher (`testid=ID`, `css=SELECTOR`,
+   `role=ROLE`, `text=Label`) followed by `visible`, `hidden`, `click` or `focused`;
+   or `press=KEY` (Escape, Enter, Tab, Space, an arrow or one character); or
+   `wait N` (seconds; it photographs the page for the look stage and asserts
+   nothing); or `wait-for=MATCHER`. A `click` alone asserts the page changed.
+   There is no step that compares text, counts elements or checks a class: a
+   selector does that work (`css=#lamp-yellow.on visible`). Every scenario needs at
+   least one `testid=`, `css=` or `role=` step. Do not demand a scenario the grammar
+   cannot run — a key chord, a hover, a drag — and do not invent a data-testid the
+   deliverable does not create. Say that such a check needs manual verification or
+   the look stage's judgement of the `wait` screenshots. If you omit
    `visual_qa`, Overseer applies the same rule a
    `--prepare off` draft uses: a UI goal on a project that serves a preview gets
    the honest default scenarios, so preparation is not weaker than the

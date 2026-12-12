@@ -47,6 +47,7 @@ final class LoopReadinessCheck {
             Map<String, Object> summary) throws Exception {
         List<Profile> checks = new ArrayList<>();
         Set<String> selected = new LinkedHashSet<>();
+        Set<String> pinned = new LinkedHashSet<>();
         RoleResolver.Writers wouldWrite = initialPreviewWriters(task);
         for (Workflow.Stage stage : workflow.stages()) {
             if (stage.kind() != Workflow.Kind.ROLE
@@ -58,6 +59,7 @@ final class LoopReadinessCheck {
             if (chosen != null) {
                 checks.add(chosen);
                 selected.add(chosen.name());
+                if (roles.pinnedByOperator(stage.name(), stage.role())) pinned.add(chosen.name());
                 wouldWrite = withPreviewWriter(wouldWrite, chosen);
             }
             if (stage.fixWith() != null && !task.reviewOnly()) {
@@ -81,7 +83,7 @@ final class LoopReadinessCheck {
         summary.put("model_check", checked);
         ModelCheck.atomicWrite(ledger.runDirectory().resolve("model-check.json"), Json.write(checked));
         var standby = Boolean.TRUE.equals(checked.get("ok"))
-                ? null : ModelCheck.standbyReadiness(checked, user.policy(), selected, Set.of());
+                ? null : ModelCheck.standbyReadiness(checked, user.policy(), selected, Set.of(), pinned);
         if (standby != null) {
             RunReadiness.narrateStandbys(standby, progress::line);
             if (!standby.covered().isEmpty()) {

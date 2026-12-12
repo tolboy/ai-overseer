@@ -8509,6 +8509,10 @@ public final class TaskLoopTest implements Suite {
                 TaskLoop.roleFailureRequiresOperator("role_orca_lifecycle_unaccounted"));
         check.that("an Orca wall-clock stop is infrastructure, not failed work",
                 TaskLoop.roleFailureRequiresOperator("role_orca_timeout"));
+        check.eq("an Orca worker it could not account for is a worktree stop, not a verdict on the work",
+                "worktree_recovery_required", TaskLoop.infrastructureReason("role_orca_lifecycle_unaccounted"));
+        check.that("so a retry keeps the earlier stages that passed",
+                !TaskLoop.isAboutTheWork(TaskLoop.infrastructureReason("role_orca_lifecycle_unaccounted")));
         check.that("a direct CLI timeout may retry after ProcessRunner killed its process tree",
                 !TaskLoop.roleFailureRequiresOperator("role_timeout"));
         check.that("a schema defect still belongs to the agent repair loop",

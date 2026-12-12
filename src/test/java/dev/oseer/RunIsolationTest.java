@@ -303,6 +303,14 @@ public final class RunIsolationTest implements Suite {
         List<String> command = new ArrayList<>(List.of(javaExecutable(), "-cp", absoluteClassPath(),
                 "dev.oseer.Main"));
         command.addAll(List.of(args));
+        // The automatic choice takes Orca whenever the Orca app is running on this machine: the
+        // run then cut its worktree into the user's real Orca workspaces folder and these checks,
+        // which expect a sibling git worktree, failed (2026-12-12). Ask for git unless the test
+        // names a placement itself.
+        if (args.length > 0 && "run".equals(args[0]) && List.of(args).stream()
+                .noneMatch(arg -> arg.equals("--isolation") || arg.equals("--in-place") || arg.equals("--no-worktree"))) {
+            command.addAll(List.of("--isolation", "git"));
+        }
         Path stdout = Files.createTempFile("oseer-run-isolation-out-", ".txt");
         Path stderr = Files.createTempFile("oseer-run-isolation-err-", ".txt");
         try {

@@ -136,6 +136,22 @@ public final class RunOverride {
         return fixAlias.getOrDefault(stage, stage);
     }
 
+    /** This overlay without anything it says about {@code stages}. */
+    public RunOverride withoutStages(java.util.Set<String> stages) {
+        if (stages == null || stages.isEmpty() || isEmpty()) return this;
+        Map<String, String> profiles = new LinkedHashMap<>(profileByStage);
+        Map<String, String> efforts = new LinkedHashMap<>(effortByStage);
+        Map<String, String> hosts = new LinkedHashMap<>(hostByStage);
+        Map<String, String> models = new LinkedHashMap<>(modelByStage);
+        for (String stage : stages) {
+            String key = stageKey(stage);
+            profiles.remove(key); efforts.remove(key); hosts.remove(key); models.remove(key);
+        }
+        if (profiles.size() == profileByStage.size() && efforts.size() == effortByStage.size()
+                && hosts.size() == hostByStage.size() && models.size() == modelByStage.size()) return this;
+        return new RunOverride(profiles, efforts, hosts, models, Map.of());
+    }
+
     /** {@code other} wins on a colliding stage. */
     public RunOverride merged(RunOverride other) {
         if (other == null || other.isEmpty()) return this;

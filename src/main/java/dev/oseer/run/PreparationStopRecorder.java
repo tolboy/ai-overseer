@@ -87,6 +87,8 @@ final class PreparationStopRecorder {
         summary.put("next_action", "human_escalation");
         summary.put("prepare", report.get("prepare"));
         summary.put("goal", report.get("goal"));
+        if (report.get("scope") != null) summary.put("scope", report.get("scope"));
+        if (report.get("risk") != null) summary.put("risk", report.get("risk"));
         summary.put("dry_run", false);
         summary.put("role_runs", (long) prepared.roleRuns());
         summary.put("total_cost_usd", prepared.costUsd());
