@@ -149,8 +149,8 @@ public final class ModelDeveloper {
     }
 
     public static boolean samePeerModel(String first, String second, Profile profile, UserConfig user) {
-        String a = normalizedModel(resolveAlias(profile, first, user));
-        String b = normalizedModel(resolveAlias(profile, second, user));
+        String a = withoutEffortSuffix(normalizedModel(resolveAlias(profile, first, user)));
+        String b = withoutEffortSuffix(normalizedModel(resolveAlias(profile, second, user)));
         if (a == null || b == null) return false;
         if (a.equals(b)) return true;
         return aliasCoversConcrete(a, b) || aliasCoversConcrete(b, a);
@@ -262,6 +262,23 @@ public final class ModelDeveloper {
     /** True when the vendor is missing, blank, or a generic/wrapper label that proves no developer. */
     public static boolean isUnprovenDeveloper(String vendor) {
         return vendor == null || vendor.isBlank() || genericVendor(vendor);
+    }
+
+    private static final java.util.Set<String> EFFORT_SUFFIXES =
+            java.util.Set.of("none", "minimal", "low", "medium", "high", "xhigh", "max");
+
+    /**
+     * The model without a trailing effort word. Antigravity names its efforts in the model id
+     * ({@code gemini-4-neon-high}) and the launcher swaps that suffix for the profile's effort,
+     * so {@code -high} and {@code -medium} at {@code --effort low} both send {@code gemini-4-neon}.
+     * A different effort is not a different model, wherever it is spelled.
+     */
+    public static String withoutEffortSuffix(String model) {
+        if (model == null) return null;
+        int dash = model.lastIndexOf('-');
+        if (dash <= 0 || dash >= model.length() - 1) return model;
+        return EFFORT_SUFFIXES.contains(model.substring(dash + 1).toLowerCase(Locale.ROOT))
+                ? model.substring(0, dash) : model;
     }
 
     /** Normalized model identifier for same-model peer comparisons (strips router and developer prefixes). */

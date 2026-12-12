@@ -167,9 +167,10 @@ public final class UserSetup {
             boolean shared = filename.startsWith("prompts/") || filename.startsWith("schemas/");
             boolean ours = filename.startsWith("profiles/" + client + "-");
             if (!shared && !ours) continue;
-            // A profile that needs something only a person can provide (an MCP server for the
-            // visual role) is not set up unattended: its probe passing proves nothing about it.
-            if (ours && template(filename).lines().anyMatch(line -> line.startsWith("mcp:"))) continue;
+            // A profile that needs something only a person can provide (an MCP server, a
+            // screenshot to show a visual reader) is not set up unattended: its probe passing
+            // proves nothing about it.
+            if (ours && needsAPerson(filename)) continue;
             if (install(home.resolve(filename), filename) && ours) {
                 created.add(filename.substring("profiles/".length(), filename.length() - ".yaml".length()));
             }
@@ -182,10 +183,34 @@ public final class UserSetup {
         List<String> names = new ArrayList<>();
         for (String filename : TEMPLATES) {
             if (!filename.startsWith("profiles/" + client + "-")) continue;
-            if (template(filename).lines().anyMatch(line -> line.startsWith("mcp:"))) continue;
+            if (needsAPerson(filename)) continue;
             names.add(filename.substring("profiles/".length(), filename.length() - ".yaml".length()));
         }
         return names;
+    }
+
+    /**
+     * An MCP server, or a visual reader whose probe needs an image and a person to confirm
+     * what the CLI saw: neither can be verified by an unattended setup pass.
+     */
+    private static boolean needsAPerson(String filename) {
+        String text = template(filename);
+        return text.lines().anyMatch(line -> line.startsWith("mcp:") || line.strip().equals("role: visual_qa"));
+    }
+
+    /**
+     * Whether {@code profiles/<name>.yaml} is still exactly the starter setup wrote: never
+     * verified and never edited. Such a profile is Overseer's to set up, not the person's.
+     */
+    public static boolean untouchedStarter(Path home, String name) {
+        String filename = "profiles/" + name + ".yaml";
+        if (!TEMPLATES.contains(filename)) return false;
+        try {
+            Path file = home.resolve(filename);
+            return Files.isRegularFile(file) && Files.readString(file, StandardCharsets.UTF_8).equals(template(filename));
+        } catch (IOException | RuntimeException unreadable) {
+            return false;
+        }
     }
 
     /** True when Overseer ships starter profiles for this vendor CLI. */

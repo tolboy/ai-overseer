@@ -173,13 +173,37 @@ public final class BoardModesTest implements Suite {
         check.contains("with no authors named, a branch nobody signed is a person's", unnamed.taskText(),
                 "prior_writers: [human]");
         check.contains("and the label says the authors were found, not named", unnamed.label(), "detected");
+        var processes = new dev.oseer.process.ProcessRunner();
+        for (List<String> step : List.of(List.of("git", "init", "-q", "-b", "main"),
+                List.of("git", "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q",
+                        "--allow-empty", "-m", "base"))) {
+            processes.run(step, project, java.time.Duration.ofSeconds(30));
+        }
+        Files.writeString(project.resolve("wrote.txt"), "written by a run\n");
+        var git = new dev.oseer.git.GitRepository(project, processes);
+        String mergeBase = git.mergeBase("main");
+        String candidate = git.sourceFingerprint(mergeBase);
         Path runs = project.resolve(".oseer/runs/run-wrote001");
         Files.createDirectories(runs);
-        Files.writeString(runs.resolve("task-run.json"), "{\"writer_vendors\":[\"google\"]}");
+        Files.writeString(runs.resolve("task-run.json"), "{\"writer_vendors\":[\"google\",\"qwen\"],"
+                + "\"diff_base_commit\":\"" + mergeBase + "\",\"candidate_fingerprint\":\"" + candidate + "\"}");
+        Path broken = project.resolve(".oseer/runs/run-broken01");
+        Files.createDirectories(broken);
+        Files.writeString(broken.resolve("task-run.json"), "{not json");
+        Path elsewhere = project.resolve(".oseer/runs/run-other01");
+        Files.createDirectories(elsewhere);
+        Files.writeString(elsewhere.resolve("task-run.json"), "{\"writer_vendors\":[\"openai\"],"
+                + "\"diff_base_commit\":\"0000000000000000000000000000000000000000\"}");
         var found = LaunchCommandBuilder.buildPreview("review", Map.of("base_ref", "main"),
                 project, "run-anon02", scratch, task -> false, null);
-        check.contains("an Overseer run's writer is found", found.taskText(), "prior_writers: [google]");
+        check.contains("an Overseer run's writers are found as their developers", found.taskText(),
+                "prior_writers: [google, qwen]");
         check.contains("and named as evidence", found.label(), "run-wrote001");
+        check.that("a run from another base is not this branch's author", !found.taskText().contains("openai"));
+        Files.writeString(project.resolve("wrote.txt"), "and then edited by someone\n");
+        refused(check, "a tree that moved since the recorded run asks for its authors", "authors_unknown",
+                Map.of("base_ref", "main"), project, scratch);
+        Files.writeString(project.resolve("wrote.txt"), "written by a run\n");
         check.eq("agents' commit trailers map to authors", "claude", ReviewAuthors.author(" Claude Opus 5.5 <noreply@anthropic.com>"));
         check.eq("Codex signs as codex", "codex", ReviewAuthors.author("Codex <codex@openai.com>"));
         refused(check, "an unknown author is refused", "authors_invalid",

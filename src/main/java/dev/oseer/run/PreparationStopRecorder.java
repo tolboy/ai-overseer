@@ -89,6 +89,11 @@ final class PreparationStopRecorder {
         summary.put("goal", report.get("goal"));
         if (report.get("scope") != null) summary.put("scope", report.get("scope"));
         if (report.get("risk") != null) summary.put("risk", report.get("risk"));
+        if (report.get(PlanIntent.KEY) instanceof Map<?, ?> intent) {
+            summary.put(PlanIntent.KEY, intent);
+            // Where every continuation already looks for the models this run was given.
+            if (intent.get("run_override") instanceof Map<?, ?> chosen) summary.put("run_override", chosen);
+        }
         summary.put("dry_run", false);
         summary.put("role_runs", (long) prepared.roleRuns());
         summary.put("total_cost_usd", prepared.costUsd());

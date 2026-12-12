@@ -437,12 +437,7 @@ public final class TaskLoop {
         Continuation continuation = carried == null ? Continuation.NONE : carried;
         try (var execution = dryRun ? WorktreeLease.preview()
                      : WorktreeLease.acquire(loaded.root(), runId)) {
-            if (!dryRun && config.orcaGate() && user.profiles().values().stream().anyMatch(p -> "orca".equals(p.runner()))
-                    && Files.isDirectory(loaded.root().resolve(".oseer/runs"))) {
-                // Close what Orca already finished before anything checks the fence.
-                dev.oseer.execution.orca.OrcaRecovery.settleRecorded(loaded.root(),
-                        new dev.oseer.execution.orca.OrcaClient(config.processes()));
-            }
+            if (!dryRun) settleFinishedOrcaWorkers(loaded.root(), user, config.processes(), config.orcaGate());
             if (!dryRun && user.profiles().values().stream().noneMatch(p -> "orca".equals(p.runner()))) {
                 WorktreeLease.requireLocalDispatch(loaded.root());
             }
@@ -450,11 +445,24 @@ public final class TaskLoop {
         }
     }
 
+    /**
+     * Close what Orca already reports finished before anything checks the worktree fence. Only
+     * under the execution lease; a worker still running, or one Orca cannot account for, stays
+     * fenced. Every entry point that fences (a Build, a Plan, a replan) asks this first: an old
+     * `active` record blocked even the preview of a new run on a settled dispatch.
+     */
+    public static void settleFinishedOrcaWorkers(Path root, UserConfig user, ProcessRunner processes, boolean orcaGate) {
+        if (!orcaGate || user == null || user.profiles().values().stream().noneMatch(p -> "orca".equals(p.runner()))) return;
+        if (!Files.isDirectory(root.resolve(".oseer/runs"))) return;
+        dev.oseer.execution.orca.OrcaRecovery.settleRecorded(root, new dev.oseer.execution.orca.OrcaClient(processes));
+    }
+
     private Outcome runOwned(ConfigLoader.Loaded loaded, UserConfig user, String runId, boolean dryRun,
                              Map<String, String> authorizedFailover, Continuation carried) throws Exception {
         Path root = loaded.root();
         // A gate killed in an earlier run can have left sources read-only; the writer needs them.
-        dev.oseer.gate.GateRunner.recoverReadOnly(root);
+        // A dry run holds no lease, and the marker may be a live gate's.
+        if (!dryRun) dev.oseer.gate.GateRunner.recoverReadOnly(root);
         TaskSpec.ResolvedTask task = loaded.resolved();
         Progress progress = config.progress();
         Workspace workspace = config.workspace();
@@ -478,7 +486,10 @@ public final class TaskLoop {
                 task.budget().maxElapsedMinutes(), task.budget().maxTokens(), config.clock());
         budget.alreadySpent(prior.roleRuns(), prior.costUsd(), prior.unpriced(),
                 prior.tokens(), prior.unmetered());
-        if (carried.continuesRun() && carried.reuseJudgements()) {
+        // advance-to-gates reuses no verdicts but continues the same work on the same tree: what
+        // the chain already spent counts, or a writer that used the last call is followed by
+        // reviewers on a fresh allowance.
+        if (carried.continuesRun() && (carried.reuseJudgements() || carried.writerKept())) {
             budget.inherit(RunChain.after(root, carried.fromRunId()));
         }
 

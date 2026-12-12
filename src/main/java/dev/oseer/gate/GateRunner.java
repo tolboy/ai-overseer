@@ -181,7 +181,9 @@ public final class GateRunner {
         Duration timeoutBudget = Duration.ofMinutes(loaded.resolved().timeoutMinutes());
         // A gate killed mid-command (the dashboard's Stop, a closed terminal) never reached its
         // finally block: undo what it left read-only before this gate stamps the tree again.
-        recoverReadOnly(loaded.root());
+        // Only under the execution lease: without it, the marker can belong to a gate that is
+        // running right now, and replaying it would take away that gate's protection.
+        if (dev.oseer.execution.WorktreeLease.ownedHere(loaded.root())) recoverReadOnly(loaded.root());
         ReadOnlyGuard readOnlyGuard = new ReadOnlyGuard(readOnlyMarker(loaded.root()));
         try {
             StampSnapshot stampsBefore = null;

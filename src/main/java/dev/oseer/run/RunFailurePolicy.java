@@ -54,6 +54,10 @@ final class RunFailurePolicy {
             "output_limit_exceeded",
             "prompt_undeliverable",
             "orca_worker_not_started",
+            // The gate could not read the tree; it never judged the candidate.
+            "acceptance_source_unverifiable",
+            "baseline_source_unverifiable",
+            "reproduction_source_unverifiable",
             CONTROLLER_INTERRUPTED,
             HostDesktopBlock.REASON,
             CONTRACT_AMENDMENT);
@@ -209,7 +213,12 @@ final class RunFailurePolicy {
             "gate_internal_error",
             // A missing tool or module on this machine. No candidate change fixes it that
             // is not a workaround for the box the gate happens to run on.
-            "gate_environment_error");
+            "gate_environment_error",
+            // The source could not be listed or stamped before command 0: no acceptance
+            // command ran, so there is nothing for a paid implementer to repair.
+            "acceptance_source_unverifiable",
+            "baseline_source_unverifiable",
+            "reproduction_source_unverifiable");
 
     /**
      * Role failures about the endpoint rather than about the work. A model that is not

@@ -97,7 +97,12 @@ public final class CliAutoSetup {
         Map<String, Map<String, Object>> status = new LinkedHashMap<>(status(home));
         UserConfig user = UserConfig.load(home);
         java.util.Set<String> used = new java.util.HashSet<>();
-        for (Profile profile : user.profiles().values()) used.add(ServiceBinding.client(profile.command()));
+        for (Profile profile : user.profiles().values()) {
+            // A starter `oseer setup` wrote and nobody touched is not a person's own profile:
+            // counting it as "in use" meant a fresh installation never verified its CLIs.
+            if (UserSetup.untouchedStarter(home, profile.name())) continue;
+            used.add(ServiceBinding.client(profile.command()));
+        }
         boolean changed = false;
         for (String client : CLIENTS) {
             if (only != null && !only.equals(client)) continue;
@@ -114,7 +119,7 @@ public final class CliAutoSetup {
             UserConfig latest = UserConfig.load(home);
             List<String> existingVerified = new ArrayList<>();
             for (Profile profile : latest.profiles().values()) {
-                if (profile.connectionRef() == null && profile.verified()) existingVerified.add(profile.name());
+                if (usableCli(profile, environment)) existingVerified.add(profile.name());
             }
             if (!existingVerified.isEmpty()) preferCli(existingVerified, false);
         }
@@ -164,6 +169,9 @@ public final class CliAutoSetup {
             return row;
         }
         List<String> names = new ArrayList<>(UserSetup.installFor(home, client));
+        for (String starter : UserSetup.profileTemplatesFor(client)) {
+            if (!names.contains(starter) && UserSetup.untouchedStarter(home, starter)) names.add(starter);
+        }
         if (previous != null && previous.get("profiles") instanceof List<?> earlier) {
             for (Object name : earlier) if (!names.contains(String.valueOf(name))) names.add(String.valueOf(name));
         }
@@ -258,6 +266,8 @@ public final class CliAutoSetup {
             UserConfig user = UserConfig.load(home);
             Profile cli = user.profiles().get(name);
             if (cli == null || user.policy() == null || !user.policy().roles().containsKey(cli.role())) continue;
+            // A stamp from another day is not a CLI that runs today: never trade a working route for it.
+            if (!usableCli(cli, environment)) continue;
             List<String> roster = new ArrayList<>(user.policy().roles().get(cli.role()).profiles());
             boolean alreadyInRoster = roster.contains(name);
             String vendor = cli.independenceVendor();
@@ -266,7 +276,7 @@ public final class CliAutoSetup {
             for (int i = 0; i < roster.size(); i++) {
                 Profile other = user.profiles().get(roster.get(i));
                 if (other != null && "api".equals(other.runner()) && vendor != null
-                        && vendor.equals(other.independenceVendor())) {
+                        && vendor.equals(other.independenceVendor()) && throughOpenRouter(user, other)) {
                     if (at < 0) at = i;
                     replacedHere.add(roster.get(i));
                 }
@@ -284,6 +294,28 @@ public final class CliAutoSetup {
             if (!outcome.ok()) LOG.debug("Roster update for " + name + " refused: " + outcome.report());
         }
         return replaced;
+    }
+
+    /**
+     * A verified subscription CLI whose executable is on this computer's PATH right now. The
+     * board, the settings page and this pass all ask the same question before they let a CLI
+     * stand in for a per-token route.
+     */
+    public static boolean usableCli(Profile profile, Function<String, String> environment) {
+        if (profile == null || profile.connectionRef() != null || !profile.verified() || profile.harness() != null) return false;
+        if (!"direct".equals(profile.runner()) && !"orca".equals(profile.runner())) return false;
+        String client = ServiceBinding.client(profile.command());
+        return client != null && CLIENTS.contains(client) && VendorSettingsService.onPath(client, environment) != null;
+    }
+
+    /**
+     * Only the OpenRouter routes the settings page offers to replace. A route a person pointed
+     * at their own endpoint (provider: custom, a loopback server) is theirs and stays.
+     */
+    public static boolean throughOpenRouter(UserConfig user, Profile profile) {
+        if (profile.connectionRef() == null) return false;
+        var connection = user.connections().get(profile.connectionRef());
+        return connection != null && "openrouter".equals(connection.provider());
     }
 
     private void write(Map<String, Map<String, Object>> status) throws Exception {

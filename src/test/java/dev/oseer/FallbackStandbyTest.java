@@ -132,18 +132,25 @@ public final class FallbackStandbyTest implements Suite {
         Files.writeString(policy, ROLES.formatted("failover: { on_quota_exhausted: auto }"));
         var spent = Map.<String, Object>of("ok", false, "results", List.of(
                 row.apply("reader-a", "check_quota_exhausted"), row.apply("reader-b", null)));
-        var routed = ModelCheck.standbyReadiness(spent, UserConfig.load(home).policy(), Set.of(), Set.of());
+        ModelCheck.Successors anySwitch = (role, from, to) -> true;
+        var routed = ModelCheck.standbyReadiness(spent, UserConfig.load(home).policy(), Set.of(), Set.of(), Set.of(), anySwitch);
         check.eq("a spent primary with on_quota_exhausted: auto goes on to the next answering profile", "reader-b",
                 routed == null || routed.covered().isEmpty() ? null : routed.covered().getFirst().get("fallback"));
+        check.eq("not when the loop would refuse to switch to the profile that answered", null,
+                ModelCheck.standbyReadiness(spent, UserConfig.load(home).policy(), Set.of(), Set.of(), Set.of(),
+                        (role, from, to) -> !"reader-b".equals(to)));
+        check.eq("nor without dispatch rules to say it would switch", null,
+                ModelCheck.standbyReadiness(spent, UserConfig.load(home).policy(), Set.of(), Set.of()));
         check.eq("not when that primary is pinned for this run", null,
-                ModelCheck.standbyReadiness(spent, UserConfig.load(home).policy(), Set.of("reader-a"), Set.of()));
+                ModelCheck.standbyReadiness(spent, UserConfig.load(home).policy(), Set.of("reader-a"), Set.of(),
+                        Set.of("reader-a"), anySwitch));
         var firstPick = ModelCheck.standbyReadiness(spent, UserConfig.load(home).policy(),
-                Set.of("reader-a"), Set.of(), Set.of());
+                Set.of("reader-a"), Set.of(), Set.of(), anySwitch);
         check.eq("but the policy's own first pick, which nobody pinned, is routed around (live run -5)", "reader-b",
                 firstPick == null || firstPick.covered().isEmpty() ? null : firstPick.covered().getFirst().get("fallback"));
         Files.writeString(policy, ROLES.formatted("failover: { on_quota_exhausted: confirm }"));
         check.eq("and not when the policy asks a person first", null,
-                ModelCheck.standbyReadiness(spent, UserConfig.load(home).policy(), Set.of(), Set.of()));
+                ModelCheck.standbyReadiness(spent, UserConfig.load(home).policy(), Set.of(), Set.of(), Set.of(), anySwitch));
         Files.writeString(policy, plainPolicy);
         check.eq("a primary down in front of an answering fallback still stops it", null, ModelCheck.standbyReadiness(
                 Map.of("ok", false, "results", List.of(row.apply("reader-a", "check_timeout"), row.apply("reader-b", null))),

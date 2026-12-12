@@ -203,8 +203,13 @@ final class RunCommand {
             try {
                 Path summary = root.resolve(".oseer/runs").resolve(continueFrom).resolve("task-run.json");
                 if (java.nio.file.Files.isRegularFile(summary)) {
-                    count = UserConfig.reviewersIn(dev.oseer.json.Json.parseObject(
-                            java.nio.file.Files.readString(summary)).get("workflow"));
+                    Map<String, Object> recorded = dev.oseer.json.Json.parseObject(java.nio.file.Files.readString(summary));
+                    count = UserConfig.reviewersIn(recorded.get("workflow"));
+                    // A preparation stop has no workflow yet; it records the count it was asked for.
+                    if (count == 0) {
+                        dev.oseer.run.PlanIntent intent = dev.oseer.run.PlanIntent.fromSummary(recorded);
+                        if (intent != null) count = intent.reviewers();
+                    }
                 }
             } catch (Exception unreadable) {
                 count = 0;

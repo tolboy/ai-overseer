@@ -34,7 +34,8 @@ final class LaunchCommandBuilder {
 
     /** Vendors a person may name as the authors of a branch under review; "human" is a person. */
     static final Set<String> AUTHORS = Set.of("human", "codex", "openai", "google", "grok", "anthropic",
-            "claude", "deepseek", "zhipu", "qwen", "moonshot", "mistral", "other");
+            "claude", "deepseek", "zhipu", "qwen", "moonshot", "mistral", "mistralai", "z-ai", "x-ai",
+            "minimax", "meta-llama", "other");
 
     record AnswerCommand(String decision, String note, List<List<String>> chain, boolean requiresUnsupervised) {}
 
@@ -109,6 +110,11 @@ final class LaunchCommandBuilder {
             String authorSource = "named";
             if (authors.isEmpty()) {
                 ReviewAuthors.Found found = ReviewAuthors.detect(project, base);
+                if (!found.unknown().isEmpty()) {
+                    // Calling a reviewer independent of authors nobody can name would be a guess.
+                    throw new RunLauncher.Refused(409, "authors_unknown", "who wrote part of this branch is not "
+                            + "recorded (" + String.join("; ", found.unknown()) + "); tick its authors under Review");
+                }
                 authors.addAll(found.authors());
                 authorSource = "detected: " + String.join("; ", found.evidence());
             }

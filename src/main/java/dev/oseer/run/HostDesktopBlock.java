@@ -38,7 +38,11 @@ final class HostDesktopBlock {
      * one: an assertion mismatch that mentions the API is still a failure of the work.
      */
     private static final Pattern POSITIVE = Pattern.compile(
-            "win32 error 6\\b|\\berror[ _]?(code )?6\\b|invalid[ _]handle|error_invalid_handle"
+            // A bare "error 6" is many things (curl's "could not resolve host" among them):
+            // only Win32 or handle context makes it the sandbox's missing desktop.
+            "win32 error 6\\b|\\b(?:win32|winapi|gdi|windows)\\b[^\\n.]{0,40}\\berror[ _]?(code )?6\\b"
+                    + "|\\berror[ _]?(code )?6\\b[^\\n.]{0,40}\\b(?:invalid[ _]handle|handle is invalid|win32)\\b"
+                    + "|invalid[ _]handle|error_invalid_handle"
                     + "|(?<!-)\\bheadless\\b|no display|cannot open display|display (is )?not set"
                     + "|no desktop|desktop unavailable|interactive desktop"
                     + "|screen[ -]?capture[^\\n.]{0,48}(unavailable|not supported|unsupported)",

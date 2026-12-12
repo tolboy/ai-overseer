@@ -76,6 +76,7 @@ public final class TestMain {
                 new dev.oseer.gate.GateReadOnlyRecoveryTest(),
                 new dev.oseer.execution.CliAutoSetupTest(),
                 new dev.oseer.execution.orca.OrcaReleaseSettleTest(),
+                new dev.oseer.cli.ReplanIntentTest(),
                 new dev.oseer.dashboard.DecisionAdviceTest(),
                 new dev.oseer.dashboard.DashboardPollCostTest(),
                 new dev.oseer.dashboard.DashboardEventsTest(),

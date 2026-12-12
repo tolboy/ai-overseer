@@ -90,6 +90,9 @@ final class PipelineView {
                         if (listedNames.contains(otherName) || !roleName.equals(other.role()) || !other.verified()) continue;
                         if (other.promptTemplate() == null || other.promptTemplate().isBlank()) continue;
                         if (needsReadOnly && !other.readOnly()) continue;
+                        // An OpenRouter route a verified CLI on this computer covers is what the
+                        // settings page refuses to save; offering it here let "Make primary" pin it.
+                        if (coveredByCli(user, other)) continue;
                         Map<String, Object> extra = new LinkedHashMap<>();
                         extra.put("verified", true);
                         extra.put("eligible", true);
@@ -148,13 +151,13 @@ final class PipelineView {
         if (slots.isEmpty()) return null;
         String avoid = null;
         if (independentOf != null && independentOf.get("slots") instanceof List<?> theirs && !theirs.isEmpty()
-                && theirs.get(0) instanceof Map<?, ?> first && first.get("vendor_id") != null) {
-            avoid = String.valueOf(first.get("vendor_id"));
+                && theirs.get(0) instanceof Map<?, ?> first && identity(first) != null) {
+            avoid = identity(first);
         }
         String vendorToAvoid = avoid;
         Map<String, Object> front = slots.stream()
                 .filter(s -> Boolean.TRUE.equals(s.get("eligible")))
-                .filter(s -> vendorToAvoid == null || !vendorToAvoid.equals(String.valueOf(s.get("vendor_id"))))
+                .filter(s -> vendorToAvoid == null || !vendorToAvoid.equals(identity(s)))
                 .findFirst()
                 .orElseGet(() -> slots.stream().filter(s -> Boolean.TRUE.equals(s.get("eligible"))).findFirst().orElse(null));
         if (front != null) {
@@ -173,6 +176,21 @@ final class PipelineView {
         if (wouldRun != null) view.put("would_run", wouldRun);
         if (independentOf != null) view.put("independent_of", independentOf.get("stage"));
         return view;
+    }
+
+    /** Who made the slot's model, the identity independence is measured by; the connection id when unknown. */
+    private static String identity(Map<?, ?> slot) {
+        Object developer = slot.get("developer");
+        if (developer != null && !String.valueOf(developer).isBlank()) return String.valueOf(developer);
+        return slot.get("vendor_id") == null ? null : String.valueOf(slot.get("vendor_id"));
+    }
+
+    static boolean coveredByCli(UserConfig user, Profile profile) {
+        if (!"api".equals(profile.runner()) || !dev.oseer.execution.CliAutoSetup.throughOpenRouter(user, profile)) return false;
+        String developer = profile.independenceVendor();
+        return developer != null && user.profiles().values().stream().anyMatch(cli ->
+                profile.role().equals(cli.role()) && developer.equals(cli.independenceVendor())
+                        && dev.oseer.execution.CliAutoSetup.usableCli(cli, System::getenv));
     }
 
     @SuppressWarnings("unchecked")
@@ -215,6 +233,10 @@ final class PipelineView {
         Map<String, Object> slot = new LinkedHashMap<>();
         slot.put("profile", name);
         slot.put("vendor_id", vendorId);
+        if (profile != null && profile.independenceVendor() != null
+                && !dev.oseer.config.ModelDeveloper.isUnprovenDeveloper(profile.independenceVendor())) {
+            slot.put("developer", profile.independenceVendor());
+        }
         slot.put("vendor_label", vendor.get("label") != null ? vendor.get("label") : settings.get("vendor"));
         slot.put("runner", profile != null ? profile.runner() : settings.get("runner"));
         slot.put("model", model);

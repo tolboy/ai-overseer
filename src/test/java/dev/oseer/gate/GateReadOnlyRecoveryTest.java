@@ -21,6 +21,8 @@ public final class GateReadOnlyRecoveryTest implements Suite {
     @Override public String name() { return "gate-read-only-recovery"; }
 
     @Override public void run(Check check) throws Exception {
+        longUntrackedInventory(check);
+        recoveryNeedsTheLease(check);
         Path root = Files.createTempDirectory("oseer-gate-ro-").toRealPath();
         check.eq("nothing to recover without a list", 0, GateRunner.recoverReadOnly(root));
 
@@ -61,5 +63,41 @@ public final class GateReadOnlyRecoveryTest implements Suite {
             Files.setPosixFilePermissions(outside, PosixFilePermissions.fromString("rw-r--r--"));
         }
         Files.deleteIfExists(outside);
+    }
+
+    /**
+     * PR #70 review: 79 KB of untracked names lost every file past the first 64 KiB, so a gate
+     * that rewrote src/zzz.txt passed with an unchanged fingerprint.
+     */
+    private static void longUntrackedInventory(Check check) throws Exception {
+        Path repo = Files.createTempDirectory("oseer-gate-inventory-").toRealPath();
+        var processes = new dev.oseer.process.ProcessRunner();
+        processes.run(java.util.List.of("git", "init", "-q", "-b", "main"), repo, java.time.Duration.ofSeconds(30));
+        processes.run(java.util.List.of("git", "-c", "user.email=t@example.invalid", "-c", "user.name=t",
+                "commit", "-q", "--allow-empty", "-m", "base"), repo, java.time.Duration.ofSeconds(30));
+        Path pad = repo.resolve("pad");
+        Files.createDirectories(pad);
+        String filler = "x".repeat(80);
+        for (int index = 0; index < 900; index++) Files.writeString(pad.resolve(filler + index + ".txt"), "p");
+        Path last = repo.resolve("src/zzz.txt");
+        Files.createDirectories(last.getParent());
+        Files.writeString(last, "original\n");
+        var git = new dev.oseer.git.GitRepository(repo, processes);
+        String base = git.mergeBase("main");
+        check.that("an untracked file past the first 64 KiB of names is still in the gate's inventory",
+                git.changedPaths(base).contains("src/zzz.txt"));
+        String before = git.sourceFingerprint(base);
+        Files.writeString(last, "rewritten\n");
+        check.that("and rewriting it changes the source fingerprint", !before.equals(git.sourceFingerprint(base)));
+    }
+
+    /** A dry run or a stray gate holds no lease: the marker may be a live gate's protection. */
+    private static void recoveryNeedsTheLease(Check check) throws Exception {
+        Path root = Files.createTempDirectory("oseer-gate-lease-").toRealPath();
+        check.that("no lease is held by default", !dev.oseer.execution.WorktreeLease.ownedHere(root));
+        try (var lease = dev.oseer.execution.WorktreeLease.acquire(root, "run-lease-1")) {
+            check.that("the run that owns the checkout may replay the marker", dev.oseer.execution.WorktreeLease.ownedHere(root));
+        }
+        check.that("and not once it let go", !dev.oseer.execution.WorktreeLease.ownedHere(root));
     }
 }

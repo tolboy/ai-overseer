@@ -22,6 +22,7 @@ public final class CliAutoSetupTest implements Suite {
 
     @Override public void run(Check check) throws Exception {
         promptRefresh(check);
+        reviewFindings(check);
         Path home = Files.createTempDirectory("oseer-cli-setup-");
         new UserSetup().run(home);
         // The starter roster, plus an API reviewer for Anthropic models, as the operator had.
@@ -157,6 +158,90 @@ public final class CliAutoSetupTest implements Suite {
         List<String> finalReviewers = UserConfig.load(home).policy().roles().get("reviewer").profiles();
         check.eq("verified CLI replaces lingering same-vendor OpenRouter profile without dropping non-CLI OpenRouter",
                 List.of("grok-review", "claude-review", "openrouter-deepseek"), finalReviewers);
+    }
+
+    /** PR #70 review: no CLI on PATH, a custom route, a fresh install, a visual starter. */
+    private static void reviewFindings(Check check) throws Exception {
+        Path home = Files.createTempDirectory("oseer-cli-setup-review-");
+        new UserSetup().run(home);
+        Path bin = Files.createTempDirectory("oseer-cli-setup-review-bin-");
+        for (String name : List.of("claude.cmd", "claude")) {
+            Path file = bin.resolve(name);
+            Files.writeString(file, name.endsWith(".cmd") ? "@echo off\n" : "#!/bin/sh\n");
+            file.toFile().setExecutable(true);
+        }
+        Function<String, String> withClaude = name -> switch (name) {
+            case "PATH", "Path" -> bin.toString();
+            case "PATHEXT" -> ".CMD";
+            default -> null;
+        };
+        check.that("a fresh home's starters are not someone's own profiles",
+                UserSetup.untouchedStarter(home, "claude-review"));
+        check.that("unattended setup leaves out the visual starter that needs an image and a person",
+                !UserSetup.profileTemplatesFor("codex").contains("codex-visual-qa"));
+        int[] probes = {0};
+        var fresh = new CliAutoSetup(home, withClaude, (profile, where) -> {
+            probes[0]++;
+            return new ProbeOk().get();
+        }).run(null);
+        check.that("on a fresh installation the found CLI's starters are probed", probes[0] > 0);
+        check.eq("and it is set up", "ready", fresh.get("claude") == null ? null : fresh.get("claude").get("state"));
+        check.that("its reviewer is verified", UserConfig.load(home).profiles().get("claude-review").verified());
+
+        // A custom route and an OpenRouter route for the same developer as the verified CLI.
+        Files.createDirectories(home.resolve("connections"));
+        Files.writeString(home.resolve("connections/mine.yaml"), """
+                version: 1
+                connection: mine
+                provider: custom
+                protocol: openai_chat
+                base_url: 'http://127.0.0.1:9/v1'
+                auth:
+                  type: none
+                enabled: true
+                """);
+        Files.writeString(home.resolve("connections/router.yaml"), """
+                version: 1
+                connection: router
+                provider: openrouter
+                protocol: openai_chat
+                base_url: 'https://openrouter.ai/api/v1'
+                auth:
+                  type: api_key
+                  credential_ref: env:OSEER_TEST_ROUTER_KEY
+                enabled: true
+                """);
+        for (String[] route : new String[][] {{"local-opus", "mine"}, {"openrouter-opus", "router"}}) {
+            Files.writeString(home.resolve("profiles/" + route[0] + ".yaml"), """
+                    version: 1
+                    profile: %s
+                    role: reviewer
+                    runner: api
+                    connection: %s
+                    model_vendor: anthropic
+                    model: anthropic/claude-opus-5.5
+                    read_only: true
+                    prompt_template: prompts/reviewer.md
+                    json_schema: schemas/reviewer.json
+                    enforce_schema: true
+                    limits: { wall_clock_minutes: 5, max_output_tokens: 128 }
+                    """.formatted(route[0], route[1]));
+        }
+        String policy = Files.readString(home.resolve("policy.yaml"));
+        String line = policy.lines().filter(l -> l.contains("profiles:") && l.contains("claude-review")).findFirst().orElseThrow();
+        String indent = line.substring(0, line.indexOf("profiles:"));
+        Files.writeString(home.resolve("policy.yaml"), policy.replace(line, indent + "profiles: [local-opus, openrouter-opus]"));
+        Function<String, String> noPath = name -> switch (name) {
+            case "PATHEXT" -> ".CMD";
+            default -> null;
+        };
+        new CliAutoSetup(home, noPath, (p, w) -> { throw new AssertionError("no probe"); }).run(null);
+        check.eq("with the CLI gone from PATH, a stale stamp replaces no working route",
+                List.of("local-opus", "openrouter-opus"), UserConfig.load(home).policy().roles().get("reviewer").profiles());
+        new CliAutoSetup(home, withClaude, (p, w) -> { throw new AssertionError("no probe"); }).run(null);
+        List<String> reviewers = UserConfig.load(home).policy().roles().get("reviewer").profiles();
+        check.that("the OpenRouter route gives way to the CLI", !reviewers.contains("openrouter-opus") && reviewers.contains("claude-review"));
+        check.that("but a person's custom route stays", reviewers.contains("local-opus"));
     }
 
     private static final class ProbeOk {

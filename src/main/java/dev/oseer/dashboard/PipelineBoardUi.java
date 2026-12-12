@@ -125,7 +125,7 @@ final class PipelineBoardUi {
             <div class="b-pipeline" id="board-pipeline" aria-live="polite"><p class="b-cap">Loading the pipeline…</p></div></div>
             <div class="b-card b-result" id="board-result" hidden><h2>Preview</h2><div id="board-result-body"></div></div>
             <div class="b-trust"><label><input type="checkbox" id="board-trust"> Trust the coordinator: it answers this run's decisions itself</label>
-            <p class="b-trust-warn" id="board-trust-warn" hidden>At your own risk. It accepts work the reviewers passed (including the visual check), sends must-fix findings back to the writer, retries temporary failures and switches vendors, without asking you. That can spend money and accept work nobody looked at. It never lands, commits or pushes, stops after 4 answers in a row, and leaves anything it is not sure of to you.</p></div>
+            <p class="b-trust-warn" id="board-trust-warn" hidden>At your own risk. It accepts work the reviewers passed (including the visual check), sends must-fix findings back to the writer, retries temporary failures and switches vendors, without asking you. Accepting a gap in the agreed checks, or the findings of a review, stays with you. That can spend money and accept work nobody looked at. It never lands, commits or pushes, stops after 4 answers in a row, and leaves anything it is not sure of to you.</p></div>
             <div class="b-bar"><button type="button" class="b-btn" id="board-preview">Preview</button>
             <button type="button" class="b-btn b-go" id="board-start" disabled>Start run</button>
             <span class="b-status" id="board-status" role="status" aria-live="polite"></span></div>
@@ -156,11 +156,18 @@ final class PipelineBoardUi {
             const policyReviewers=()=>reviewerStages().filter(s=>!s.virtual).length;
             function reviewerIndex(stage){return reviewerStages().indexOf(stage)}
             const shown=()=>state.stages.filter(MODES[state.mode].shows).filter(s=>!(s.kind==='role'&&s.role==='reviewer')||reviewerIndex(s)<state.reviewers);
-            function withVirtualReviewer(stages){const rs=stages.filter(s=>s.kind==='role'&&s.role==='reviewer');if(!rs.length||rs.length>=3)return stages;
-            const last=rs[rs.length-1];const used=new Set(rs.map(s=>(s.slots&&s.slots[0]&&s.slots[0].vendor_id)||''));
-            const slots=(last.slots||[]).slice();const pick=slots.findIndex(x=>x.eligible!==false&&!used.has(x.vendor_id));if(pick>0)slots.unshift(...slots.splice(pick,1));
-            const extra={stage:rs.length===2?'review-third':'review-second',kind:'role',role:'reviewer',label:rs.length===2?'Review third':'Review second',strategy:last.strategy,when:last.when,slots,virtual:true};
-            const out=stages.slice();out.splice(out.indexOf(last)+1,0,extra);return out}
+            // Independence is by who made the model, not by which connection or CLI serves it:
+            // Claude and Qwen behind one OpenRouter key are two developers, Claude Code and
+            // Claude through OpenRouter are one.
+            const dev=slot=>slot?(slot.developer||slot.vendor_id||''):'';
+            // Up to three reviewers from any policy, named as the CLI's --reviewers names them.
+            function withVirtualReviewer(stages){let out=stages.slice();const names=new Set(out.map(s=>s.stage));
+            for(;;){const rs=out.filter(s=>s.kind==='role'&&s.role==='reviewer');if(!rs.length||rs.length>=3)return out;
+            const last=rs[rs.length-1];const used=new Set(rs.map(s=>dev(s.slots&&s.slots[0])));
+            const slots=(last.slots||[]).slice();const pick=slots.findIndex(x=>x.eligible!==false&&!used.has(dev(x)));if(pick>0)slots.unshift(...slots.splice(pick,1));
+            let name=rs.length===1?'review-second':'review-third';while(names.has(name))name=name+'-x';names.add(name);
+            const extra={stage:name,kind:'role',role:'reviewer',label:rs.length===1?'Review second':'Review third',strategy:last.strategy,when:last.when,slots,virtual:true};
+            out.splice(out.indexOf(last)+1,0,extra)}}
             function removeReviewer(stage){const rs=reviewerStages();const i=rs.indexOf(stage);if(i<0||state.reviewers<=1)return;
             // The stages after it move up one place, with what the person chose for them.
             for(let j=i;j<rs.length-1;j++){const from=state.chosen[rs[j+1].stage];if(from)state.chosen[rs[j].stage]=JSON.parse(JSON.stringify(from))}
@@ -241,25 +248,31 @@ final class PipelineBoardUi {
             if(!order.length){card.append(el('div','b-badge b-err','no profile can fill this stage'));return card}
             card.append(slotView(stage,slotOf(stage,order[0]),0));
             if(stage.independent_of){const other=state.stages.find(x=>x.stage===stage.independent_of);const a=primary(stage),b=other&&primary(other);
-            if(a&&b&&a.vendor_id&&a.vendor_id===b.vendor_id)card.append(el('div','b-badge b-warn','Same vendor as the planner: not an independent second opinion. Pick another vendor under fallbacks.'))}
+            if(a&&b&&dev(a)&&dev(a)===dev(b))card.append(el('div','b-badge b-warn','Same model developer as the planner: not an independent second opinion. Pick another under fallbacks.'))}
             if(blocked(stage))card.append(el('div','b-badge b-warn','Pick a listed model before Preview'));
             if(order.length>1){const fb=el('details','b-fallbacks');const n=order.length-1;fb.append(el('summary',null,'+'+n+(n===1?' fallback':' fallbacks')+' if '+(order[0]||'it')+' is unavailable'));
             fb.open=state.openFallbacks.has(stage.stage);fb.addEventListener('toggle',()=>{if(fb.open)state.openFallbacks.add(stage.stage);else state.openFallbacks.delete(stage.stage)});
             order.slice(1).forEach((p,i)=>{const s=slotOf(stage,p);if(s)fb.append(slotView(stage,s,i+1))});card.append(fb)}
             return card}
-            function usedReviewerVendors(){const rs=reviewerStages();return new Set(rs.slice(0,state.reviewers).map(s=>{const c=state.chosen[s.stage];const sl=c&&slotOf(s,(c.order||[])[0]);return sl?sl.vendor_id:null}).filter(Boolean))}
+            function usedReviewerVendors(){const rs=reviewerStages();return new Set(rs.slice(0,state.reviewers).map(s=>{const c=state.chosen[s.stage];const sl=c&&slotOf(s,(c.order||[])[0]);return sl?dev(sl):null}).filter(Boolean))}
             function canAddReviewer(){const rs=reviewerStages();const target=rs[state.reviewers];if(!target)return false;
-            const used=usedReviewerVendors();return (target.slots||[]).some(sl=>sl&&sl.eligible!==false&&!used.has(sl.vendor_id))}
+            const used=usedReviewerVendors();return (target.slots||[]).some(sl=>sl&&sl.eligible!==false&&!used.has(dev(sl)))}
             function addReviewerCard(){const b=el('button','b-stage b-add','+ Reviewer');b.type='button';b.title='One more independent reviewer, from another vendor where one is free';
             b.addEventListener('click',()=>{addReviewer();invalidate();render()});return b}
             // The reviewer shown again starts from its default lineup, with a vendor no active
             // reviewer already has in front: a stale choice made all three the same profile.
             function addReviewer(){const rs=reviewerStages();const target=rs[state.reviewers];if(!target)return;
             const used=usedReviewerVendors();
-            const c=fresh(target);const pick=(c.order||[]).findIndex(p=>{const sl=slotOf(target,p);return sl&&sl.eligible!==false&&!used.has(sl.vendor_id)});
+            const c=fresh(target);const pick=(c.order||[]).findIndex(p=>{const sl=slotOf(target,p);return sl&&sl.eligible!==false&&!used.has(dev(sl))});
             if(pick<0)return;
             if(pick>0){c.order.unshift(...c.order.splice(pick,1));c.orderEdited=true}state.chosen[target.stage]=c;state.reviewers++}
+            // Plan needs a planner. Without one, Preview would ask for planning nobody can do.
+            const planUnavailable=()=>state.mode==='plan'&&state.stages.length>0&&!state.stages.some(s=>s.kind==='role'&&s.role==='planner');
             function render(){const box=$('board-pipeline');box.replaceChildren();const list=shown();
+            $('board-preview').disabled=planUnavailable();
+            if(planUnavailable()){const p=el('div','b-card');p.append(el('p',null,'Plan needs a planner model, and none is set up yet.'),
+            el('p','b-cap','Add a profile with role: planner and prompt_template: prompts/planner.md to the profiles folder of your Overseer home, verify it (oseer profiles --verify <name>), then run: oseer roster set planner --profiles <name>. A plan reviewer (role: plan_reviewer) is optional. Build and Review work without either.'));
+            box.append(p);return}
             list.forEach((s,i)=>{if(i)box.append(el('span','b-arrow','›'));box.append(stageView(s));
             if(s.role==='reviewer'&&reviewerIndex(s)===state.reviewers-1&&canAddReviewer()){box.append(el('span','b-arrow','›'));box.append(addReviewerCard())}});
             if(!state.stages.length)box.append(el('p','b-cap','No workflow stages are configured. Open More › Roles and vendors.'))}
@@ -306,10 +319,12 @@ final class PipelineBoardUi {
             status(ready?'Ready. Start runs exactly this cast.':'Preview refused: '+([d.dry_run_code,d.dry_run_message].filter(Boolean).join(' · ')||refusal(d)),!ready)}
             catch(e){if(g===state.generation)status(e.message,true)}finally{$('board-preview').disabled=false}});
             $('board-trust').addEventListener('change',()=>{$('board-trust-warn').hidden=!$('board-trust').checked});
+            // Trust covers one run: it is asked again for the next one, a new mode, or after Reset.
+            function resetTrust(){$('board-trust').checked=false;$('board-trust-warn').hidden=true}
             $('board-start').addEventListener('click',async()=>{const p=state.preview;if(!p)return;$('board-start').disabled=true;status('Starting…');
-            try{const j=await api('/api/launch/start',{preview_id:p.preview_id,confirm:true,trust_coordinator:$('board-trust').checked});state.preview=null;status('Started.');if(window.overseerOpenRun&&j.run_id)window.overseerOpenRun(j.run_id,j.id)}
+            try{const j=await api('/api/launch/start',{preview_id:p.preview_id,confirm:true,trust_coordinator:$('board-trust').checked});state.preview=null;resetTrust();status('Started.');if(window.overseerOpenRun&&j.run_id)window.overseerOpenRun(j.run_id,j.id)}
             catch(e){status(e.message,true);$('board-start').disabled=false}});
-            function setMode(mode,quiet){if(!MODES[mode])mode='build';state.mode=mode;const m=MODES[mode];
+            function setMode(mode,quiet){if(!MODES[mode])mode='build';if(mode!==state.mode)resetTrust();state.mode=mode;const m=MODES[mode];
             for(const b of root.querySelectorAll('.b-mode'))b.setAttribute('aria-checked',String(b.dataset.mode===mode));
             $('board-goal').placeholder=m.goal;$('board-start').textContent=m.start;$('board-mode-hint').textContent=m.hint;$('board-review').hidden=mode!=='review';
             try{localStorage.setItem('oseer.board.mode',mode)}catch(e){}if(!quiet){invalidate();render()}}
@@ -320,7 +335,7 @@ final class PipelineBoardUi {
             {const box=root.querySelector('.b-authors');for(const [id,label] of AUTHORS){const c=el('button','b-chip',label);c.type='button';c.setAttribute('aria-pressed','false');
             c.addEventListener('click',()=>{if(state.authors.has(id))state.authors.delete(id);else state.authors.add(id);c.setAttribute('aria-pressed',String(state.authors.has(id)));invalidate()});box.append(c)}}
             let savedMode='build';try{savedMode=localStorage.getItem('oseer.board.mode')||'build'}catch(e){}setMode(savedMode,true);
-            $('board-reset').addEventListener('click',()=>{state.chosen={};for(const s of state.stages)if(s.kind==='role')state.chosen[s.stage]=fresh(s);state.reviewers=policyReviewers();invalidate();render()});
+            $('board-reset').addEventListener('click',()=>{resetTrust();state.chosen={};for(const s of state.stages)if(s.kind==='role')state.chosen[s.stage]=fresh(s);state.reviewers=policyReviewers();invalidate();render()});
             for(const id of ['board-goal','board-project','board-scope','board-risk','board-in-place','board-base'])$(id).addEventListener('input',()=>{invalidate();if(id==='board-project'){if(state.jobs)drawJobs(state.jobs);if(window.oseerReannounceJobs)window.oseerReannounceJobs()}});
             async function load(){try{const r=await fetch('/api/pipeline',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);const d=await r.json();
             // Snapshot the stages and choices this preview was built from. Reset replaces

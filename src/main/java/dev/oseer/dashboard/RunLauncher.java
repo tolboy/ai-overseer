@@ -79,7 +79,29 @@ public final class RunLauncher implements AutoCloseable {
     }
 
     record Preview(String id, Path project, Path worktree, List<String> argv, String fingerprint, Instant created,
-                   String kind, String runId, Path goalFile, String label) {}
+                   String kind, String runId, Path goalFile, String label, Path taskFile, String taskText) {
+        Preview(String id, Path project, Path worktree, List<String> argv, String fingerprint, Instant created,
+                String kind, String runId, Path goalFile, String label) {
+            this(id, project, worktree, argv, fingerprint, created, kind, runId, goalFile, label, null, null);
+        }
+    }
+
+    /**
+     * A preview nobody started leaves nothing behind: its goal file, and the review contract it
+     * drafted into the project's tasks while that contract is still exactly what it wrote.
+     */
+    private static void discard(Preview preview) {
+        LaunchJobStore.delete(preview.goalFile());
+        if (preview.taskFile() == null || preview.taskText() == null) return;
+        try {
+            if (Files.isRegularFile(preview.taskFile())
+                    && Files.readString(preview.taskFile(), StandardCharsets.UTF_8).equals(preview.taskText())) {
+                Files.deleteIfExists(preview.taskFile());
+            }
+        } catch (IOException kept) {
+            // An unreadable or changed contract is left for the person.
+        }
+    }
 
     record PreviewInputs(String fingerprint, Set<Path> draftFiles) {}
 
@@ -192,10 +214,17 @@ public final class RunLauncher implements AutoCloseable {
         }
         if (built.taskFile() != null) {
             // A drafted review contract lives with the project's other tasks, so a decision's
-            // continuation (`run <task> --continue`) still finds it after the preview.
-            try {
+            // continuation (`run <task> --continue`) still finds it after the preview. Writing it
+            // into a checkout a run is working in changes that run's contract and stops it as
+            // contract_mutated, so the write happens only while nothing else owns the checkout.
+            if (busy(project) != null) {
+                throw new Refused(409, "project_busy", "a run is working in this project; review it when that run stops");
+            }
+            try (var owned = dev.oseer.execution.WorktreeLease.acquire(project, runId)) {
                 Files.createDirectories(built.taskFile().getParent());
                 Files.writeString(built.taskFile(), built.taskText(), StandardCharsets.UTF_8);
+            } catch (dev.oseer.execution.WorktreeLease.Refused owned) {
+                throw new Refused(409, "project_busy", "another Overseer run owns this checkout; review it when that run stops");
             } catch (IOException failed) {
                 throw new Refused(500, "task_not_written", "the review contract could not be written");
             }
@@ -274,7 +303,7 @@ public final class RunLauncher implements AutoCloseable {
         if (succeeded) {
             Preview preview = new Preview(token(), project, worktree, List.copyOf(built.argv()),
                     fingerprint(project, worktree, built.argv(), built.goalFile(), Set.of()),
-                    Instant.now(), kind, runId, built.goalFile(), built.label());
+                    Instant.now(), kind, runId, built.goalFile(), built.label(), built.taskFile(), built.taskText());
             storePreview(preview);
             view.put("preview_id", preview.id());
             view.put("expires_at", preview.created().plus(PREVIEW_TTL).toString());
@@ -304,16 +333,16 @@ public final class RunLauncher implements AutoCloseable {
     private void storePreview(Preview preview) throws Refused {
         synchronized (this) {
             if (closed) {
-                LaunchJobStore.delete(preview.goalFile());
+                discard(preview);
                 throw new Refused(503, "launcher_disabled", "the launcher is off");
             }
             previews.values().removeIf(p -> {
                 if (!p.created().plus(PREVIEW_TTL).isBefore(Instant.now())) return false;
-                LaunchJobStore.delete(p.goalFile());
+                discard(p);
                 return true;
             });
             while (previews.size() >= 20) {
-                LaunchJobStore.delete(previews.remove(previews.keySet().iterator().next()).goalFile());
+                discard(previews.remove(previews.keySet().iterator().next()));
             }
             previews.put(preview.id(), preview);
         }
@@ -346,7 +375,7 @@ public final class RunLauncher implements AutoCloseable {
                     List.of(preview.argv()), preview.runId(), preview.goalFile(),
                     Boolean.TRUE.equals(payload.get("trust_coordinator")), 0).view();
         } catch (Refused failure) {
-            LaunchJobStore.delete(preview.goalFile());
+            discard(preview);
             throw failure;
         }
     }
@@ -795,7 +824,7 @@ public final class RunLauncher implements AutoCloseable {
             if (closed) return;
             closed = true;
             live = jobs.values().stream().filter(Job::live).toList();
-            previews.values().forEach(p -> LaunchJobStore.delete(p.goalFile()));
+            previews.values().forEach(RunLauncher::discard);
             previews.clear();
         }
         live.forEach(this::requestCancel);

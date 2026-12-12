@@ -97,6 +97,15 @@ public final class WorktreeLease {
         }
     }
 
+    /** Whether this thread holds the execution lease of {@code checkout} right now. */
+    public static boolean ownedHere(Path checkout) {
+        try {
+            return OWNED.get().containsKey(checkoutRoot(checkout));
+        } catch (Exception unresolvable) {
+            return false;
+        }
+    }
+
     /** A preview does not own or fence execution. */
     public static Scope preview() { return new Scope(null); }
 

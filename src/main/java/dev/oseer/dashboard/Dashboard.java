@@ -133,22 +133,34 @@ public final class Dashboard implements AutoCloseable {
      * selector. The CLI starts this; tests do not, since a refresh runs each vendor's CLI.
      */
     public void refreshCatalogs() {
+        refreshCatalogs(true);
+    }
+
+    /**
+     * @param provision whether this dashboard may also set things up: rewrite untouched prompts,
+     *                  verify newly found CLIs (each probe is a real, possibly paid prompt) and
+     *                  reorder rosters. A read-only dashboard ({@code --no-launcher}) only reads
+     *                  model lists; nothing is verified, stamped or rewritten before a person acts.
+     */
+    public void refreshCatalogs(boolean provision) {
         Thread.ofVirtual().name("oseer-catalog-refresh").start(() -> {
             while (!stopped) {
-                try {
-                    // Prompts setup wrote and nobody edited follow the shipped text.
-                    dev.oseer.config.UserSetup.refreshShared(home, false);
-                } catch (Exception failed) {
-                    LOG.debug("Prompt refresh failed", failed);
-                }
-                try {
-                    // CLIs first: a profile set up here gets its model list in the same pass.
-                    models.setUpClis(null);
-                    watch.touch();
-                } catch (InterruptedException stop) {
-                    return;
-                } catch (Exception failed) {
-                    LOG.debug("Background CLI setup failed", failed);
+                if (provision) {
+                    try {
+                        // Prompts setup wrote and nobody edited follow the shipped text.
+                        dev.oseer.config.UserSetup.refreshShared(home, false);
+                    } catch (Exception failed) {
+                        LOG.debug("Prompt refresh failed", failed);
+                    }
+                    try {
+                        // CLIs first: a profile set up here gets its model list in the same pass.
+                        models.setUpClis(null);
+                        watch.touch();
+                    } catch (InterruptedException stop) {
+                        return;
+                    } catch (Exception failed) {
+                        LOG.debug("Background CLI setup failed", failed);
+                    }
                 }
                 try {
                     models.refreshAllCatalogs();

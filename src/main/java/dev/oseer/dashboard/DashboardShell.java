@@ -83,7 +83,7 @@ final class DashboardShell {
             ol.plan-steps{counter-reset:step;list-style:none;margin:8px 0;padding:0;display:grid;gap:8px}
             ol.plan-steps li{counter-increment:step;position:relative;padding:8px 12px 8px 40px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
             ol.plan-steps li::before{content:counter(step);position:absolute;left:10px;top:8px;width:20px;height:20px;border-radius:50%;background:#2f5a4d;color:var(--accent);font-size:12px;text-align:center;line-height:20px}
-            ol.plan-steps .after{margin-left:8px}.plan-file{font-size:12px;color:var(--muted);overflow-wrap:anywhere;margin-top:8px}
+            ol.plan-steps .after{margin-left:8px}.plan-file{font-size:12px;color:var(--muted);overflow-wrap:anywhere;margin-top:8px}#run-detail-plan p.warn{color:#f0b35a}
             @media(max-width:760px){body{padding:0 14px 40px}.recent li{grid-template-columns:1fr}.tl .nums{margin-left:0}}
             @media(prefers-reduced-motion:no-preference){.tabs button{transition:color .15s,border-color .15s}}
             """;
@@ -301,11 +301,12 @@ final class DashboardShell {
             const ol=make('ol',null,'plan-steps');for(const st of p.subtasks||[]){const li=make('li');li.append(make('b',st.id));if((st.depends_on||[]).length)li.append(make('span','after '+st.depends_on.join(', '),'chip after'));li.append(make('div',st.goal));ol.append(li)}
             if(ol.childNodes.length)box.append(ol);
             if((p.non_goals||[]).length){const nd=make('details');nd.append(make('summary','Not in this plan ('+p.non_goals.length+')'));const ul=make('ul');for(const n of p.non_goals)ul.append(make('li',n));nd.append(ul);box.append(nd)}
-            const build=make('button','Build this plan','primary');build.type='button';const note=make('span',null,'muted');
+            if(p.changed_since_review)box.append(make('p','The task file changed after this plan was reviewed (a later replan or an edit). Build uses the file as it is now, not the plan shown here.','warn'));
+            const build=make('button',p.changed_since_review?'Build the changed plan':'Build this plan','primary');build.type='button';const note=make('span',null,'muted');
             const trustLabel=make('label',null,'muted');trustLabel.style.cssText='display:inline-flex;gap:6px;align-items:center';const trust=document.createElement('input');trust.type='checkbox';
-            trustLabel.title='At your own risk: the coordinator answers the decisions of this build itself (accepts what the reviewers passed, sends must-fix findings back, retries, switches vendors). It never lands or pushes.';
+            trustLabel.title='At your own risk: the coordinator answers the decisions of this build itself (accepts what the reviewers passed, sends must-fix findings back, retries, switches vendors). Accepting a gap in the agreed checks stays your decision. It never lands or pushes.';
             trustLabel.append(trust,document.createTextNode('Trust the coordinator'));
-            build.addEventListener('click',async()=>{build.disabled=true;note.textContent='Checking who would build it… nothing is paid for yet.';
+            build.addEventListener('click',async()=>{if(p.changed_since_review&&!confirm('The task file is no longer the plan that was reviewed. Build it anyway?'))return;build.disabled=true;note.textContent='Checking who would build it… nothing is paid for yet.';
             try{const pv=await launch('/api/launch/preview',{kind:'run',params:{task:p.task_id,project:p.project,in_place:true}});
             if(!pv.preview_id||pv.dry_run_exit!==0)throw Error('the dry run refused: '+[pv.dry_run_code,pv.dry_run_message].filter(Boolean).join(' · '));
             const cast=(pv.cast||[]).filter(r=>r.profile&&!r.skipped).map(r=>r.stage+': '+r.profile+(r.model?' ('+r.model+')':'')).join('\\n');

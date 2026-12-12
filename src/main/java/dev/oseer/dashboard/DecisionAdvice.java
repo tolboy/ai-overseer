@@ -32,8 +32,11 @@ public record DecisionAdvice(String option, String reason, String note, boolean 
         }
         String reason = String.valueOf(decision.reason()).toLowerCase(Locale.ROOT);
         List<String> options = decision.options();
+        // A review runs no writer: its findings are the result, and nobody is there to fix them.
+        boolean reviewOnly = "review".equals(evidence.get("mode"));
         DecisionAdvice advice = switch (decision.kind()) {
-            case SUCCESS -> blocking.isEmpty()
+            case SUCCESS -> reviewOnly && !blocking.isEmpty() ? reviewFindings(blocking)
+                    : blocking.isEmpty()
                     ? new DecisionAdvice("accept", open.isEmpty()
                             ? "Checks passed and the reviewers left nothing open."
                             : "Checks passed; the reviewers left only minor notes (" + open.size() + ").", "", true, null)
@@ -44,13 +47,24 @@ public record DecisionAdvice(String option, String reason, String note, boolean 
             case PREPARATION -> preparation(reason);
             case CONTRACT_CHANGE -> new DecisionAdvice("abort",
                     "The run wants to change what was agreed. That is the person's call.", "", false, null);
-            case FAILURE -> failure(decision, reason, open, blocking);
+            case FAILURE -> reviewOnly && !open.isEmpty() && reason.contains("blocking_findings")
+                    ? reviewFindings(open) : failure(decision, reason, open, blocking);
         };
         if (advice == null || !options.contains(advice.option())) {
             return new DecisionAdvice(options.isEmpty() ? "" : options.get(0),
                     "No rule covers this stop; read the evidence and decide.", "", false, null);
         }
         return advice;
+    }
+
+    /**
+     * A retry of a review pays the reviewers to read the same unchanged tree again: there is no
+     * writer to act on what they found. The findings go to the person.
+     */
+    private static DecisionAdvice reviewFindings(List<Map<String, Object>> findings) {
+        return new DecisionAdvice("abort", "This was a review: its " + findings.size()
+                + " finding(s) are the result, and no writer runs to fix them. Read them and decide.",
+                fixNote(findings), false, null);
     }
 
     private static DecisionAdvice preparation(String reason) {
@@ -99,8 +113,10 @@ public record DecisionAdvice(String option, String reason, String note, boolean 
                         fixNote(open), true, null);
             }
             if (gaps.size() == 1) {
-                return new DecisionAdvice("waive", "Only a gap in the agreed checks is open, not a defect in the product; accepting the gap.",
-                        "", true, gaps.get(0));
+                // Accepting a gap means nobody verifies that check: the person's call, even under trust.
+                return new DecisionAdvice("waive", "Only a gap in the agreed checks is open, not a defect in the product; "
+                        + "accepting it means that check goes unverified, so it is your decision.",
+                        "", false, gaps.get(0));
             }
             if (!gaps.isEmpty()) {
                 return new DecisionAdvice("waive", gaps.size() + " gaps in the agreed checks are open; pick which to accept.",

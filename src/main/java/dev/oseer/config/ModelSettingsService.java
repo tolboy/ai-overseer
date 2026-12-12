@@ -347,7 +347,7 @@ public final class ModelSettingsService {
                 String vendor = next.independenceVendor();
                 String role = next.role();
                 boolean hasCli = vendor != null && user.profiles().values().stream().anyMatch(other ->
-                        other.connectionRef() == null && other.verified() && role.equals(other.role())
+                        dev.oseer.execution.CliAutoSetup.usableCli(other, environment) && role.equals(other.role())
                                 && vendor.equals(other.independenceVendor()));
                 if (hasCli) throw new CoveredByCli();
             }

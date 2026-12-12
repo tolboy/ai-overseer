@@ -56,7 +56,14 @@ public final class DecisionAdviceTest implements Suite {
                 findings(Map.of("severity", "P1", "category", "contract_gap", "id", "g1", "message", "gap")));
         check.eq("a lone contract gap is accepted as a gap", "waive", gap.option());
         check.eq("naming the finding", "g1", gap.finding());
-        check.that("surely", gap.sure());
+        check.that("but accepting an unverified check stays the person's, even under trust", !gap.sure());
+
+        Map<String, Object> reviewed = new java.util.HashMap<>(findings(
+                Map.of("severity", "P1", "category", "product_defect", "message", "the light never turns green")));
+        reviewed.put("mode", "review");
+        DecisionAdvice reviewOnly = DecisionAdvice.recommend(decision(HumanDecision.Kind.FAILURE, "blocking_findings_remain"), reviewed);
+        check.that("a review's defects are not retried: no writer runs to fix them", !"retry".equals(reviewOnly.option()));
+        check.that("they wait for the person", !reviewOnly.sure());
 
         DecisionAdvice gaps = DecisionAdvice.recommend(decision(HumanDecision.Kind.FAILURE, "blocking_findings_remain"),
                 findings(Map.of("severity", "P1", "category", "contract_gap", "id", "g1", "message", "gap"),

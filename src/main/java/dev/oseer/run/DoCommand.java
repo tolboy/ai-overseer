@@ -255,6 +255,7 @@ public final class DoCommand {
         }
 
         try (var execution = WorktreeLease.acquire(root, runId)) {
+            TaskLoop.settleFinishedOrcaWorkers(root, user, processes, orcaGate);
             WorktreeLease.requireLocalDispatch(root);
             return runOwned(options, user, requested, root, placement, backend, taskId, runId,
                     isolateFrom, execution);
@@ -333,7 +334,9 @@ public final class DoCommand {
             } catch (Exception unreadable) {
                 // The preflight reports an unreadable contract under its own name.
             }
-            if (unrunnable != null) {
+            // A contract a person wrote or edited is not replaced: the preflight names the step
+            // that cannot run, and the person corrects it.
+            if (unrunnable != null && PlannerDrafts.unedited(root, taskId)) {
                 progress.line("prep  the existing contract's browser scenarios cannot run; planning again");
                 dispatchPlanner = true;
                 contractReplaced = true;
@@ -546,6 +549,8 @@ public final class DoCommand {
             // What a `replan` needs to plan again when the planner stopped before any contract.
             report.put("scope", scope);
             report.put("risk", risk);
+            // What a `replan` must keep: plan only, the limits, the reviewers and the models chosen.
+            report.put(PlanIntent.KEY, PlanIntent.of(options, user, override).toMap());
             if (!options.dryRun()) recordPreparationStop(root, user, taskId, runId, prepared, report);
             PreparationStopRecorder.attachCorpusVisibility(report, root, runId, user.home());
             return new PreparedPlan(null, null, null, null, null, 0,
@@ -716,6 +721,13 @@ public final class DoCommand {
                                     CallPlan preparationPlan, long preparationCap, Map<String, Object> planReview,
                                     Workspace card) {
         if (card != null) card.state(Workspace.State.WAITING_FOR_HUMAN);
+        if (dispatchPlanner && !options.dryRun()) {
+            try {
+                PlanSnapshot.record(root, runId, drafted.file());
+            } catch (java.io.IOException unwritable) {
+                LOG.debug("Could not keep the reviewed contract of " + runId, unwritable);
+            }
+        }
         Map<String, Object> report = new LinkedHashMap<>();
         report.put("ok", true);
         report.put("code", "drafted");

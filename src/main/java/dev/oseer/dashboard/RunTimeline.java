@@ -135,7 +135,7 @@ public final class RunTimeline {
             if ("no_summary".equals(state) && reserved != null && Boolean.TRUE.equals(reserved.get("prepared"))
                     && stepDirectories(runsRoot, runId).isEmpty()
                     && !steps.isEmpty() && steps.stream().allMatch(step -> "passed".equals(step.get("status")))) {
-                Map<String, Object> plan = plan(runsRoot, result.get("task_id"));
+                Map<String, Object> plan = plan(runsRoot, runId, result.get("task_id"));
                 if (plan != null) {
                     state = "plan_ready";
                     result.put("ok", true);
@@ -695,18 +695,25 @@ public final class RunTimeline {
      * working read "starting · 0 ms · No steps yet" for minutes.
      */
     /** The drafted contract of a plan-only run: goal, ordered subtasks, non-goals, and where it lives. */
-    private static Map<String, Object> plan(Path runsRoot, Object taskId) {
+    private static Map<String, Object> plan(Path runsRoot, String runId, Object taskId) {
         if (!(taskId instanceof String id) || !id.matches("[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}")) return null;
         Path checkout = runsRoot.getParent().getParent();
         Path file = checkout.resolve(".oseer/tasks").resolve(id + ".yaml");
+        // What this run's reviewer passed, not whatever a later replan or edit left on disk.
+        Path reviewed = dev.oseer.run.PlanSnapshot.of(runsRoot.resolve(runId));
+        Path shown = reviewed != null ? reviewed : file;
         try {
-            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > 256 * 1024) return null;
+            if (!Files.isRegularFile(shown, LinkOption.NOFOLLOW_LINKS) || Files.size(shown) > 256 * 1024) return null;
             dev.oseer.config.TaskSpec spec = dev.oseer.config.TaskSpec.parse(
-                    Files.readString(file, java.nio.charset.StandardCharsets.UTF_8), file.toString());
+                    Files.readString(shown, java.nio.charset.StandardCharsets.UTF_8), file.toString());
             Map<String, Object> plan = new LinkedHashMap<>();
             plan.put("task_id", id);
             plan.put("project", checkout.toString());
             plan.put("file", file.toString());
+            if (reviewed != null && dev.oseer.run.PlanSnapshot.changed(reviewed, file)) {
+                // Building now would build a different plan from the one shown as reviewed.
+                plan.put("changed_since_review", true);
+            }
             plan.put("goal", redact(spec.goal()));
             plan.put("non_goals", spec.nonGoals().stream().map(RunTimeline::redact).toList());
             List<Map<String, Object>> subtasks = new ArrayList<>();

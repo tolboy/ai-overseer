@@ -56,7 +56,8 @@ public final class DashboardCommand {
                 actions.add("launch_runs");
             }
             dashboard.start();
-            dashboard.refreshCatalogs();
+            // Read-only (--no-launcher) reads model lists and verifies or rewrites nothing.
+            dashboard.refreshCatalogs(!hasFlag(args, "--no-launcher"));
             CliOutput.json(Map.of("ok", true, "url", dashboard.url(), "project", project.toString(),
                     "read_only", false, "actions", actions));
             warnUnresolvedCredentials();

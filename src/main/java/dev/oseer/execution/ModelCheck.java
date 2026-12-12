@@ -556,6 +556,23 @@ public final class ModelCheck {
     public static StandbyReadiness standbyReadiness(Map<String, Object> checked, Policy policy,
                                                      Set<String> selected, Set<String> singleCallRoles,
                                                      Set<String> pinned) {
+        return standbyReadiness(checked, policy, selected, singleCallRoles, pinned, (role, from, to) -> false);
+    }
+
+    /** Whether the loop would really move a call of {@code role} from one profile to another. */
+    @FunctionalInterface
+    public interface Successors {
+        boolean admits(String role, String from, String to);
+    }
+
+    /**
+     * @param successors the dispatch rules for a quota switch: stage eligibility, independence
+     *                   from the writers, and the failover family rule. A profile that answered
+     *                   the check but that the loop would refuse to switch to covers nothing.
+     */
+    public static StandbyReadiness standbyReadiness(Map<String, Object> checked, Policy policy,
+                                                     Set<String> selected, Set<String> singleCallRoles,
+                                                     Set<String> pinned, Successors successors) {
         if (policy == null || !(checked.get("results") instanceof List<?> rows)) return null;
         var represented = checked.get("represented_profiles") instanceof Map<?, ?> groups ? groups : Map.of();
         Set<String> answered = new LinkedHashSet<>();
@@ -584,7 +601,8 @@ public final class ModelCheck {
                             && (!pinned.contains(profile) || "auto".equals(policy.onPinned()))
                             && !singleCallRoles.contains(spec.role())) {
                         String next = spec.profiles().stream()
-                                .filter(name -> !name.equals(profile) && answered.contains(name))
+                                .filter(name -> !name.equals(profile) && answered.contains(name)
+                                        && successors.admits(spec.role(), profile, name))
                                 .findFirst().orElse(null);
                         if (next != null) {
                             covered.add(Map.of("role", spec.role(), "profile", profile, "code", code, "fallback", next));

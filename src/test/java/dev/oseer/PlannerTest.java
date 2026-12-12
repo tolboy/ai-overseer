@@ -847,6 +847,13 @@ public final class PlannerTest implements Suite {
         check.that("replan writes a contract to plan over", Files.isRegularFile(project.resolve(".oseer/tasks/hello.yaml")));
         check.contains("from the recorded goal", Files.readString(project.resolve(".oseer/tasks/hello.yaml")), "goal:");
         Files.delete(project.resolve(".oseer/tasks/hello.yaml"));
+        // The redraft keeps the limits the person started with, not the defaults.
+        dev.oseer.cli.ContinuationCommand.draftForReplan(project, pending, new dev.oseer.run.PlanIntent(
+                true, null, 4L, 1.0, 0, dev.oseer.config.RunOverride.NONE));
+        var limited = dev.oseer.config.TaskSpec.parse(Files.readString(project.resolve(".oseer/tasks/hello.yaml")), "hello.yaml");
+        check.eq("a replan's draft keeps the call cap the run was started with", 4L, limited.budget().maxRoleRuns());
+        check.eq("and its spending limit", 1.0, limited.budget().maxCostUsd());
+        Files.delete(project.resolve(".oseer/tasks/hello.yaml"));
         String reservation = Files.readString(run.resolve("run.json"), StandardCharsets.UTF_8);
         check.contains("CallPlan still reserved the planner before that call",
                 reservation, "planner");
@@ -1688,6 +1695,10 @@ public final class PlannerTest implements Suite {
         HumanDecision pending = new ApprovalStore(project).read("prep-stop-1");
         check.eq("as a preparation decision, not a plain failure", "preparation",
                 pending.kind().jsonValue());
+        Map<String, Object> stopSummary = Json.parseObject(Files.readString(
+                project.resolve(".oseer/runs/prep-stop-1/task-run.json")));
+        check.that("the stop records that the run was plan-only",
+                stopSummary.get("intent") instanceof Map<?, ?> intent && Boolean.TRUE.equals(intent.get("draft_only")));
         check.eq("with replan|proceed|abort", List.of("replan", "proceed", "abort"),
                 pending.options());
         check.that("so retry is not offered", !pending.options().contains("retry"));
@@ -1709,6 +1720,12 @@ public final class PlannerTest implements Suite {
                 Boolean.TRUE.equals(started.get("preparation_replanned"))
                         || Files.isRegularFile(project.resolve(
                                 ".oseer/runs/" + started.get("run_id") + "/role-planner.json")));
+        check.eq("a plan-only run that replans still ends with the plan, whoever answered", "drafted",
+                started.get("reason"));
+        check.that("and no writer was dispatched", !Files.exists(project.resolve(
+                ".oseer/runs/" + started.get("run_id") + "--implement")));
+        check.that("the replanned plan is kept as it was reviewed", Files.isRegularFile(project.resolve(
+                ".oseer/runs/" + started.get("run_id") + "/" + dev.oseer.run.PlanSnapshot.FILE)));
         // proceed would have used prepare off; wrong continuation (retry) is not an option.
         HumanDecision proceedProbe = new ApprovalStore(project).createPreparationStop(
                 "prep-stop-probe", "hello", "plan_review_findings_remain",

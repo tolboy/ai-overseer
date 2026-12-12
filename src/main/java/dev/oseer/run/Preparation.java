@@ -134,7 +134,7 @@ public final class Preparation {
         this.progress = progress == null ? Progress.SILENT : progress;
     }
 
-    Preparation withDraftOptions(String mode, Long maxRoleRuns, Double maxCostUsd) {
+    public Preparation withDraftOptions(String mode, Long maxRoleRuns, Double maxCostUsd) {
         this.draftMode = mode;
         this.draftRoleRuns = maxRoleRuns;
         this.draftCostUsd = maxCostUsd;
@@ -261,7 +261,10 @@ public final class Preparation {
                        PlannerDraft.Access granted, boolean dryRun) throws Exception {
         try (var execution = dryRun ? WorktreeLease.preview() : WorktreeLease.acquire(root, runId)) {
             Objects.requireNonNull(execution);
-            if (!dryRun) WorktreeLease.requireLocalDispatch(root);
+            if (!dryRun) {
+                TaskLoop.settleFinishedOrcaWorkers(root, user, processes, true);
+                WorktreeLease.requireLocalDispatch(root);
+            }
             return runOwned(root, project, user, taskId, runId, goal, scope, risk, granted, dryRun);
         }
     }
@@ -362,8 +365,10 @@ public final class Preparation {
             // A browser contract the harness cannot run is no promise to keep: carried as the
             // person's block it replaced every redraft's scenarios, so a stopped plan's grammar
             // error survived each replan (live 2026-12-12). The planner writes them again.
+            // Only a planner's own untouched draft: a person's visual_qa (required, preview
+            // settings, scenarios that do run) is theirs, and a redraft could drop all of it.
             String unrunnable = scenarioProblem(root, taskId);
-            if (unrunnable != null) {
+            if (unrunnable != null && PlannerDrafts.unedited(root, taskId)) {
                 operatorBlocks = dev.oseer.config.PlannerDraft.withoutBlock(operatorBlocks, "visual_qa");
                 progress.line("      the existing browser scenarios cannot run; the planner writes them again");
             }
@@ -459,6 +464,7 @@ public final class Preparation {
                     String issue = TaskDraft.applyMode(written, draftMode);
                     if (issue == null) issue = TaskDraft.applyBudgets(written, draftRoleRuns, draftCostUsd);
                     if (issue != null) return fail(DRAFT_INVALID, issue, outcome, spent, reviewRounds);
+                    if (!dryRun) PlannerDrafts.record(root, runId, taskId, written.file());
                     progress.line("      compiled " + written.file());
                     // Browser scenarios the harness cannot run passed the plan review and made a
                     // "Plan ready" that the build's preflight refused (2026-12-12): the planner had

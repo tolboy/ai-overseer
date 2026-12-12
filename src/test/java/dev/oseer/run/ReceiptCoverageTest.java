@@ -324,6 +324,17 @@ public final class ReceiptCoverageTest implements Suite {
                         "baseline_ok", true,
                         "baseline_commands", java.util.List.of("  dotnet test --filter \"Name=Foo  Bar\"  ")), true) != null);
 
+        // A DNS failure is not the sandbox's missing desktop, whatever its error number.
+        dev.oseer.role.RoleRunner.Outcome dnsBlocked = new dev.oseer.role.RoleRunner.Outcome(
+                false, "role_reported_blocked", "implementer", "impl", "implvendor",
+                java.util.Map.of(), null,
+                java.util.Map.of("blocked_account", java.util.Map.of(
+                        "summary", "curl error 6: Could not resolve host",
+                        "commands_run", java.util.List.of("npm test (exit 1): curl error 6: Could not resolve host"))));
+        check.eq("curl error 6 stays a blocked writer, not a desktop block", null,
+                HostDesktopBlock.classify(dnsBlocked, java.util.Map.of(
+                        "baseline_ok", true, "baseline_commands", java.util.List.of("npm test")), true));
+
         // RoleContract legacy continuation fixture: a prior run written with pre-upgrade mistral
         // vendor spelling and legacy connection fingerprint must still reuse its review verdict.
         java.nio.file.Path legacyHome = java.nio.file.Files.createTempDirectory("oseer-rc-mistral-home-");

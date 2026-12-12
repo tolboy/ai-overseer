@@ -17,7 +17,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Selects successors after quota, a failed dispatch, or an incomplete artifact. */
-final class RoleFailoverPolicy {
+public final class RoleFailoverPolicy {
     private static final Pattern RETRY_AFTER = Pattern.compile(
             "(?i)retry[- ]after:?\\s*(\\d{1,4})\\s*(s|sec|seconds?)?\\b");
     private static final Duration MAX_RATE_LIMIT_PAUSE = Duration.ofMinutes(15);
@@ -163,6 +163,11 @@ final class RoleFailoverPolicy {
      * A grok/codex/claude/gemini subscription CLI must not be moved onto a paid API serving that
      * same family. Cross-family (grok CLI to a DeepSeek API) is a different rule: the pin.
      */
+    /** Whether the family rule lets a call that {@code from} could not make move to {@code to}. */
+    public static boolean admitsSwitch(Policy policy, Profile from, Profile to) {
+        return admitsFamily(policy, from, to, new ArrayList<>());
+    }
+
     private static boolean admitsFamily(Policy policy, Profile from, Profile to,
                                         List<BlockedSwitch> blocked) {
         if (from == null || to == null || policy == null) return true;
