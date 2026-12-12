@@ -10,6 +10,8 @@ import dev.oseer.ledger.ProjectIdentity;
 import dev.oseer.ledger.RunReport;
 import dev.oseer.process.ProcessRunner;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -64,10 +66,28 @@ final class InspectionCommands {
         Path root = new ConfigLoader().findProjectRoot(Path.of("."));
         String runId = args.length > 1 && !args[1].startsWith("--") ? args[1] : null;
         if (runId == null) throw new IllegalArgumentException("report requires a run id");
-        Map<String, Object> report = new RunReport().of(root, runId);
+        Map<String, Object> report = new RunReport().of(runHome(root, runId), runId);
         if (hasFlag(args, "--text")) System.out.print(RunReport.render(report));
         else CliOutput.json(report);
         return 0;
+    }
+
+    /**
+     * The checkout whose {@code .oseer/runs} holds the run. {@code oseer do} runs in a worktree,
+     * so from the project root {@code oseer report <run>} used to answer "no run" for a run that
+     * plainly exists; the other worktrees of the same repository are searched next.
+     */
+    static Path runHome(Path root, String runId) {
+        if (!runId.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) return root;
+        if (Files.isDirectory(root.resolve(".oseer/runs").resolve(runId))) return root;
+        try {
+            for (Path worktree : new dev.oseer.approval.StatusCommand(new ProcessRunner()).worktrees(root)) {
+                if (Files.isDirectory(worktree.resolve(".oseer/runs").resolve(runId))) return worktree;
+            }
+        } catch (IOException | InterruptedException unlisted) {
+            if (unlisted instanceof InterruptedException) Thread.currentThread().interrupt();
+        }
+        return root;
     }
 
     /**

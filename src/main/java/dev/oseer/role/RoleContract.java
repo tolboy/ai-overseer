@@ -166,9 +166,9 @@ public final class RoleContract {
         if (profile == null) {
             return "profile '" + name + "', which filled it, no longer exists";
         }
-        if (overlay.problem(current.name(), profile, user.profiles()) != null)
+        if (overlay.problem(current.name(), profile, user.profiles(), user) != null)
             return "the run overlay can no longer be delivered";
-        profile = overlay.adapt(current.name(), profile, user.profiles());
+        profile = overlay.adapt(current.name(), profile, user.profiles(), user);
         // The stage's role may have changed under a stable name. The recorded profile fills
         // exactly one role, so a profile that cannot fill the current role is proof on its own
         // that the earlier verdict is a verdict about a different job.
@@ -189,6 +189,18 @@ public final class RoleContract {
                 before = LEGACY_API_CONTEXT;
             }
             if (java.util.Objects.equals(normalise(before), normalise(after))) continue;
+            // Pre-upgrade receipts may record a legacy developer alias (e.g. mistral vs
+            // mistralai) and its matching verification fingerprint. Reuse canonical vendor
+            // equality and the legacy fingerprint matcher so unchanged reviewers keep reuse.
+            if (("vendor".equals(key) || "model_vendor".equals(key))
+                    && before instanceof String prev && after instanceof String curr
+                    && java.util.Objects.equals(Profile.canonicalVendor(prev), Profile.canonicalVendor(curr))) {
+                continue;
+            }
+            if ("api_connection_fingerprint".equals(key)
+                    && before instanceof String stamped && profile.matchesVerificationFingerprint(stamped)) {
+                continue;
+            }
             return key + " changed from " + describe(before) + " to " + describe(after);
         }
         return null;

@@ -29,8 +29,35 @@ final class WorkflowChecks {
 
     StageOutcome machineGates(Workflow.Stage stage, int attempt) throws Exception {
         String id = StageIds.stageRunId(evidence.runId(), plan.workflow(), stage, attempt);
-        return GateStage.runGates(gates, plan.loaded(), id, attempt, plan.dryRun(), evidence.steps(),
-                baseline.contractSnapshot(), baseline.diffBaseCommit());
+        StageOutcome outcome = GateStage.runGates(gates, plan.loaded(), id, attempt, plan.dryRun(),
+                evidence.steps(), baseline.contractSnapshot(), baseline.diffBaseCommit());
+        // A later repair can change the tree after this receipt. The fingerprint says which
+        // tree passed, so a kept-writer success cannot reuse a receipt from an earlier one.
+        if (outcome instanceof StageOutcome.Gate gate && !evidence.steps().isEmpty()) {
+            Map<String, Object> step = evidence.steps().getLast();
+            Map<String, Object> data = gate.outcome().data() == null ? Map.of() : gate.outcome().data();
+            Object before = data.get("source_fingerprint_before");
+            Object after = data.get("source_fingerprint_after");
+            if (before instanceof String verified && after instanceof String live) {
+                // The receipt is the tree the commands started on and finished on. A rewrite in
+                // between is not a passing gate, even if the runner reported ok. A missing pair
+                // is not filled in from the live tree: a kept-tree receipt has to carry its own.
+                if (verified.equals(live) && gate.outcome().ok()) {
+                    step.put("candidate_fingerprint", verified);
+                } else if (!verified.equals(live)) {
+                    step.put("ok", false);
+                    step.put("code", "acceptance_mutated_source");
+                    if (gate.outcome().ok()) {
+                        Map<String, Object> failed = new LinkedHashMap<>(data);
+                        failed.put("ok", false);
+                        failed.put("code", "acceptance_mutated_source");
+                        return new StageOutcome.Gate(new GateRunner.Outcome(false,
+                                "acceptance_mutated_source", gate.outcome().report(), failed));
+                    }
+                }
+            }
+        }
+        return outcome;
     }
 
     StageOutcome browserHarness(Workflow.Stage stage, int attempt) throws Exception {

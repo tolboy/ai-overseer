@@ -140,8 +140,9 @@ public final class ModelCatalogLifecycleTest implements Suite {
         check.eq("Codex query does not promise upstream cache freshness","unknown",catalog.get("freshness"));
         check.eq("Codex query date is marked as observation","metadata_query",catalog.get("timestamp_source"));
         check.eq("new model appears without selecting it",false,model(card,"gpt-next").get("configured"));
-        check.eq("metadata id uses the wire model slug","listed",model(card,"gpt-next").get("catalog_status"));
-        check.eq("never listed manual model is distinct from removed","missing",model(card,"gpt-manual").get("catalog_status"));
+        check.eq("CLI metadata does not claim a live listing","unknown",model(card,"gpt-next").get("catalog_status"));
+        check.eq("a manual model missing from CLI metadata stays advisory","unknown",model(card,"gpt-manual").get("catalog_status"));
+        check.that("CLI metadata is not a live refresh",!Boolean.TRUE.equals(catalog.get("refreshed_live")));
         String persisted=Files.readString(home.resolve("vendors/cli-provider-openai-catalog.json"));
         check.that("raw CLI metadata is not retained",!persisted.contains("never-save")&&!persisted.contains("gpt-metadata-id")&&!persisted.contains("hidden"));
         writeCliCache(source,Instant.now().toString());

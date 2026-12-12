@@ -33,14 +33,19 @@ final class DashboardState {
     private DashboardState() {}
 
     static Map<String, Object> snapshot(Path project, UserConfig user) throws IOException {
+        return snapshot(project, user, config -> CredentialAudit.unresolved(config, new CredentialResolver()));
+    }
+
+    static Map<String, Object> snapshot(Path project, UserConfig user,
+                                        java.util.function.Function<UserConfig, List<Map<String, Object>>> credentialWarnings)
+            throws IOException {
         Map<String, Object> state = new LinkedHashMap<>();
         state.put("project", project.toAbsolutePath().normalize().toString());
         state.put("config_home", user.home().toString());
         state.put("observed_at", Instant.now().toString());
         state.put("problems", user.problems());
         try {
-            state.put("credential_warnings", CredentialAudit.unresolved(
-                    user, new CredentialResolver()));
+            state.put("credential_warnings", credentialWarnings.apply(user));
         } catch (RuntimeException unreadable) {
             state.put("credential_warnings", List.of());
         }
@@ -73,7 +78,7 @@ final class DashboardState {
             row.put("created_at", decision.get("created_at"));
             row.put("expires_at", decision.get("expires_at"));
             row.put("page_open", run.get("run_id") instanceof String id
-                    && DecisionPage.liveLease(project, id) != null);
+                    && DecisionPage.liveLease(locateRunRoot(project, id), id) != null);
             pendingDecisions.add(row);
         }
         pendingDecisions.sort(Comparator.comparing(row -> String.valueOf(row.get("created_at"))));
@@ -172,6 +177,8 @@ final class DashboardState {
                     row.put("model", profile.model()); row.put("effort", profile.effort());
                     row.put("runner", profile.runner()); row.put("verified", profile.verified());
                     row.put("read_only", profile.readOnly());
+                    String rejected = dev.oseer.role.RoleResolver.pinRejection(profile, stage.role());
+                    if (rejected != null) row.put("rejected", rejected);
                 }
                 plan.add(row);
             }
@@ -187,17 +194,20 @@ final class DashboardState {
         List<Map<String, Object>> runRows = new ArrayList<>();
         List<Map<String, Object>> openRuns = new ArrayList<>();
         long dryRunsHidden = 0L;
-        Path runs = project.toAbsolutePath().normalize().resolve(".oseer/runs");
-        // Never follow project-controlled links out of the evidence directory.
-        if (Files.isDirectory(runs, LinkOption.NOFOLLOW_LINKS)
-                && runs.toRealPath().startsWith(project.toRealPath())) {
+        Set<String> seenRunIds = new HashSet<>();
+        for (Path checkout : worktreeRoots(project)) {
+            Path runs = checkout.toAbsolutePath().normalize().resolve(".oseer/runs");
+            // Never follow project-controlled links out of the evidence directory.
+            if (!Files.isDirectory(runs, LinkOption.NOFOLLOW_LINKS)
+                    || !runs.toRealPath().startsWith(checkout.toRealPath())) continue;
             Path runsRoot = runs.toRealPath();
             try (var directories = Files.list(runs)) {
                 for (Path directory : directories.filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)).toList()) {
                     if (!directory.toRealPath().startsWith(runsRoot)) continue;
                     Path summaryFile = directory.resolve("task-run.json");
                     String directoryName = directory.getFileName().toString();
-                    if (!Files.exists(summaryFile, LinkOption.NOFOLLOW_LINKS)
+                    boolean isNew = seenRunIds.add(directoryName);
+                    if (isNew && !Files.exists(summaryFile, LinkOption.NOFOLLOW_LINKS)
                             && Files.isRegularFile(directory.resolve("run.json"), LinkOption.NOFOLLOW_LINKS)) {
                         // Reserved and not summarised: still going, or stopped before it wrote
                         // a result. The timeline tells which from its live role views.
@@ -215,7 +225,7 @@ final class DashboardState {
                             }
                         } catch (RuntimeException | IOException invalid) { /* an unreadable reservation is not a run */ }
                     }
-                    if (Files.isRegularFile(summaryFile, LinkOption.NOFOLLOW_LINKS)) {
+                    if (isNew && Files.isRegularFile(summaryFile, LinkOption.NOFOLLOW_LINKS)) {
                         try {
                             if (Files.size(summaryFile) <= MAX_REPORT_BYTES
                                     && summaryFile.toRealPath().startsWith(runsRoot)) {
@@ -225,19 +235,63 @@ final class DashboardState {
                             }
                         } catch (RuntimeException | IOException invalid) { /* incomplete projection is not a result */ }
                     }
-                    try (var files = Files.list(directory)) {
-                        for (Path file : files.filter(p -> p.getFileName().toString().startsWith("view-")
-                                && p.toString().endsWith(".json") && Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)).toList()) {
-                            if (Files.size(file) > MAX_ATTEMPT_BYTES) continue;
-                            if (!file.toRealPath().startsWith(runsRoot)) continue;
-                            try { attempts.add(attemptView(Json.parseObject(Files.readString(file)))); }
-                            catch (RuntimeException | IOException invalid) { /* incomplete projection is not a result */ }
+                    if (isNew) {
+                        try (var files = Files.list(directory)) {
+                            for (Path file : files.filter(p -> p.getFileName().toString().startsWith("view-")
+                                    && p.toString().endsWith(".json") && Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)).toList()) {
+                                if (Files.size(file) > MAX_ATTEMPT_BYTES) continue;
+                                if (!file.toRealPath().startsWith(runsRoot)) continue;
+                                try { attempts.add(attemptView(Json.parseObject(Files.readString(file)))); }
+                                catch (RuntimeException | IOException invalid) { /* incomplete projection is not a result */ }
+                            }
                         }
                     }
                 }
             }
         }
         return new RunEvidence(attempts, runRows, openRuns, dryRunsHidden);
+    }
+
+    /**
+     * The project checkout itself followed by any linked git worktrees (read directly from
+     * {@code .git/worktrees/<name>/gitdir} without spawning a child process).
+     */
+    static List<Path> worktreeRoots(Path project) {
+        Path normalized = project.toAbsolutePath().normalize();
+        List<Path> roots = new ArrayList<>();
+        roots.add(normalized);
+        Path gitWorktrees = normalized.resolve(".git/worktrees");
+        if (!Files.isDirectory(gitWorktrees, LinkOption.NOFOLLOW_LINKS)) return roots;
+        Set<Path> seen = new HashSet<>();
+        seen.add(normalized);
+        try (var entries = Files.list(gitWorktrees)) {
+            for (Path entry : entries.filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)).toList()) {
+                Path gitdir = entry.resolve("gitdir");
+                if (!Files.isRegularFile(gitdir, LinkOption.NOFOLLOW_LINKS)) continue;
+                try {
+                    String raw = Files.readString(gitdir).strip();
+                    if (raw.isEmpty()) continue;
+                    Path dotGit = entry.resolve(raw).toAbsolutePath().normalize();
+                    Path root = dotGit.getParent();
+                    if (root != null && Files.isRegularFile(dotGit, LinkOption.NOFOLLOW_LINKS)
+                            && Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) && seen.add(root)) {
+                        roots.add(root);
+                    }
+                } catch (IOException | RuntimeException ignored) { /* prunable or invalid worktree pointer */ }
+            }
+        } catch (IOException ignored) { /* unreadable .git/worktrees */ }
+        return roots;
+    }
+
+    /** Returns the project or linked worktree checkout holding {@code .oseer/runs/<runId>}, or {@code project}. */
+    static Path locateRunRoot(Path project, String runId) {
+        if (runId == null || !RunTimeline.RUN_ID.matcher(runId).matches()) return project;
+        for (Path root : worktreeRoots(project)) {
+            if (Files.isDirectory(root.resolve(".oseer/runs").resolve(runId), LinkOption.NOFOLLOW_LINKS)) {
+                return root;
+            }
+        }
+        return project;
     }
 
     private static Map<String, Object> runView(Map<String, Object> source, Path summaryFile, Path directory,

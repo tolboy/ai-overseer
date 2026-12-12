@@ -64,6 +64,29 @@ final class WorkflowPreview {
     static List<Map<String, Object>> cast(Path root, Workflow workflow, UserConfig user,
                                            TaskSpec.ResolvedTask task, boolean reviewByRisk,
                                            RoleRunner roles, RunOverride overlay) {
+        boolean routingAvailable = !task.budget().strictCostCap() && modelSelectionEnabled(user);
+        return cast(root, workflow, user, task, reviewByRisk, roles, overlay, routingAvailable);
+    }
+
+    static List<Map<String, Object>> cast(Path root, Workflow workflow, UserConfig user,
+                                           TaskSpec.ResolvedTask task, boolean reviewByRisk,
+                                           RoleRunner roles, RunOverride overlay,
+                                           boolean routingAvailable) {
+        List<Map<String, Object>> rows = castRows(root, workflow, user, task, reviewByRisk,
+                roles, overlay, null);
+        if (!readerUnresolved(rows, workflow, task) || !routingAvailable) return rows;
+        Map<String, String> assignment = WorkflowAdmission.routableAssignment(
+                root, workflow, user, task, reviewByRisk, roles, overlay);
+        // The default peek left a reader empty. Show the writer pairing live routing can
+        // still admit, so a routable pin is not reported as an unresolved selection.
+        return assignment == null ? rows : castRows(root, workflow, user, task, reviewByRisk,
+                roles, overlay, assignment);
+    }
+
+    private static List<Map<String, Object>> castRows(Path root, Workflow workflow, UserConfig user,
+                                                       TaskSpec.ResolvedTask task, boolean reviewByRisk,
+                                                       RoleRunner roles, RunOverride overlay,
+                                                       Map<String, String> forcedWriters) {
         List<Map<String, Object>> rows = new ArrayList<>();
         RoleResolver.Writers written = initialPreviewWriters(task);
         for (Workflow.Stage stage : workflow.stages()) {
@@ -72,9 +95,8 @@ final class WorkflowPreview {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("stage", stage.name());
             row.put("role", stage.role());
-            Profile chosen = roles.peek(root, user, stage.name(), stage.role(),
-                    judgesCandidate(stage, task) ? written : RoleResolver.Writers.NONE,
-                    workflow.rotationPositionOf(stage));
+            Profile chosen = previewChoice(root, user, workflow, stage, task, roles, overlay,
+                    judgesCandidate(stage, task) ? written : RoleResolver.Writers.NONE, forcedWriters);
             if (chosen == null) {
                 row.put("profile", null);
                 Map<String, String> why = roles.explainFill(user, stage.name(), stage.role(),
@@ -82,7 +104,8 @@ final class WorkflowPreview {
                         workflow.rotationPositionOf(stage));
                 row.put("unresolved", why == null ? Map.of() : why);
             } else {
-                projectProfile(row, chosen);
+                Profile effective = overlay.adapt(stage.name(), chosen, user.profiles(), user);
+                projectProfile(row, effective);
                 putFallbacks(row, user, stage.role(), chosen.name());
                 // Named by the overlay is not the same as changed by it. A refused overlay
                 // is about to stop the run, and a row that still said "this run only" would
@@ -91,7 +114,7 @@ final class WorkflowPreview {
                     row.put("from_overlay",
                             overlay.problem(stage.name(), chosen, user.profiles(), user) == null);
                 }
-                written = withPreviewWriter(written, chosen);
+                written = withPreviewWriter(written, effective == null ? chosen : effective);
             }
             if (stage.fixWith() != null && !task.reviewOnly()
                     && ("fix".equals(stage.onFail()) || "fix".equals(stage.onFindings()))) {
@@ -133,6 +156,19 @@ final class WorkflowPreview {
     }
 
     private static List<Map<String, Object>> dispatchPreview(Path root, UserConfig user, Roster roster) {
+        List<Map<String, Object>> rows = dispatchRows(root, user, roster, null);
+        boolean routingAvailable = !roster.task().budget().strictCostCap() && modelSelectionEnabled(user);
+        if (!readerUnresolved(rows, roster.workflow(), roster.task()) || !routingAvailable) {
+            return rows;
+        }
+        Map<String, String> assignment = WorkflowAdmission.routableAssignment(
+                root, roster.workflow(), user, roster.task(), roster.reviewByRisk(),
+                roster.roles(), roster.overlay());
+        return assignment == null ? rows : dispatchRows(root, user, roster, assignment);
+    }
+
+    private static List<Map<String, Object>> dispatchRows(Path root, UserConfig user, Roster roster,
+                                                           Map<String, String> forcedWriters) {
         var task = roster.task();
         var workflow = roster.workflow();
         var overlay = roster.overlay();
@@ -151,16 +187,17 @@ final class WorkflowPreview {
                 continue;
             }
             RoleResolver.Writers judgedBy = judgesCandidate(stage, task) ? written : RoleResolver.Writers.NONE;
-            int position = workflow.rotationPositionOf(stage);
-            Profile chosen = roles.peek(root, user, stage.name(), stage.role(),
-                    judgedBy, position);
+            Profile chosen = previewChoice(root, user, workflow, stage, task, roles, overlay,
+                    judgedBy, forcedWriters);
             if (chosen == null) {
                 row.put("profile", null);
-                Map<String, String> why = roles.explainFill(user, stage.name(), stage.role(), judgedBy, position);
+                Map<String, String> why = roles.explainFill(user, stage.name(), stage.role(), judgedBy,
+                        workflow.rotationPositionOf(stage));
                 row.put("unresolved", why == null ? Map.of() : why);
                 continue;
             }
-            projectProfile(row, chosen);
+            Profile effective = overlay.adapt(stage.name(), chosen, user.profiles(), user);
+            projectProfile(row, effective);
             putFallbacks(row, user, stage.role(), chosen.name());
             if (judgedBy != RoleResolver.Writers.NONE) {
                 row.put("judged_against", judgedBy.profiles().stream().sorted().toList());
@@ -173,7 +210,7 @@ final class WorkflowPreview {
                     row.put("message", problem);
                 }
             }
-            written = withPreviewWriter(written, chosen);
+            written = withPreviewWriter(written, effective == null ? chosen : effective);
         }
         return rows;
     }
@@ -208,8 +245,10 @@ final class WorkflowPreview {
         if (gap != null) problems.add(gap);
         gap = toolingGap(root, workflow, user, task, reviewByRisk, roles);
         if (gap != null) problems.add(gap);
-        gap = readerGap(root, workflow, user, task, reviewByRisk, roles);
-        if (gap != null) {
+        gap = readerGap(root, workflow, user, task, reviewByRisk, roles, overlay);
+        boolean routingAvailable = !task.budget().strictCostCap() && modelSelectionEnabled(user);
+        if (gap != null && !(routingAvailable && WorkflowAdmission.routingCanResolveReaderGap(
+                root, workflow, user, task, reviewByRisk, roles, overlay))) {
             gap = new LinkedHashMap<>(gap);
             gap.put("code", "independent_review_unavailable");
             problems.add(gap);
@@ -269,6 +308,163 @@ final class WorkflowPreview {
         row.put("on_vendor_failure", user.policy().vendorFailureModeFor(role));
     }
 
+
+    /**
+     * Each role stage of the policy workflow with the profile, model and effort it would
+     * dispatch before any contract exists: the operator's pin, else the first verified
+     * profile of the role, after this run's overlay. Routing never overrides an operator
+     * choice (the overlay merges last), so for a pinned stage this is what runs unless a
+     * vendor fails over.
+     */
+    public static List<Map<String, Object>> overlayCast(UserConfig user, RunOverride overlay) {
+        return overlayCast(user, overlay, null, null, null, false);
+    }
+
+    /**
+     * The new-goal cast. {@code risk}, {@code reviewOnly} and {@code visualRequired} are the
+     * draft inputs already known; null means that input is not determined yet, so a condition
+     * that needs it is not skipped. A pin for the wrong role is refused only when the stage
+     * will actually run.
+     */
+    public static List<Map<String, Object>> overlayCast(UserConfig user, RunOverride overlay,
+                                                         String risk, Boolean reviewOnly,
+                                                         Boolean visualRequired) {
+        return overlayCast(user, overlay, risk, reviewOnly, visualRequired, true);
+    }
+
+    private static List<Map<String, Object>> overlayCast(UserConfig user, RunOverride overlay,
+                                                          String risk, Boolean reviewOnly,
+                                                          Boolean visualRequired, boolean emitSkips) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        if (user == null || user.policy() == null || user.policy().workflow() == null) return rows;
+        if (overlay == null) overlay = RunOverride.NONE;
+        for (Workflow.Stage stage : user.policy().workflow().stages()) {
+            if (stage.kind() != Workflow.Kind.ROLE) continue;
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("stage", stage.name());
+            row.put("role", stage.role());
+            if (emitSkips) {
+                String skip = determinedSkip(stage, user, risk, reviewOnly, visualRequired);
+                if (skip != null) {
+                    row.put("skipped", true);
+                    row.put("reason", skip);
+                    rows.add(row);
+                    continue;
+                }
+            }
+            String pinned = overlay.pinnedProfile(stage.name());
+            Profile chosen = pinned == null ? null : user.profiles().get(pinned);
+            var spec = user.policy().roles().get(stage.role());
+            String rejection = null;
+            if (pinned != null && chosen != null) {
+                rejection = RoleResolver.pinRejection(chosen, stage.role());
+                // A wrong role or a writable judge cannot show a dispatch. Other static
+                // rejections (unverified profile, missing vision, disabled connection,
+                // unsupported effort) keep model and effort visible while staying unresolved.
+                if ("role_mismatch".equals(rejection) || RoleResolver.JUDGE_NOT_READ_ONLY.equals(rejection)) {
+                    row.put("profile", pinned);
+                    row.put("unresolved", rejection);
+                    row.put("refused", rejection);
+                    rows.add(row);
+                    continue;
+                }
+            }
+            if (chosen == null && pinned == null && spec != null) {
+                for (String name : spec.profiles()) {
+                    Profile candidate = user.profiles().get(name);
+                    if (candidate != null && RoleResolver.pinRejection(candidate, stage.role()) == null) {
+                        chosen = candidate;
+                        break;
+                    }
+                }
+            }
+            if (chosen == null) {
+                row.put("profile", pinned);
+                row.put("unresolved", pinned == null ? "no verified profile" : "unknown profile");
+                rows.add(row);
+                continue;
+            }
+            projectProfile(row, overlay.adapt(stage.name(), chosen, user.profiles(), user));
+            if (rejection != null) row.put("unresolved", rejection);
+            if (overlay.stages().contains(stage.name())) {
+                String problem = overlay.problem(stage.name(), chosen, user.profiles(), user);
+                row.put("from_overlay", problem == null);
+                if (problem != null) {
+                    row.put("refused", "run_override_undeliverable");
+                    row.put("message", problem);
+                }
+            }
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    /**
+     * A skip the draft inputs already prove, or null when the stage might still run.
+     * A condition the draft has already falsified wins over a missing role: the stage
+     * will not run, and that is the reason the cast should name.
+     */
+    private static String determinedSkip(Workflow.Stage stage, UserConfig user, String risk,
+                                          Boolean reviewOnly, Boolean visualRequired) {
+        for (String condition : stage.when()) {
+            Boolean holds = draftHolds(condition, user, risk, reviewOnly, visualRequired);
+            if (Boolean.FALSE.equals(holds)) return "condition_not_met:" + condition;
+        }
+        if (stage.kind() == Workflow.Kind.ROLE) {
+            boolean configured = user.policy() != null && user.policy().roles().containsKey(stage.role());
+            if (!configured) return "role_not_configured";
+        }
+        return null;
+    }
+
+    private static Boolean draftHolds(String condition, UserConfig user, String risk,
+                                       Boolean reviewOnly, Boolean visualRequired) {
+        return switch (condition) {
+            case "always" -> Boolean.TRUE;
+            case "review_required" -> {
+                if (Boolean.TRUE.equals(reviewOnly)) yield Boolean.TRUE;
+                boolean byRisk = risk != null && user.policy() != null && user.policy().reviewRequired(risk);
+                if (byRisk) yield Boolean.TRUE;
+                if (Boolean.FALSE.equals(reviewOnly) && risk != null) yield Boolean.FALSE;
+                yield null;
+            }
+            case "visual_qa_required" -> visualRequired;
+            case "risk_low" -> risk == null ? null : "low".equals(risk);
+            case "risk_medium" -> risk == null ? null : "medium".equals(risk);
+            case "risk_high" -> risk == null ? null : "high".equals(risk);
+            default -> Boolean.TRUE;
+        };
+    }
+
+    /**
+     * The profile this preview row would dispatch. A routable assignment forces the writer
+     * it found; readers still go through peek so a pin and the writer set both apply.
+     */
+    private static Profile previewChoice(Path root, UserConfig user, Workflow workflow,
+                                          Workflow.Stage stage, TaskSpec.ResolvedTask task,
+                                          RoleRunner roles, RunOverride overlay,
+                                          RoleResolver.Writers judgedBy,
+                                          Map<String, String> forcedWriters) {
+        if (forcedWriters != null && !judgesCandidate(stage, task)) {
+            String name = forcedWriters.get(stage.name());
+            Profile named = name == null ? null : user.profiles().get(name);
+            if (named != null) return overlay.adapt(stage.name(), named, user.profiles(), user);
+        }
+        return roles.peek(root, user, stage.name(), stage.role(), judgedBy,
+                workflow.rotationPositionOf(stage));
+    }
+
+    private static boolean readerUnresolved(List<Map<String, Object>> rows, Workflow workflow,
+                                            TaskSpec.ResolvedTask task) {
+        for (Map<String, Object> row : rows) {
+            if (row.get("unresolved") == null || Boolean.TRUE.equals(row.get("skipped"))) continue;
+            String stageName = String.valueOf(row.get("stage"));
+            for (Workflow.Stage stage : workflow.stages()) {
+                if (stage.name().equals(stageName) && judgesCandidate(stage, task)) return true;
+            }
+        }
+        return false;
+    }
 
     private static void projectProfile(Map<String, Object> row, Profile chosen) {
         row.put("profile", chosen.name());

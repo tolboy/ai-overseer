@@ -48,6 +48,15 @@ final class StepRecord {
             if (attempts instanceof List<?> list && !list.isEmpty()) {
                 entry.put("vendor_attempts", attempts);
             }
+            if (Boolean.TRUE.equals(step.details().get("developer_unproven"))) {
+                entry.put("developer_unproven", true);
+            }
+            if (step.details().get("model_requested") instanceof String mr && !mr.isBlank()) {
+                entry.put("model_requested", mr);
+            }
+            if (step.details().get("model") instanceof String m && !m.isBlank()) {
+                entry.put("model", m);
+            }
             if (step.details().get("failover_pending") != null) {
                 entry.put("failover_pending", step.details().get("failover_pending"));
             }

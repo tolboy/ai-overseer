@@ -133,7 +133,16 @@ public final class ApprovalCommand {
             // Acceptance, and a waiver of a contract gap, are valid only for the exact
             // candidate the human inspected. Reject, abort and retry remain available when
             // the tree moved, because they grant no land.
-            if (("accept".equals(choice) || "waive".equals(choice))
+            // advance-to-gates keeps the writer's tree as the gates will read it, so it too is
+            // valid only for the tree the person saw; a tree with no fingerprint is refused.
+            boolean keepsTree = HumanDecision.ADVANCE_TO_GATES.equals(choice);
+            if (keepsTree && (pending.candidateFingerprint() == null
+                    || pending.candidateFingerprint().isBlank())) {
+                throw new ApprovalException("candidate_unverifiable",
+                        "the stop recorded no worktree fingerprint, so the writer's tree cannot be "
+                                + "kept as seen; answer retry or abort");
+            }
+            if (("accept".equals(choice) || "waive".equals(choice) || keepsTree)
                     && pending.candidateFingerprint() != null) {
                 Path summaryPath = Path.of(pending.summaryPath());
                 if (!summaryPath.isAbsolute()) summaryPath = root.resolve(summaryPath);
@@ -214,7 +223,8 @@ public final class ApprovalCommand {
             result.putAll(decisionLedger.corpusVisibility());
             result.put("lands", false);
             if ("advance".equals(choice) || "apply".equals(choice)
-                    || "replan".equals(choice) || "proceed".equals(choice)) {
+                    || "replan".equals(choice) || "proceed".equals(choice)
+                    || HumanDecision.ADVANCE_TO_GATES.equals(choice)) {
                 Map<String, Object> started = startAdvance(root, resolved, args, env, waiterObserved);
                 result.put("next_run", started);
                 if (Boolean.TRUE.equals(started.get("waiter"))) {

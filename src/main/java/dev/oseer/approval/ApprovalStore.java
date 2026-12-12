@@ -145,7 +145,7 @@ public final class ApprovalStore {
                     HumanDecision.State.PENDING,
                     kind,
                     reason,
-                    kind.options(),
+                    kind.optionsFor(reason),
                     now,
                     now,
                     portablePath(summaryPath),

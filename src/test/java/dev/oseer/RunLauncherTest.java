@@ -52,8 +52,14 @@ public final class RunLauncherTest implements Suite {
                 esac
                 exit 0
             fi
+            case "$*" in *wouldstop*) echo '{"ok":true,"reason":"done","would_stop":"the plan would stop before any vendor","cast":[{"stage":"review","profile":"other","unresolved":"missing"}]}'; exit 0;; esac
+            case "$*" in *routingwarn*) echo '{"ok":true,"reason":"done","routing_warning":"independent_review_unavailable","resolution":"live routing can pick another vendor","cast":[{"stage":"review","profile":"codex-review","model":"sonnet"}]}'; exit 0;; esac
+            case "$*" in *unresolved*) echo '{"ok":true,"reason":"done","cast":[{"stage":"review","profile":"codex-review","unresolved":"the profile is missing"},{"stage":"implement","effort":"high"}]}'; exit 0;; esac
+            case "$*" in *bothbad*) echo '{"ok":true,"reason":"done","cast":[{"stage":"review","unresolved":"the profile is missing"},{"stage":"implement","profile":"codex-implement","model":"opus"}]}'; exit 0;; esac
             echo "home $OSEER_CONFIG_HOME" >&2
-            echo '{"ok":true,"reason":"done","run_id":"'$rid'"}'
+            # The preview refuses a selected stage the dry run does not account for.
+            # This stub honours the use and effort the launcher test sends.
+            echo '{"ok":true,"reason":"done","run_id":"'$rid'","cast":[{"stage":"review","profile":"codex-review"},{"stage":"implement","effort":"high"}]}'
             """;
 
     public void run(Check check) throws Exception {
@@ -143,6 +149,7 @@ public final class RunLauncherTest implements Suite {
         check.contains("the effort override is passed", argv, "--effort implement=high");
         check.contains("draft-only is passed", argv, "--draft-only");
         check.contains("the job never waits on a terminal gate", argv, "--no-wait-for-gate");
+        check.that("the dry run accounts for the pinned stages", !preview.containsKey("model_drift"));
         check.that("the preview has an id to start", preview.get("preview_id") instanceof String);
         try (var left = Files.list(worktree.resolve(".oseer/runs"))) {
             check.eq("the isolated dry run leaves no run or step directories behind", List.of(), left.map(p -> p.getFileName().toString()).toList());
@@ -228,6 +235,20 @@ public final class RunLauncherTest implements Suite {
         check.contains("and says why", String.valueOf(interrupted.get("note")), "restarted");
         check.that("the record keeps no argv or goal", !Files.readString(record).contains("--goal-file") && !Files.readString(record).contains("argv"));
 
+        Path blockedHome = scratch.resolve("attach-blocked-home");
+        Files.createDirectories(blockedHome);
+        Files.writeString(blockedHome.resolve("ui-jobs"), "not a directory");
+        try (RunLauncher blocked = new RunLauncher(blockedHome, repo, fake)) {
+            try {
+                blocked.attach(Map.of("project", repo.toString(), "run_id", "run--earlier"));
+                check.that("a failed attachment is refused", false);
+            } catch (RunLauncher.Refused refused) {
+                check.eq("the attachment is not recorded", "attach_not_saved", refused.code());
+                check.eq("and the refusal is a server error", 503, refused.status());
+            }
+            check.eq("a failed attachment publishes nothing", 0, blocked.jobs().size());
+        }
+
         Map<String, Object> isolatedPlan = launcher.preview(Map.of("kind", "do", "params", params));
         Map<String, Object> doStarted = launcher.start(Map.of("preview_id", isolatedPlan.get("preview_id"), "confirm", true));
         String doJob = String.valueOf(doStarted.get("id"));
@@ -250,6 +271,11 @@ public final class RunLauncherTest implements Suite {
                             "decision", "retry", "confirm", true, "expected_updated_at", stoppedDecision.updatedAt().toString(),
                             "params", Map.of("use", Map.of("implement", "another-writer")))));
         }
+        check.rejects("a non-replan answer refuses a bootstrap stage", "not a stage",
+                () -> launcher.answer(Map.of("project", repo.toString(), "run_id", stoppingRun,
+                        "decision", "retry", "confirm", true,
+                        "expected_updated_at", stoppedDecision.updatedAt().toString(),
+                        "params", Map.of("use", Map.of("prepare", "plan-alt")))));
         Map<String, Object> retry = launcher.answer(Map.of("project", repo.toString(), "run_id", stoppingRun,
                 "decision", "retry", "confirm", true, "note", "--acknowledge-expired",
                 "expected_updated_at", stoppedDecision.updatedAt().toString()));
@@ -261,10 +287,12 @@ public final class RunLauncherTest implements Suite {
         HumanDecision preparation = approval.createPreparationStop("run-prepare", "hello", "plan_review_findings_remain",
                 repo.resolve(".oseer/runs/run-prepare/task-run.json"), null);
         Map<String, Object> replan = launcher.answer(Map.of("project", repo.toString(), "run_id", preparation.runId(),
-                "decision", "replan", "confirm", true, "expected_updated_at", preparation.updatedAt().toString()));
+                "decision", "replan", "confirm", true, "expected_updated_at", preparation.updatedAt().toString(),
+                "params", Map.of("use", Map.of("prepare", "plan-alt"))));
         Map<String, Object> replanned = waitFor(launcher, String.valueOf(replan.get("id")));
         String replanArgs = Files.readAllLines(log).getLast();
         check.contains("replan is handled by the engine's approval command", replanArgs, "approve run-prepare --decision replan");
+        check.contains("replan may pin the prepare stage", replanArgs, "--use prepare=plan-alt");
         check.that("replan does not use the generic start-less approval", !replanArgs.contains("--no-start"));
         check.eq("the replan job follows the engine's actual next run", "run-replanned", replanned.get("run_id"));
         check.eq("the successful approval does not hide a failed replan", "failed", replanned.get("state"));
@@ -311,6 +339,148 @@ public final class RunLauncherTest implements Suite {
             check.contains("the page has the launch tab", get(client, base, "").body(), "id=\"launch-form\"");
         }
         check.that("redaction masks bearer tokens", !String.valueOf(redact("Authorization: Bearer abcdefghijkl1234")).contains("abcdefghijkl1234"));
+
+        Files.writeString(repo.resolve(".oseer/tasks/wouldstop.yaml"), "id: wouldstop\n");
+        Files.writeString(repo.resolve(".oseer/tasks/unresolved.yaml"), "id: unresolved\n");
+        // The HTTP block closed the first launcher. These previews need their own.
+        try (RunLauncher previews = new RunLauncher(home, repo, fake)) {
+            try {
+                previews.preview(Map.of("kind", "run", "params", Map.of("task", "hello",
+                        "use", Map.of("notastage", "codex-review"))));
+                check.that("an unknown stage is refused", false);
+            } catch (RunLauncher.Refused refused) {
+                check.eq("an unknown stage is use_invalid", "use_invalid", refused.code());
+                check.contains("and the refusal names use", refused.getMessage(), "use");
+            }
+            try {
+                previews.preview(Map.of("kind", "run", "params", Map.of("task", "hello",
+                        "use", Map.of("secondary_review", "codex-review"))));
+                check.that("a custom stage is refused until the workflow names it", false);
+            } catch (RunLauncher.Refused refused) {
+                check.eq("secondary_review is not admitted by the built-in chain", "use_invalid", refused.code());
+            }
+            for (String machine : List.of("gates", "browser")) {
+                try {
+                    previews.preview(Map.of("kind", "run", "params", Map.of("task", "hello",
+                            "use", Map.of(machine, "codex-review"))));
+                    check.that(machine + " is not a role stage", false);
+                } catch (RunLauncher.Refused refused) {
+                    check.eq(machine + " is use_invalid", "use_invalid", refused.code());
+                }
+            }
+            Map<String, Object> wouldStop = previews.preview(Map.of("kind", "run", "params", Map.of("task", "wouldstop",
+                    "use", Map.of("review", "codex-review"))));
+            check.eq("a dry run that would stop is not startable", false, wouldStop.get("ok"));
+            check.eq("and the refusal is the preflight stop", "preflight_stop", wouldStop.get("dry_run_code"));
+            check.contains("the stop text is the reason", String.valueOf(wouldStop.get("dry_run_message")),
+                    "the plan would stop before any vendor");
+            check.that("would_stop wins over an unresolved cast row", !wouldStop.containsKey("preview_id"));
+            Map<String, Object> unresolved = previews.preview(Map.of("kind", "run", "params", Map.of("task", "unresolved",
+                    "use", Map.of("review", "codex-review"))));
+            check.eq("a selected unresolved cast row is not startable", false, unresolved.get("ok"));
+            check.eq("and the refusal names the unresolved selection", "selection_unresolved",
+                    unresolved.get("dry_run_code"));
+            check.contains("the message names the stage", String.valueOf(unresolved.get("dry_run_message")),
+                    "stage review is selected and its cast row is unresolved");
+            check.contains("and the unresolved reason comes before a value comparison",
+                    String.valueOf(unresolved.get("dry_run_message")), "the profile is missing");
+            check.that("no preview id is issued", !unresolved.containsKey("preview_id"));
+            Map<String, Object> blank = previews.preview(Map.of("kind", "run", "params", Map.of("task", "unresolved",
+                    "use", Map.of("review", "  "))));
+            check.that("a blank override is not a selection", blank.get("preview_id") instanceof String);
+            Files.writeString(repo.resolve(".oseer/tasks/routingwarn.yaml"), "id: routingwarn\n");
+            Map<String, Object> warned = previews.preview(Map.of("kind", "run", "params", Map.of("task", "routingwarn",
+                    "model", Map.of("review", "sonnet"))));
+            check.eq("a routing warning is not a refusal", true, warned.get("ok"));
+            check.eq("and it is named on the preview", "independent_review_unavailable", warned.get("routing_warning"));
+            check.contains("the resolution is in the dry-run message",
+                    String.valueOf(warned.get("dry_run_message")), "live routing can pick another vendor");
+            check.that("the warning still issues a preview id", warned.get("preview_id") instanceof String);
+            Files.writeString(repo.resolve(".oseer/tasks/bothbad.yaml"), "id: bothbad\n");
+            Map<String, Object> both = previews.preview(Map.of("kind", "run", "params", Map.of("task", "bothbad",
+                    "use", Map.of("review", "codex-review"),
+                    "model", Map.of("implement", "gpt-9"))));
+            check.eq("an unresolved row is reported before model drift", "selection_unresolved",
+                    both.get("dry_run_code"));
+            Map<String, Object> failed = previews.preview(Map.of("kind", "run", "params", Map.of("task", "broken",
+                    "model", Map.of("review", "sonnet"),
+                    "use", Map.of("review", "codex-review"))));
+            check.eq("a failed dry run stays failed", false, failed.get("ok"));
+            check.that("and is not renamed as model drift",
+                    !"model_drift".equals(failed.get("dry_run_code"))
+                            && !"selection_unresolved".equals(failed.get("dry_run_code")));
+            Map<String, Object> unselected = previews.preview(Map.of("kind", "run", "params", Map.of("task", "unresolved",
+                    "effort", Map.of("implement", "high"))));
+            check.that("an unresolved row the person did not select still previews",
+                    unselected.get("preview_id") instanceof String);
+            Files.writeString(home.resolve("policy.yaml"), """
+                    version: 1
+                    roles:
+                      implementer: { profiles: [loop-impl], strategy: first, require_independent_vendor: false }
+                      reviewer: { profiles: [loop-review], strategy: first, require_independent_vendor: true }
+                    review: { required_for_risk: [medium, high] }
+                    workflow:
+                      stages:
+                        - { stage: secondary_review, run: role, role: reviewer, on_fail: stop }
+                    """);
+            Map<String, Object> custom = previews.preview(Map.of("kind", "run", "params", Map.of("task", "hello",
+                    "use", Map.of("secondary_review", "codex-review"))));
+            check.that("a configured custom stage is not use_invalid",
+                    !"use_invalid".equals(custom.get("dry_run_code")));
+            check.contains("and the stage reaches the engine", Files.readString(log),
+                    "--use secondary_review=codex-review");
+            Files.writeString(home.resolve("policy.yaml"), "version: 1\nworkflow: [\n");
+            try {
+                previews.preview(Map.of("kind", "run", "params", Map.of("task", "hello",
+                        "use", Map.of("review", "codex-review"))));
+                check.that("a malformed policy is refused", false);
+            } catch (RunLauncher.Refused refused) {
+                check.eq("a policy that does not parse is stages_unreadable", "stages_unreadable", refused.code());
+            }
+            Files.writeString(home.resolve("policy.yaml"), """
+                    version: 1
+                    roles:
+                      implementer: { profiles: [loop-impl], strategy: first, require_independent_vendor: false }
+                      reviewer: { profiles: [loop-review], strategy: first, require_independent_vendor: true }
+                    review: { required_for_risk: [medium, high] }
+                    workflow:
+                      stages:
+                        - { stage: "-review", run: role, role: reviewer, on_fail: stop }
+                        - { stage: "--review", run: role, role: reviewer, on_fail: stop }
+                    """);
+            Map<String, Object> dashed = previews.preview(Map.of("kind", "run", "params", Map.of("task", "hello",
+                    "use", Map.of("-review", "codex-review"))));
+            check.that("a single leading dash is a stage name the CLI accepts",
+                    !"use_invalid".equals(dashed.get("dry_run_code")));
+            check.contains("and the dashed stage reaches the engine", Files.readString(log),
+                    "--use -review=codex-review");
+            try {
+                previews.preview(Map.of("kind", "run", "params", Map.of("task", "hello",
+                        "use", Map.of("--review", "codex-review"))));
+                check.that("a flag-shaped stage is refused", false);
+            } catch (RunLauncher.Refused refused) {
+                check.eq("a stage that starts with -- is use_invalid", "use_invalid", refused.code());
+            }
+            Path dashRun = Files.createDirectories(repo.resolve(".oseer/runs/run-dash"));
+            Files.writeString(dashRun.resolve("task-run.json"), "{}");
+            ApprovalStore answers = new ApprovalStore(repo);
+            HumanDecision dashDecision = answers.createFailure("run-dash", "hello", "vendor_protocol_failed",
+                    dashRun.resolve("task-run.json"), null);
+            try {
+                previews.answer(Map.of("project", repo.toString(), "run_id", "run-dash", "decision", "retry",
+                        "confirm", true, "expected_updated_at", dashDecision.updatedAt().toString(),
+                        "params", Map.of("use", Map.of("gates", "codex-review"))));
+                check.that("an answer cannot pin the gates stage", false);
+            } catch (RunLauncher.Refused refused) {
+                check.eq("an answer names gates as use_invalid", "use_invalid", refused.code());
+            }
+            Map<String, Object> answered = previews.answer(Map.of("project", repo.toString(), "run_id", "run-dash",
+                    "decision", "retry", "confirm", true, "expected_updated_at", dashDecision.updatedAt().toString(),
+                    "params", Map.of("use", Map.of("-review", "codex-review"))));
+            waitFor(previews, String.valueOf(answered.get("id")));
+            check.contains("an answer carries the custom stage", Files.readString(log),
+                    "--use -review=codex-review");
+        }
     }
 
     static Object redact(String line) throws Exception {

@@ -82,6 +82,7 @@ public final class TaskLoopTest implements Suite {
                     Files.readString(clean.resolve(".oseer/runs/r1/evidence.jsonl")));
             reportChecks(check, clean, "r1");
             landChecks(check, sandbox, home, clean, "r1");
+            ordinaryRepairWithoutRecheckStillLands(check, sandbox, home);
 
             // A failing gate sends the work back with the machine output attached.
             Path fixable = newProject(sandbox, "fixable");
@@ -275,6 +276,7 @@ public final class TaskLoopTest implements Suite {
 
             reproductionChecks(check, sandbox, home);
             baselineChecks(check, sandbox, home);
+            advanceToGatesChecks(check, sandbox, home);
             environmentErrorChecks(check, sandbox, home);
             roleFailureRoutingChecks(check);
             narrationChecks(check, sandbox, home);
@@ -382,6 +384,41 @@ public final class TaskLoopTest implements Suite {
      * Overseer's own evidence riding along in the commit.
      */
     @SuppressWarnings("unchecked")
+    /**
+     * An ordinary run (no kept-writer continuation) whose gates do not recheck after a repair
+     * still accepts and lands the live tree. The success decision must not stay bound to the
+     * fingerprint the gates recorded before the repair.
+     */
+    private void ordinaryRepairWithoutRecheckStillLands(Check check, Path sandbox, Path home)
+            throws Exception {
+        Path project = baselineProject(sandbox, "ordinary-repair", true);
+        writeProfiles(home, sandbox, "ordinary-repair", 1, 2);
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-grows", sandbox.resolve("ordinary-repair-impl.count"), 1);
+        workflowPolicy(home, """
+                    - { stage: implement, run: role, role: implementer, on_fail: stop }
+                    - { stage: gates, run: machine_gates, on_fail: fix, recheck_after_fix: false }
+                    - { stage: review, run: role, role: reviewer, when: [review_required], on_fail: stop, on_findings: fix, recheck_after_fix: true }
+                """);
+        TaskLoop.Outcome done = loop(project, home, "ord-1");
+        check.eq("an ordinary repair with gates that do not recheck still reaches a person ("
+                + done.reason() + ")", "ready_for_human", done.reason());
+        dev.oseer.approval.ApprovalStore store = new dev.oseer.approval.ApprovalStore(project);
+        dev.oseer.approval.HumanDecision pending = store.read("ord-1");
+        String live = new dev.oseer.git.GitRepository(project, new ProcessRunner())
+                .sourceFingerprint(String.valueOf(done.summaryReport().get("diff_base_commit")));
+        check.eq("the acceptance is bound to the live tree, not the earlier gate receipt",
+                live, pending.candidateFingerprint());
+        store.resolve("ord-1", pending.updatedAt().toString(), "accept", "tester", "");
+        new ProcessRunner().run(List.of("git", "checkout", "-q", "-b", "ordinary-repair"), project,
+                java.time.Duration.ofSeconds(60));
+        dev.oseer.run.LandCommand.Outcome planned = new dev.oseer.run.LandCommand(new ProcessRunner())
+                .run(new dev.oseer.run.LandCommand.Options(
+                        "ord-1", false, false, false, null, null, null, null, null), project);
+        check.eq("and landing the accepted tree plans (" + planned.code() + ")", "planned", planned.code());
+    }
+
     private void landChecks(Check check, Path sandbox, Path home, Path project, String runId)
             throws Exception {
         dev.oseer.run.LandCommand land = new dev.oseer.run.LandCommand(new ProcessRunner());
@@ -4843,6 +4880,71 @@ public final class TaskLoopTest implements Suite {
         writeProfile(home, "loop-review", "reviewer", "onevendor", true,
                 "reviewer", "role, task_id, status, verdict, summary, findings",
                 "review", sandbox.resolve("roster-too-thin-review.count"), 1);
+
+        // The default pair shares a vendor, so the dry run still sees the gap. Another
+        // verified writer can be paired with that reader once model selection is allowed,
+        // so the gap is a warning the live router may clear.
+        writeProfile(home, "loop-impl-other", "implementer", "othervendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl", sandbox.resolve("roster-routable-impl.count"), 1);
+        policy(home, "loop-review", "loop-impl, loop-impl-other");
+        Files.writeString(home.resolve("settings.yaml"), """
+                version: 1
+                check:
+                  before_run: true
+                  timeout_seconds: 90
+                  max_output_tokens: 512
+                routing:
+                  enabled: false
+                  model_selection_enabled: true
+                  classifier: jev-classifier
+                  min_confidence: 0.6
+                """);
+        TaskLoop.Outcome routable = new TaskLoop(new ProcessRunner())
+                .withTaskRouting((user, project, task, targets, progress) ->
+                        new dev.oseer.run.TaskRouting.Result(RunOverride.NONE, Map.of()))
+                .run(new ConfigLoader().load(thin, "hello"), UserConfig.load(home), "iu3", true);
+        check.eq("a roster another writer could still pair is a warning",
+                "independent_review_unavailable", routable.summaryReport().get("routing_warning"));
+        check.that("and not a hard stop", routable.summaryReport().get("would_stop") == null);
+        check.that("the resolution is carried on the summary",
+                routable.summaryReport().get("resolution") instanceof String resolution && !resolution.isBlank());
+
+        // The reviewer is pinned to the default writer's vendor. Live routing can still
+        // choose the other writer, so the dry run warns and the cast shows that pair.
+        TaskLoop.Outcome pinnedReader = new TaskLoop(new ProcessRunner())
+                .withTaskRouting((user, project, task, targets, progress) ->
+                        new dev.oseer.run.TaskRouting.Result(RunOverride.NONE, Map.of()))
+                .withOverride(RunOverride.fromArgs(new String[] {"--use", "review=loop-review"}))
+                .run(new ConfigLoader().load(thin, "hello"), UserConfig.load(home), "iu4", true);
+        check.eq("a pinned reviewer another writer can still serve is a warning",
+                "independent_review_unavailable", pinnedReader.summaryReport().get("routing_warning"));
+        check.that("and the pin does not become a hard stop",
+                pinnedReader.summaryReport().get("would_stop") == null);
+        List<Map<String, Object>> pinnedCast =
+                (List<Map<String, Object>>) pinnedReader.summaryReport().get("cast");
+        Map<String, Object> pinnedImplement = pinnedCast.stream()
+                .filter(row -> "implement".equals(row.get("stage"))).findFirst().orElseThrow();
+        Map<String, Object> pinnedReview = pinnedCast.stream()
+                .filter(row -> "review".equals(row.get("stage"))).findFirst().orElseThrow();
+        check.eq("the cast names the writer the pin can be paired with", "loop-impl-other",
+                pinnedImplement.get("profile"));
+        check.eq("and the pinned reviewer", "loop-review", pinnedReview.get("profile"));
+        check.that("the reviewer row resolved", pinnedReview.get("unresolved") == null);
+
+        // Pinning the same-vendor writer leaves the other writer unused. That pair cannot
+        // be routed, so the warning must not hide the stop.
+        TaskLoop.Outcome pinnedWriter = new TaskLoop(new ProcessRunner())
+                .withTaskRouting((user, project, task, targets, progress) ->
+                        new dev.oseer.run.TaskRouting.Result(RunOverride.NONE, Map.of()))
+                .withOverride(RunOverride.fromArgs(new String[] {"--use", "implement=loop-impl"}))
+                .run(new ConfigLoader().load(thin, "hello"), UserConfig.load(home), "iu5", true);
+        check.eq("an impossible pinned pair stops", "independent_review_unavailable",
+                pinnedWriter.summaryReport().get("would_stop"));
+        check.that("and live routing does not claim it can clear the pin",
+                pinnedWriter.summaryReport().get("routing_warning") == null);
+        Files.deleteIfExists(home.resolve("settings.yaml"));
+        policy(home, "loop-review", "loop-impl");
     }
 
     /**
@@ -7247,6 +7349,945 @@ public final class TaskLoopTest implements Suite {
      * A project-owned test suite is green before a vendor, red changes never become the
      * implementer's mystery, and the same commands remain in the post-agent gate.
      */
+    /**
+     * A writer whose only failure is a host-desktop test (screen capture, Win32 error 6) that
+     * the baseline passed outside its sandbox stops as environment, without a fix round, and
+     * advance-to-gates keeps its tree and runs gates and readers without the writer.
+     */
+    @SuppressWarnings("unchecked")
+    private void advanceToGatesChecks(Check check, Path sandbox, Path home) throws Exception {
+        Path project = baselineProject(sandbox, "desk-blocked", true);
+        writeProfiles(home, sandbox, "desk-blocked", 1, 1);
+        Path implCount = sandbox.resolve("desk-blocked-desk.count");
+        Files.deleteIfExists(implCount);
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-desktop-blocked", implCount, 1);
+        TaskLoop.Outcome stopped = loop(project, home, "desk-1");
+        check.eq("a writer blocked only by the sandbox's desktop stops as environment",
+                "writer_blocked_by_host_desktop", stopped.reason());
+        check.eq("without a fix round paying the writer again", 1, counted(implCount));
+        Map<String, Object> block = (Map<String, Object>) stopped.summaryReport().get("environment_block");
+        check.that("the summary names the cause", block != null && "host_desktop".equals(block.get("cause")));
+        check.eq("and says it is not a verdict on the work", Boolean.FALSE,
+                block == null ? null : block.get("verdict_on_the_work"));
+        check.contains("the next step names the new answer",
+                String.valueOf(stopped.summaryReport().get("next_step")), "advance_to_gates");
+        dev.oseer.approval.ApprovalStore store = new dev.oseer.approval.ApprovalStore(project);
+        dev.oseer.approval.HumanDecision pending = store.read("desk-1");
+        check.that("the decision offers advance-to-gates", pending.options().contains("advance-to-gates"));
+        check.that("alongside the usual answers", pending.options().containsAll(
+                List.of("retry", "abort", "advance", "waive")));
+        check.that("and carries the tree it was shown", pending.candidateFingerprint() != null);
+        check.that("the answer is written into the safe next step", String.valueOf(
+                stopped.summaryReport().get("safe_next_step")).contains("advance-to-gates"));
+
+        store.resolve("desk-1", pending.updatedAt().toString(), "advance-to-gates", "operator", "");
+        Continuation.Carried carried = Continuation.continuation(project, "desk-1");
+        check.that("the continuation keeps the writer", carried.continuation().writerKept());
+        check.that("and reuses no verdict", !carried.continuation().reuseJudgements());
+        TaskLoop.Outcome after = new TaskLoop(new ProcessRunner())
+                .run(new ConfigLoader().load(project, "hello"), UserConfig.load(home), "desk-2",
+                        false, carried.failover(), carried.continuation());
+        check.eq("the kept tree reaches the human gate (" + after.reason() + ")",
+                "human_gate", after.nextAction());
+        check.eq("because the machine gates passed on the kept tree", "ready_for_human",
+                after.reason());
+        check.eq("the writer was not dispatched again", 1, counted(implCount));
+        List<Map<String, Object>> rows = steps(after);
+        check.that("the writer stage records the kept tree", rows.stream().anyMatch(row ->
+                "writer_tree_kept".equals(row.get("code")) && "desk-1".equals(row.get("kept_from_run"))));
+        check.that("the machine gates ran", rows.stream().anyMatch(row -> "gates".equals(row.get("stage"))
+                || "gates".equals(row.get("step"))));
+        check.that("and a reader judged the tree", rows.stream().anyMatch(row ->
+                "reviewer".equals(row.get("step")) && Boolean.TRUE.equals(row.get("ok"))));
+        check.eq("the summary names where the tree came from", "desk-1",
+                after.summaryReport().get("writer_kept_from"));
+
+        Map<String, Object> priorSummary = new java.util.LinkedHashMap<>(
+                Json.parseObject(Files.readString(project.resolve(".oseer/runs/desk-1/task-run.json"))));
+        priorSummary.put("contract_sha256", "not-the-contract-the-decision-saw");
+        Files.writeString(project.resolve(".oseer/runs/desk-1/task-run.json"), Json.write(priorSummary));
+        TaskLoop.Outcome unbound = new TaskLoop(new ProcessRunner())
+                .run(new ConfigLoader().load(project, "hello"), UserConfig.load(home), "desk-3",
+                        false, carried.failover(), carried.continuation());
+        check.eq("a kept tree whose contract hash moved is refused", "kept_writer_tree_changed",
+                unbound.reason());
+        check.eq("and the writer is still not dispatched", 1, counted(implCount));
+
+        // B1 continuation-level regression: a kept-tree continuation whose acceptance check
+        // rewrites and restores source preserving mtime must NOT earn a receipt or success decision.
+        if (!dev.oseer.core.Platform.isWindows()) {
+            Path rwProj = baselineProject(sandbox, "desk-rewrite", true);
+            writeProfiles(home, sandbox, "desk-rewrite", 1, 1);
+            Path rwImplCount = sandbox.resolve("desk-rewrite-impl.count");
+            Files.deleteIfExists(rwImplCount);
+            writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                    "implementer", "role, task_id, status, summary, files_changed",
+                    "impl-desktop-blocked", rwImplCount, 1);
+            Path rwRef = Files.createTempFile("oseer-cont-mtime-", ".txt");
+            try {
+                String rwCmd = "cp -p src/result.txt '" + rwRef + "' && "
+                        + "echo tampered > src/result.txt && "
+                        + "cat '" + rwRef + "' > src/result.txt && "
+                        + "touch -r '" + rwRef + "' src/result.txt";
+                Path rwProjectFile = rwProj.resolve(".oseer/project.yaml");
+                Files.writeString(rwProjectFile,
+                        Files.readString(rwProjectFile).replace("test -f src/result.txt", rwCmd));
+                TaskLoop.Outcome rwStop = loop(rwProj, home, "desk-rw-1");
+                check.eq("rewrite-restore continuation setup hits host desktop stop",
+                        "writer_blocked_by_host_desktop", rwStop.reason());
+                dev.oseer.approval.ApprovalStore rwStore = new dev.oseer.approval.ApprovalStore(rwProj);
+                dev.oseer.approval.HumanDecision rwDec = rwStore.read("desk-rw-1");
+                rwStore.resolve("desk-rw-1", rwDec.updatedAt().toString(), "advance-to-gates", "operator", "");
+                Continuation.Carried rwCarried = Continuation.continuation(rwProj, "desk-rw-1");
+                TaskLoop.Outcome rwAfter = new TaskLoop(new ProcessRunner())
+                        .run(new ConfigLoader().load(rwProj, "hello"), UserConfig.load(home), "desk-rw-2",
+                                false, rwCarried.failover(), rwCarried.continuation());
+                check.that("kept-tree continuation with mtime-preserving rewrite-and-restore fails",
+                        !rwAfter.ok());
+                check.that("no success approval decision is created for a rewritten kept tree",
+                        rwStore.read("desk-rw-2").kind() != dev.oseer.approval.HumanDecision.Kind.SUCCESS);
+                check.that("gate step records acceptance_mutated_source",
+                        steps(rwAfter).stream().anyMatch(row ->
+                                "acceptance_mutated_source".equals(row.get("code"))));
+            } finally {
+                Files.deleteIfExists(rwRef);
+            }
+        }
+
+        // A tree a person edited after the decision is not the tree they chose to keep.
+        Path moved = baselineProject(sandbox, "desk-moved", true);
+        writeProfiles(home, sandbox, "desk-moved", 1, 1);
+        Path movedCount = sandbox.resolve("desk-moved-desk.count");
+        Files.deleteIfExists(movedCount);
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-desktop-blocked", movedCount, 1);
+        loop(moved, home, "dm-1");
+        dev.oseer.approval.ApprovalStore movedStore = new dev.oseer.approval.ApprovalStore(moved);
+        movedStore.resolve("dm-1", movedStore.read("dm-1").updatedAt().toString(),
+                "advance-to-gates", "operator", "");
+        Files.writeString(moved.resolve("src/result.txt"), "edited later");
+        Continuation.Carried movedCarried = Continuation.continuation(moved, "dm-1");
+        TaskLoop.Outcome refused = new TaskLoop(new ProcessRunner())
+                .run(new ConfigLoader().load(moved, "hello"), UserConfig.load(home), "dm-2",
+                        false, movedCarried.failover(), movedCarried.continuation());
+        check.eq("a tree that moved since the decision is refused", "kept_writer_tree_changed",
+                refused.reason());
+        check.eq("and the writer is still not paid", 1, counted(movedCount));
+        check.that("the refusal ran no baseline", steps(refused).stream().noneMatch(row ->
+                "baseline".equals(row.get("step"))));
+        check.that("and no model check", !refused.summaryReport().containsKey("model_check"));
+
+        // The tree is edited before the answer is recorded, so approve itself refuses.
+        Path movedApprovalProject = baselineProject(sandbox, "desk-moved-approve", true);
+        writeProfiles(home, sandbox, "desk-moved-approve", 1, 1);
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-desktop-blocked", sandbox.resolve("desk-moved-approve.count"), 1);
+        loop(movedApprovalProject, home, "dma-1");
+        Files.writeString(movedApprovalProject.resolve("src/result.txt"), "edited before approve");
+        ApprovalCommand.ApproveOutcome movedApproval = ApprovalCommand.approveDecision(movedApprovalProject,
+                new String[] {"approve", "dma-1", "--decision", "advance-to-gates"},
+                new ApproveEnv(System::currentTimeMillis, millis -> { }, (root, gate) -> null, home));
+        check.that("advance-to-gates is refused once the fingerprint moved", !movedApproval.ok());
+        check.eq("as candidate_changed", "candidate_changed", movedApproval.report().get("code"));
+        check.eq("and the decision stays pending", "pending",
+                new dev.oseer.approval.ApprovalStore(movedApprovalProject).read("dma-1").state().jsonValue());
+
+        // A writer blocked by its own build stays a writer failure and is sent back as before.
+        Path build = baselineProject(sandbox, "build-blocked", true);
+        writeProfiles(home, sandbox, "build-blocked", 1, 1);
+        Path buildCount = sandbox.resolve("build-blocked-build.count");
+        Files.deleteIfExists(buildCount);
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-build-blocked", buildCount, 1);
+        TaskLoop.Outcome buildStop = loop(build, home, "bb-1");
+        check.that("a build failure is not an environment stop",
+                !"writer_blocked_by_host_desktop".equals(buildStop.reason()));
+        check.eq("it stops as the writer's own failure, as before", "implementer_failed",
+                buildStop.reason());
+        check.that("its decision does not offer advance-to-gates",
+                !new dev.oseer.approval.ApprovalStore(build).read("bb-1").options().contains("advance-to-gates"));
+
+        // The classifier itself: a mixed account, a red baseline, an empty tree.
+        // A green baseline with no recorded command is not coverage. The failing command
+        // has to be the same command the baseline passed, not a shorter or longer filter.
+        String desk = "dotnet test --filter ScreenCapture";
+        String deskFail = desk + " (exit 1): screen capture unavailable, Win32 error 6";
+        Map<String, Object> green = Map.of("baseline_ok", true, "baseline_commands",
+                List.of("test -f src/result.txt", desk));
+        check.that("desktop only, with the baseline command identified: environment",
+                TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: Win32 error 6 invalid handle.",
+                        List.of(deskFail)), green, true) != null);
+        check.that("the same account with no failing command is not covered",
+                TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: Win32 error 6 invalid handle."),
+                        green, true) == null);
+        check.that("a BitBlt assertion mismatch is not environmental on its own",
+                TaskLoop.hostDesktopBlock(blocked("BitBlt failed: assertion mismatch",
+                        List.of(desk + " exit 1: assertion mismatch")), green, true) == null);
+        check.that("a desktop failure next to an assertion failure is the work",
+                TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: BitBlt Win32 error 6. "
+                        + "OrderTest failed: expected 3 but was 2."), green, true) == null);
+        check.that("not when the baseline was not green",
+                TaskLoop.hostDesktopBlock(blocked("Screenshot test fails: no display."), Map.of(), true) == null);
+        check.that("not when nothing was written",
+                TaskLoop.hostDesktopBlock(blocked("Screenshot test fails: no display."), green, false) == null);
+        check.that("not when the account names no desktop cause",
+                TaskLoop.hostDesktopBlock(blocked("I could not finish the parser."), green, true) == null);
+        check.that("a desktop failure sharing a sentence with another failure is the work",
+                TaskLoop.hostDesktopBlock(blocked(
+                        "ScreenCaptureTest failed with BitBlt error 6, and OrderTest failed"), green, true) == null);
+        check.that("a desktop mention without a failure word is not evidence",
+                TaskLoop.hostDesktopBlock(blocked("Updated screenshot helper. Added headless mode flag."),
+                        green, true) == null);
+        check.that("a compile failure without a desktop cause is the work",
+                TaskLoop.hostDesktopBlock(blocked("Could not compile Widget.java."), green, true) == null);
+        Map<String, Object> cut = new java.util.LinkedHashMap<>();
+        cut.put("summary", "ScreenCaptureTest failed: BitBlt Win32 error 6.");
+        cut.put("truncated", true);
+        check.that("a truncated account is not classified",
+                TaskLoop.hostDesktopBlock(new RoleRunner.Outcome(false, "role_reported_blocked", "implementer",
+                        "loop-impl", "implvendor", Map.of(), null, Map.of("blocked_account", cut)),
+                        green, true) == null);
+        check.that("a screenshot topic without an environmental cause does not classify",
+                TaskLoop.hostDesktopBlock(blocked("Screenshot test failed: pixel mismatch"), green, true) == null);
+        check.that("screen capture that is unavailable names the environment",
+                TaskLoop.hostDesktopBlock(blocked(
+                        "Screen capture unavailable: the check could not run.", List.of(deskFail)),
+                        green, true) != null);
+        check.that("a failing command that is not a desktop cause vetoes the desktop summary",
+                TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: BitBlt Win32 error 6.",
+                        List.of("OrderTest failed: expected 3")), green, true) == null);
+        check.that("a command with no failure word does not veto a desktop cause",
+                TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: Win32 error 6 invalid handle.",
+                        List.of(deskFail, "git status")), green, true) != null);
+        check.that("a commands_run entry that is itself the desktop failure still classifies",
+                TaskLoop.hostDesktopBlock(blocked(
+                        "Created src/result.txt. 41 tests passed, 0 failed.",
+                        List.of(deskFail)),
+                        green, true) != null);
+        check.that("exit 1 in commands_run vetoes beside a desktop summary",
+                TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: BitBlt Win32 error 6.",
+                        List.of("./check.sh (exit 1)")), green, true) == null);
+        check.that("exit code 1 is a failing command",
+                TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: BitBlt Win32 error 6.",
+                        List.of("dotnet test exit code 1")), green, true) == null);
+        check.that("exited with 1 is a failing command",
+                TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: BitBlt Win32 error 6.",
+                        List.of("the suite exited with 1")), green, true) == null);
+        check.that("a non-zero exit vetoes",
+                TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: BitBlt Win32 error 6.",
+                        List.of("vite build: non-zero")), green, true) == null);
+        check.that("a panic vetoes",
+                TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: BitBlt Win32 error 6.",
+                        List.of("runtime panic in parser")), green, true) == null);
+        check.that("an assertion vetoes",
+                TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: BitBlt Win32 error 6.",
+                        List.of("assertion in OrderTest")), green, true) == null);
+        check.that("exit 0 does not veto a desktop cause",
+                TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: Win32 error 6 invalid handle.",
+                        List.of(deskFail, "dotnet test (exit 0)")), green, true) != null);
+        check.that("commands that differ only by filter are not the same baseline row",
+                TaskLoop.hostDesktopBlock(blocked("screen capture unavailable, Win32 error 6",
+                        List.of("dotnet test --filter B exit 1: screen capture unavailable Win32 error 6")),
+                        Map.of("baseline_ok", true, "baseline_commands",
+                                List.of("dotnet test --filter A")), true) == null);
+        check.that("an unrelated baseline command does not cover the failing check",
+                TaskLoop.hostDesktopBlock(blocked("screen capture unavailable, Win32 error 6",
+                        List.of(deskFail)),
+                        Map.of("baseline_ok", true, "baseline_commands", List.of("make lint")), true) == null);
+        Map<String, Object> eslintOnly = Map.of("baseline_ok", true, "baseline_commands", List.of("eslint"));
+        check.that("a desktop command the baseline did not run is not covered",
+                TaskLoop.hostDesktopBlock(blocked("Created src/result.txt.",
+                        List.of("dotnet test (exit 1): BitBlt returned Win32 error 6")),
+                        eslintOnly, true) == null);
+        Map<String, Object> ranDotnet = Map.of("baseline_ok", true, "baseline_commands", List.of("dotnet test"));
+        check.that("the same command classifies when the baseline ran it",
+                TaskLoop.hostDesktopBlock(blocked("Created src/result.txt.",
+                        List.of("dotnet test (exit 1): screen capture unavailable, Win32 error 6")),
+                        ranDotnet, true) != null);
+        check.that("a baseline with no commands fails closed",
+                TaskLoop.hostDesktopBlock(blocked("ScreenCaptureTest failed: BitBlt Win32 error 6."),
+                        Map.of("baseline_ok", true, "baseline_commands", List.of()), true) == null);
+        Map<String, Object> accountOnly = new java.util.LinkedHashMap<>();
+        accountOnly.put("summary", "ScreenCaptureTest failed: BitBlt Win32 error 6.");
+        Map<String, Object> details = new java.util.LinkedHashMap<>();
+        details.put("blocked_account", accountOnly);
+        details.put("commands_run", List.of("eslint (exit code: 1)"));
+        check.that("a failing command on the outcome, not the account, still vetoes",
+                TaskLoop.hostDesktopBlock(new RoleRunner.Outcome(false, "role_reported_blocked", "implementer",
+                        "loop-impl", "implvendor", Map.of(), null, details), green, true) == null);
+
+        // M1: command line flags (e.g. --headless) are not diagnostic text; baseline matching is
+        // exact (case-preserving, no punctuation stripping, no cut at 'exit', rc= in filters preserved).
+        Map<String, Object> ranHeadless = Map.of("baseline_ok", true, "baseline_commands",
+                List.of("playwright test --headless"));
+        check.that("--headless flag on a failing command without a desktop diagnostic does not classify",
+                TaskLoop.hostDesktopBlock(blocked("Playwright check failed.",
+                        List.of("playwright test --headless (exit 1)")), ranHeadless, true) == null);
+        check.that("--headless flag beside a generic error does not classify",
+                TaskLoop.hostDesktopBlock(blocked("Created src/result.txt.",
+                        List.of("playwright test --headless (exit 1): test failed")), ranHeadless, true) == null);
+        check.that("filters differing only by case do not match the baseline",
+                TaskLoop.hostDesktopBlock(blocked("Screen capture unavailable, Win32 error 6.",
+                        List.of("dotnet test --filter Foo (exit 1): screen capture unavailable, Win32 error 6")),
+                        Map.of("baseline_ok", true, "baseline_commands", List.of("dotnet test --filter foo")),
+                        true) == null);
+        check.that("filters differing by punctuation do not match the baseline",
+                TaskLoop.hostDesktopBlock(blocked("Screen capture unavailable, Win32 error 6.",
+                        List.of("dotnet test --filter A:B (exit 1): screen capture unavailable, Win32 error 6")),
+                        Map.of("baseline_ok", true, "baseline_commands", List.of("dotnet test --filter A,B")),
+                        true) == null);
+        check.that("the word exit inside a filter does not truncate baseline matching",
+                TaskLoop.hostDesktopBlock(blocked("Screen capture unavailable, Win32 error 6.",
+                        List.of("dotnet test --filter ExitCodeTest (exit 1): screen capture unavailable, Win32 error 6")),
+                        Map.of("baseline_ok", true, "baseline_commands",
+                                List.of("dotnet test --filter ExitCodeTest")), true) != null);
+        check.that("a different filter after exit does not match a shorter baseline",
+                TaskLoop.hostDesktopBlock(blocked("Screen capture unavailable, Win32 error 6.",
+                        List.of("dotnet test --filter ExitCodeTest (exit 1): screen capture unavailable, Win32 error 6")),
+                        Map.of("baseline_ok", true, "baseline_commands",
+                                List.of("dotnet test --filter ExitOtherTest")), true) == null);
+        check.that("rc=1 status marker still matches the baseline command",
+                TaskLoop.hostDesktopBlock(blocked("Screen capture unavailable, Win32 error 6.",
+                        List.of("dotnet test (rc=1): Win32 error 6")),
+                        ranDotnet, true) != null);
+        check.that("rc=1 inside a filter does not break command parsing or baseline matching",
+                TaskLoop.hostDesktopBlock(blocked("Screen capture unavailable, Win32 error 6.",
+                        List.of("pytest -k rc=1 (rc=1): Win32 error 6")),
+                        Map.of("baseline_ok", true, "baseline_commands", List.of("pytest -k rc=1")),
+                        true) != null);
+        check.that("rc=1 inside a passing command filter does not falsely mark it failed",
+                TaskLoop.hostDesktopBlock(blocked("Screen capture unavailable, Win32 error 6.",
+                        List.of(deskFail, "pytest -k rc=1 (exit 0)")),
+                        green, true) != null);
+        check.that("quoted filter differing by internal whitespace does not match the baseline",
+                TaskLoop.hostDesktopBlock(blocked("Screen capture unavailable, Win32 error 6.",
+                        List.of("dotnet test --filter \"Name=Foo  Bar\" (exit 1): screen capture unavailable, Win32 error 6")),
+                        Map.of("baseline_ok", true, "baseline_commands",
+                                List.of("dotnet test --filter \"Name=Foo Bar\"")), true) == null);
+        check.that("quoted filter with exact verbatim whitespace still matches the baseline",
+                TaskLoop.hostDesktopBlock(blocked("Screen capture unavailable, Win32 error 6.",
+                        List.of("  dotnet test --filter \"Name=Foo  Bar\" (exit 1): screen capture unavailable, Win32 error 6")),
+                        Map.of("baseline_ok", true, "baseline_commands",
+                                List.of("dotnet test --filter \"Name=Foo  Bar\"  ")), true) != null);
+
+        Map<String, Object> wrongReason = new java.util.LinkedHashMap<>(pending.toMap());
+        wrongReason.put("reason", "implementer_failed");
+        wrongReason.put("options", List.of("retry", "abort", "advance", "waive", "advance-to-gates"));
+        check.rejects("advance-to-gates options on another reason are rejected", "options",
+                () -> dev.oseer.approval.HumanDecision.fromMap(wrongReason));
+        Map<String, Object> retryAbort = new java.util.LinkedHashMap<>(pending.toMap());
+        retryAbort.put("reason", "implementer_failed");
+        retryAbort.put("options", List.of("retry", "abort"));
+        check.eq("an old retry/abort list still parses", List.of("retry", "abort"),
+                dev.oseer.approval.HumanDecision.fromMap(retryAbort).options());
+        Map<String, Object> withAdvance = new java.util.LinkedHashMap<>(pending.toMap());
+        withAdvance.put("reason", "implementer_failed");
+        withAdvance.put("options", List.of("retry", "abort", "advance"));
+        check.eq("an old retry/abort/advance list still parses", List.of("retry", "abort", "advance"),
+                dev.oseer.approval.HumanDecision.fromMap(withAdvance).options());
+        check.that("the desktop reason still accepts advance-to-gates",
+                dev.oseer.approval.HumanDecision.fromMap(pending.toMap()).options().contains("advance-to-gates"));
+        Map<String, Object> tampered = new java.util.LinkedHashMap<>(
+                Json.parseObject(Files.readString(project.resolve(".oseer/runs/desk-1/decision.json"))));
+        tampered.put("reason", "implementer_failed");
+        Files.writeString(project.resolve(".oseer/runs/desk-1/decision.json"), Json.write(tampered));
+        check.rejects("advance-to-gates on another reason cannot be continued", "options",
+                () -> Continuation.continuation(project, "desk-1"));
+
+        // A subtask that is not the last one still has writer work, so a desktop account stays a writer failure.
+        Path split = baselineProject(sandbox, "desk-subtasks", true);
+        Files.writeString(split.resolve(".oseer/tasks/hello.yaml"),
+                Files.readString(split.resolve(".oseer/tasks/hello.yaml")) + """
+                subtasks:
+                  - id: model
+                    goal: Write the result model
+                  - id: docs
+                    goal: Document the result
+                    depends_on: [model]
+                """);
+        writeProfiles(home, sandbox, "desk-subtasks", 1, 1);
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-desktop-blocked", sandbox.resolve("desk-subtasks-impl.count"), 1);
+        TaskLoop.Outcome earlySubtask = loop(split, home, "ds-1");
+        check.eq("a failing earlier subtask is not an environment stop", "implementer_failed",
+                earlySubtask.reason());
+        check.that("and does not offer advance-to-gates",
+                !new dev.oseer.approval.ApprovalStore(split).read("ds-1").options().contains("advance-to-gates"));
+
+        // The first of two implementer stages is not the last writer.
+        Path twoWriters = baselineProject(sandbox, "desk-two-writers", true);
+        writeProfiles(home, sandbox, "desk-two-writers", 1, 1);
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-desktop-blocked", sandbox.resolve("desk-two-writers-impl.count"), 1);
+        Files.writeString(home.resolve("policy.yaml"), """
+                version: 1
+                roles:
+                  implementer: { profiles: [loop-impl], strategy: first, require_independent_vendor: false }
+                  reviewer: { profiles: [loop-review], strategy: first, require_independent_vendor: true }
+                review: { required_for_risk: [medium, high] }
+                workflow:
+                  stages:
+                    - { stage: implement, run: role, role: implementer, on_fail: stop }
+                    - { stage: implement-next, run: role, role: implementer, on_fail: stop }
+                    - { stage: gates, run: machine_gates, on_fail: fix }
+                    - { stage: review, run: role, role: reviewer, when: [review_required], on_fail: stop, on_findings: fix }
+                """);
+        TaskLoop.Outcome firstWriter = loop(twoWriters, home, "dt-1");
+        check.eq("an earlier implementer stage is not an environment stop", "implementer_failed",
+                firstWriter.reason());
+        check.eq("the later implementer was not dispatched", 1,
+                counted(sandbox.resolve("desk-two-writers-impl.count")));
+
+        // The fix round mutates the contract and also reports a desktop block. The contract wins.
+        Path mutated = baselineProject(sandbox, "desk-contract", true);
+        writeProfiles(home, sandbox, "desk-contract", 1, 1);
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-gate-then-desktop-contract", sandbox.resolve("desk-contract-impl.count"), 1);
+        TaskLoop.Outcome contractStop = loop(mutated, home, "dc-1");
+        check.eq("a contract mutation is not hidden behind a desktop stop", "contract_mutated",
+                contractStop.reason());
+        check.that("the desktop reason was not used",
+                !"writer_blocked_by_host_desktop".equals(contractStop.reason()));
+
+        // No machine-gates stage means advance-to-gates has nothing to verify the tree with.
+        Path noGates = baselineProject(sandbox, "desk-no-gates", true);
+        writeProfiles(home, sandbox, "desk-no-gates", 1, 1);
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-desktop-blocked", sandbox.resolve("desk-no-gates-impl.count"), 1);
+        workflowPolicy(home, """
+                    - { stage: implement, run: role, role: implementer, on_fail: stop }
+                    - { stage: review, run: role, role: reviewer, when: [review_required], on_fail: stop, on_findings: fix }
+                """);
+        TaskLoop.Outcome noGatesStop = loop(noGates, home, "dng-1");
+        check.eq("a desktop-only stop with no machine-gates stage stays a writer failure",
+                "implementer_failed", noGatesStop.reason());
+        check.that("and does not offer advance-to-gates",
+                !new dev.oseer.approval.ApprovalStore(noGates).read("dng-1").options()
+                        .contains("advance-to-gates"));
+        check.that("and records no environment block",
+                noGatesStop.summaryReport().get("environment_block") == null);
+
+        // A gates stage whose condition does not hold is not active, so it does not count.
+        Path skippedGates = baselineProject(sandbox, "desk-gates-inactive", true);
+        writeProfiles(home, sandbox, "desk-gates-inactive", 1, 1);
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-desktop-blocked", sandbox.resolve("desk-gates-inactive-impl.count"), 1);
+        workflowPolicy(home, """
+                    - { stage: implement, run: role, role: implementer, on_fail: stop }
+                    - { stage: gates, run: machine_gates, when: [risk_high], on_fail: fix }
+                    - { stage: review, run: role, role: reviewer, when: [review_required], on_fail: stop, on_findings: fix }
+                """);
+        TaskLoop.Outcome inactiveStop = loop(skippedGates, home, "dgi-1");
+        check.eq("a machine-gates stage that will not run leaves the stop a writer failure",
+                "implementer_failed", inactiveStop.reason());
+        check.that("and still does not offer advance-to-gates",
+                !new dev.oseer.approval.ApprovalStore(skippedGates).read("dgi-1").options()
+                        .contains("advance-to-gates"));
+
+        // The decision was recorded while gates would run. Dropping them on the continuation
+        // must not offer the kept tree as ready, even when a reader passes it.
+        Path dropped = baselineProject(sandbox, "desk-gates-dropped", true);
+        writeProfiles(home, sandbox, "desk-gates-dropped", 1, 1);
+        Path droppedCount = sandbox.resolve("desk-gates-dropped-impl.count");
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-desktop-blocked", droppedCount, 1);
+        TaskLoop.Outcome droppedStop = loop(dropped, home, "dgd-1");
+        check.eq("the same desktop stop is the environment while gates are in the chain",
+                "writer_blocked_by_host_desktop", droppedStop.reason());
+        dev.oseer.approval.ApprovalStore droppedStore = new dev.oseer.approval.ApprovalStore(dropped);
+        droppedStore.resolve("dgd-1", droppedStore.read("dgd-1").updatedAt().toString(),
+                "advance-to-gates", "operator", "");
+        workflowPolicy(home, """
+                    - { stage: implement, run: role, role: implementer, on_fail: stop }
+                    - { stage: review, run: role, role: reviewer, when: [review_required], on_fail: stop, on_findings: fix }
+                """);
+        Continuation.Carried droppedCarried = Continuation.continuation(dropped, "dgd-1");
+        TaskLoop.Outcome droppedAfter = new TaskLoop(new ProcessRunner())
+                .run(new ConfigLoader().load(dropped, "hello"), UserConfig.load(home), "dgd-2",
+                        false, droppedCarried.failover(), droppedCarried.continuation());
+        check.eq("a kept tree whose chain no longer has machine gates is not offered",
+                "kept_writer_tree_ungated", droppedAfter.reason());
+        check.that("and does not reach ready_for_human",
+                !droppedAfter.ok() && !"ready_for_human".equals(droppedAfter.reason())
+                        && !"human_gate".equals(droppedAfter.nextAction()));
+        check.eq("the decision stays a failure", "failure",
+                droppedAfter.summaryReport().get("decision_kind"));
+        check.eq("the writer is still not dispatched", 1, counted(droppedCount));
+        check.that("a reader can pass and it is still not a success",
+                steps(droppedAfter).stream().anyMatch(row ->
+                        "reviewer".equals(row.get("step")) && Boolean.TRUE.equals(row.get("ok"))));
+        check.that("no machine-gates receipt was written",
+                steps(droppedAfter).stream().noneMatch(row -> "gates".equals(row.get("step"))));
+        check.contains("the next step says the host gates did not pass it",
+                String.valueOf(droppedAfter.summaryReport().get("safe_next_step")), "machine-gates");
+
+        // Same backstop when the stage is still declared but skipped.
+        Path conditional = baselineProject(sandbox, "desk-gates-skipped", true);
+        writeProfiles(home, sandbox, "desk-gates-skipped", 1, 1);
+        Path conditionalCount = sandbox.resolve("desk-gates-skipped-impl.count");
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-desktop-blocked", conditionalCount, 1);
+        TaskLoop.Outcome conditionalStop = loop(conditional, home, "dgs-1");
+        check.eq("gates still in the chain, so the first stop is the host desktop",
+                "writer_blocked_by_host_desktop", conditionalStop.reason());
+        dev.oseer.approval.ApprovalStore conditionalStore = new dev.oseer.approval.ApprovalStore(conditional);
+        conditionalStore.resolve("dgs-1", conditionalStore.read("dgs-1").updatedAt().toString(),
+                "advance-to-gates", "operator", "");
+        workflowPolicy(home, """
+                    - { stage: implement, run: role, role: implementer, on_fail: stop }
+                    - { stage: gates, run: machine_gates, when: [risk_high], on_fail: fix }
+                    - { stage: review, run: role, role: reviewer, when: [review_required], on_fail: stop, on_findings: fix }
+                """);
+        Continuation.Carried conditionalCarried = Continuation.continuation(conditional, "dgs-1");
+        TaskLoop.Outcome conditionalAfter = new TaskLoop(new ProcessRunner())
+                .run(new ConfigLoader().load(conditional, "hello"), UserConfig.load(home), "dgs-2",
+                        false, conditionalCarried.failover(), conditionalCarried.continuation());
+        check.eq("a kept tree whose machine-gates stage is skipped is not offered",
+                "kept_writer_tree_ungated", conditionalAfter.reason());
+        check.that("and is not ready for a person",
+                !"ready_for_human".equals(conditionalAfter.reason())
+                        && !"human_gate".equals(conditionalAfter.nextAction()));
+        check.eq("the skipped gates stage is named",
+                List.of(Map.of("stage", "gates", "reason", "condition_not_met:risk_high")),
+                conditionalAfter.summaryReport().get("skipped_stages"));
+        check.that("and it did not run", steps(conditionalAfter).stream().noneMatch(row ->
+                "gates".equals(row.get("step")) || "gates".equals(row.get("stage"))));
+        check.eq("the writer is still not paid", 1, counted(conditionalCount));
+
+        // The acceptance digest is bound too, and the whole check runs before routing or gates.
+        Path acceptance = baselineProject(sandbox, "desk-acceptance", true);
+        writeProfiles(home, sandbox, "desk-acceptance", 1, 1);
+        Path acceptanceCount = sandbox.resolve("desk-acceptance.count");
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-desktop-blocked", acceptanceCount, 1);
+        loop(acceptance, home, "da-1");
+        dev.oseer.approval.ApprovalStore acceptanceStore = new dev.oseer.approval.ApprovalStore(acceptance);
+        acceptanceStore.resolve("da-1", acceptanceStore.read("da-1").updatedAt().toString(),
+                "advance-to-gates", "operator", "");
+        Map<String, Object> acceptancePrior = new java.util.LinkedHashMap<>(Json.parseObject(
+                Files.readString(acceptance.resolve(".oseer/runs/da-1/task-run.json"))));
+        acceptancePrior.put("acceptance_sha256", "not-the-acceptance-the-decision-saw");
+        Files.writeString(acceptance.resolve(".oseer/runs/da-1/task-run.json"), Json.write(acceptancePrior));
+        Continuation.Carried acceptanceCarried = Continuation.continuation(acceptance, "da-1");
+        TaskLoop.Outcome acceptanceMoved = new TaskLoop(new ProcessRunner())
+                .run(new ConfigLoader().load(acceptance, "hello"), UserConfig.load(home), "da-2",
+                        false, acceptanceCarried.failover(), acceptanceCarried.continuation());
+        check.eq("a kept tree whose acceptance digest moved is refused", "kept_writer_tree_changed",
+                acceptanceMoved.reason());
+        check.contains("and the refusal names the acceptance",
+                String.valueOf(((Map<?, ?>) acceptanceMoved.summaryReport().get("kept_writer_tree")).get("refused")),
+                "acceptance");
+        check.eq("the writer is not dispatched for a moved acceptance", 1, counted(acceptanceCount));
+        check.that("the refusal ran no baseline", steps(acceptanceMoved).stream().noneMatch(row ->
+                "baseline".equals(row.get("step"))));
+        check.that("and no model check", !acceptanceMoved.summaryReport().containsKey("model_check"));
+
+        // Two task files share an id. Switching which file is loaded moves only the acceptance digest.
+        Path twoFiles = baselineProject(sandbox, "desk-two-files", true);
+        Files.writeString(twoFiles.resolve(".oseer/tasks/other.yaml"),
+                Files.readString(twoFiles.resolve(".oseer/tasks/hello.yaml"))
+                        + "acceptance: [\"echo other-file\"]\n");
+        writeProfiles(home, sandbox, "desk-two-files", 1, 1);
+        Path twoFilesCount = sandbox.resolve("desk-two-files.count");
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-desktop-blocked", twoFilesCount, 1);
+        loop(twoFiles, home, "dtf-1");
+        dev.oseer.approval.ApprovalStore twoFilesStore = new dev.oseer.approval.ApprovalStore(twoFiles);
+        twoFilesStore.resolve("dtf-1", twoFilesStore.read("dtf-1").updatedAt().toString(),
+                "advance-to-gates", "operator", "");
+        Continuation.Carried twoFilesCarried = Continuation.continuation(twoFiles, "dtf-1");
+        TaskLoop.Outcome otherFile = new TaskLoop(new ProcessRunner())
+                .run(new ConfigLoader().load(twoFiles, "other"), UserConfig.load(home), "dtf-2",
+                        false, twoFilesCarried.failover(), twoFilesCarried.continuation());
+        check.eq("loading the other task file is refused", "kept_writer_tree_changed", otherFile.reason());
+        check.contains("because the selected acceptance changed",
+                String.valueOf(((Map<?, ?>) otherFile.summaryReport().get("kept_writer_tree")).get("refused")),
+                "acceptance");
+        check.that("and not because the contract directory changed",
+                !String.valueOf(((Map<?, ?>) otherFile.summaryReport().get("kept_writer_tree")).get("refused"))
+                        .contains("contract"));
+        check.eq("the writer is not redispatched", 1, counted(twoFilesCount));
+        check.that("and no baseline ran", steps(otherFile).stream().noneMatch(row ->
+                "baseline".equals(row.get("step"))));
+
+        // The binding is checked even when this workflow will not dispatch the writer.
+        Path skippedWriter = baselineProject(sandbox, "desk-skip-writer", true);
+        writeProfiles(home, sandbox, "desk-skip-writer", 1, 1);
+        Path skippedWriterCount = sandbox.resolve("desk-skip-writer.count");
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-desktop-blocked", skippedWriterCount, 1);
+        loop(skippedWriter, home, "dsw-1");
+        dev.oseer.approval.ApprovalStore skippedWriterStore = new dev.oseer.approval.ApprovalStore(skippedWriter);
+        skippedWriterStore.resolve("dsw-1", skippedWriterStore.read("dsw-1").updatedAt().toString(),
+                "advance-to-gates", "operator", "");
+        Map<String, Object> skippedPrior = new java.util.LinkedHashMap<>(Json.parseObject(
+                Files.readString(skippedWriter.resolve(".oseer/runs/dsw-1/task-run.json"))));
+        skippedPrior.put("acceptance_sha256", "acceptance-after-the-decision");
+        Files.writeString(skippedWriter.resolve(".oseer/runs/dsw-1/task-run.json"), Json.write(skippedPrior));
+        workflowPolicy(home, """
+                    - { stage: implement, run: role, role: implementer, when: [risk_high], on_fail: stop }
+                    - { stage: gates, run: machine_gates, on_fail: fix }
+                    - { stage: review, run: role, role: reviewer, when: [review_required], on_fail: stop, on_findings: fix }
+                """);
+        Continuation.Carried skippedWriterCarried = Continuation.continuation(skippedWriter, "dsw-1");
+        TaskLoop.Outcome skippedWriterAfter = new TaskLoop(new ProcessRunner())
+                .run(new ConfigLoader().load(skippedWriter, "hello"), UserConfig.load(home), "dsw-2",
+                        false, skippedWriterCarried.failover(), skippedWriterCarried.continuation());
+        check.eq("a skipped writer still has its kept tree checked first", "kept_writer_tree_changed",
+                skippedWriterAfter.reason());
+        check.contains("the refusal is the acceptance binding",
+                String.valueOf(((Map<?, ?>) skippedWriterAfter.summaryReport().get("kept_writer_tree")).get("refused")),
+                "acceptance");
+        check.eq("the writer was not paid", 1, counted(skippedWriterCount));
+        check.that("gates did not run before the binding failed",
+                steps(skippedWriterAfter).stream().noneMatch(row ->
+                        "gates".equals(row.get("step")) || "gates".equals(row.get("stage"))
+                                || "baseline".equals(row.get("step"))));
+
+        // A repair row with no subtask index must not hide that subtask 1 of 2 failed.
+        Path repairHides = baselineProject(sandbox, "desk-repair-hides", true);
+        Files.writeString(repairHides.resolve(".oseer/tasks/hello.yaml"),
+                Files.readString(repairHides.resolve(".oseer/tasks/hello.yaml")) + """
+                subtasks:
+                  - id: model
+                    goal: Write the result model
+                  - id: docs
+                    goal: Document the result
+                    depends_on: [model]
+                """);
+        writeProfiles(home, sandbox, "desk-repair-hides", 1, 1);
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "sequence:build,desktop", sandbox.resolve("desk-repair-hides.count"), 1);
+        workflowPolicy(home, """
+                    - { stage: implement, run: role, role: implementer, on_fail: fix }
+                    - { stage: gates, run: machine_gates, on_fail: fix }
+                    - { stage: review, run: role, role: reviewer, when: [review_required], on_fail: stop, on_findings: fix }
+                """);
+        TaskLoop.Outcome repairStop = loop(repairHides, home, "drh-1");
+        check.eq("a repair that reports a desktop block does not hide the failed subtask",
+                "fix_attempt_failed", repairStop.reason());
+        check.that("and does not offer advance-to-gates",
+                !new dev.oseer.approval.ApprovalStore(repairHides).read("drh-1").options()
+                        .contains("advance-to-gates"));
+
+        // The last planned subtask is the desktop failure, and every earlier one was dispatched.
+        Path lastSubtask = baselineProject(sandbox, "desk-last-subtask", true);
+        Files.writeString(lastSubtask.resolve(".oseer/tasks/hello.yaml"),
+                Files.readString(lastSubtask.resolve(".oseer/tasks/hello.yaml")) + """
+                subtasks:
+                  - id: model
+                    goal: Write the result model
+                  - id: docs
+                    goal: Document the result
+                    depends_on: [model]
+                """);
+        writeProfiles(home, sandbox, "desk-last-subtask", 1, 1);
+        Path lastCount = sandbox.resolve("desk-last-subtask.count");
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "sequence:impl,desktop", lastCount, 1);
+        TaskLoop.Outcome lastStop = loop(lastSubtask, home, "dls-1");
+        check.eq("a desktop failure on the last subtask is the environment stop",
+                "writer_blocked_by_host_desktop", lastStop.reason());
+        check.that("and advance-to-gates is offered",
+                new dev.oseer.approval.ApprovalStore(lastSubtask).read("dls-1").options()
+                        .contains("advance-to-gates"));
+        dev.oseer.approval.ApprovalStore lastStore = new dev.oseer.approval.ApprovalStore(lastSubtask);
+        lastStore.resolve("dls-1", lastStore.read("dls-1").updatedAt().toString(),
+                "advance-to-gates", "operator", "");
+        Map<String, Object> lastPrior = new java.util.LinkedHashMap<>(Json.parseObject(
+                Files.readString(lastSubtask.resolve(".oseer/runs/dls-1/task-run.json"))));
+        java.util.List<Object> keptSteps = new java.util.ArrayList<>();
+        if (lastPrior.get("steps") instanceof java.util.List<?> priorRows) {
+            for (Object row : priorRows) {
+                if (row instanceof Map<?, ?> map && map.get("subtask_index") instanceof Number index
+                        && index.intValue() == 2) {
+                    continue;
+                }
+                keptSteps.add(row);
+            }
+        }
+        lastPrior.put("steps", keptSteps);
+        Files.writeString(lastSubtask.resolve(".oseer/runs/dls-1/task-run.json"), Json.write(lastPrior));
+        int dispatchedBefore = counted(lastCount);
+        Continuation.Carried lastCarried = Continuation.continuation(lastSubtask, "dls-1");
+        TaskLoop.Outcome missingReceipt = new TaskLoop(new ProcessRunner())
+                .run(new ConfigLoader().load(lastSubtask, "hello"), UserConfig.load(home), "dls-2",
+                        false, lastCarried.failover(), lastCarried.continuation());
+        check.eq("a missing subtask receipt refuses the kept tree", "kept_writer_tree_changed",
+                missingReceipt.reason());
+        check.contains("because writer work remains",
+                String.valueOf(((Map<?, ?>) missingReceipt.summaryReport().get("kept_writer_tree")).get("refused")),
+                "writer work remains");
+        check.eq("the writer is not redispatched", dispatchedBefore, counted(lastCount));
+
+        // A later implementer this task will skip does not suppress the offer.
+        Path skippedLater = baselineProject(sandbox, "desk-skipped-later", true);
+        writeProfiles(home, sandbox, "desk-skipped-later", 1, 1);
+        Path skippedLaterCount = sandbox.resolve("desk-skipped-later.count");
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-desktop-blocked", skippedLaterCount, 1);
+        workflowPolicy(home, """
+                    - { stage: implement, run: role, role: implementer, on_fail: stop }
+                    - { stage: implement-next, run: role, role: implementer, when: [risk_high], on_fail: stop }
+                    - { stage: gates, run: machine_gates, on_fail: fix }
+                    - { stage: review, run: role, role: reviewer, when: [review_required], on_fail: stop, on_findings: fix }
+                """);
+        TaskLoop.Outcome skippedLaterStop = loop(skippedLater, home, "dsl-1");
+        check.eq("a skipped later implementer still leaves a desktop stop",
+                "writer_blocked_by_host_desktop", skippedLaterStop.reason());
+        check.that("and the offer is made",
+                new dev.oseer.approval.ApprovalStore(skippedLater).read("dsl-1").options()
+                        .contains("advance-to-gates"));
+        dev.oseer.approval.ApprovalStore skippedLaterStore = new dev.oseer.approval.ApprovalStore(skippedLater);
+        skippedLaterStore.resolve("dsl-1", skippedLaterStore.read("dsl-1").updatedAt().toString(),
+                "advance-to-gates", "operator", "");
+        Continuation.Carried skippedLaterCarried = Continuation.continuation(skippedLater, "dsl-1");
+        TaskLoop.Outcome skippedLaterAfter = new TaskLoop(new ProcessRunner())
+                .run(new ConfigLoader().load(skippedLater, "hello"), UserConfig.load(home), "dsl-2",
+                        false, skippedLaterCarried.failover(), skippedLaterCarried.continuation());
+        check.eq("consuming it still reaches the human gate (" + skippedLaterAfter.reason() + ")",
+                "ready_for_human", skippedLaterAfter.reason());
+        check.eq("the writer was not dispatched again", 1, counted(skippedLaterCount));
+
+        // A policy edit that inserts an earlier writer is not covered by the stopped stage's receipt.
+        Path inserted = baselineProject(sandbox, "desk-earlier-writer", true);
+        writeProfiles(home, sandbox, "desk-earlier-writer", 1, 1);
+        Path insertedCount = sandbox.resolve("desk-earlier-writer.count");
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-desktop-blocked", insertedCount, 1);
+        workflowPolicy(home, """
+                    - { stage: implement, run: role, role: implementer, on_fail: stop }
+                    - { stage: gates, run: machine_gates, on_fail: fix }
+                    - { stage: review, run: role, role: reviewer, when: [review_required], on_fail: stop, on_findings: fix }
+                """);
+        TaskLoop.Outcome insertedStop = loop(inserted, home, "dew-1");
+        check.eq("the single writer still stops on the host desktop",
+                "writer_blocked_by_host_desktop", insertedStop.reason());
+        dev.oseer.approval.ApprovalStore insertedStore = new dev.oseer.approval.ApprovalStore(inserted);
+        insertedStore.resolve("dew-1", insertedStore.read("dew-1").updatedAt().toString(),
+                "advance-to-gates", "operator", "");
+        workflowPolicy(home, """
+                    - { stage: implement-first, run: role, role: implementer, on_fail: stop }
+                    - { stage: implement, run: role, role: implementer, on_fail: stop }
+                    - { stage: gates, run: machine_gates, on_fail: fix }
+                    - { stage: review, run: role, role: reviewer, when: [review_required], on_fail: stop, on_findings: fix }
+                """);
+        Continuation.Carried insertedCarried = Continuation.continuation(inserted, "dew-1");
+        TaskLoop.Outcome insertedAfter = new TaskLoop(new ProcessRunner())
+                .run(new ConfigLoader().load(inserted, "hello"), UserConfig.load(home), "dew-2",
+                        false, insertedCarried.failover(), insertedCarried.continuation());
+        check.eq("an inserted earlier writer refuses the kept tree", "kept_writer_tree_changed",
+                insertedAfter.reason());
+        check.contains("because that writer never ran",
+                String.valueOf(((Map<?, ?>) insertedAfter.summaryReport().get("kept_writer_tree")).get("refused")),
+                "writer work remains");
+        check.eq("neither writer is paid", 1, counted(insertedCount));
+
+        // Gates passed an earlier tree. A reviewer repair moved the source and gates do not recheck.
+        Path finger = baselineProject(sandbox, "desk-fingerprint", true);
+        writeProfiles(home, sandbox, "desk-fingerprint", 1, 1);
+        Path fingerCount = sandbox.resolve("desk-fingerprint.count");
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-desktop-blocked", fingerCount, 1);
+        writeProfile(home, "loop-review", "reviewer", "reviewvendor", true,
+                "reviewer", "role, task_id, status, verdict, summary, findings",
+                "review", sandbox.resolve("desk-fingerprint-review.count"), 2);
+        workflowPolicy(home, """
+                    - { stage: implement, run: role, role: implementer, on_fail: stop }
+                    - { stage: gates, run: machine_gates, on_fail: fix, recheck_after_fix: false }
+                    - { stage: review, run: role, role: reviewer, when: [review_required], on_fail: stop, on_findings: fix, recheck_after_fix: true }
+                """);
+        TaskLoop.Outcome fingerStop = loop(finger, home, "dfp-1");
+        check.eq("the first stop is still the host desktop", "writer_blocked_by_host_desktop",
+                fingerStop.reason());
+        dev.oseer.approval.ApprovalStore fingerStore = new dev.oseer.approval.ApprovalStore(finger);
+        fingerStore.resolve("dfp-1", fingerStore.read("dfp-1").updatedAt().toString(),
+                "advance-to-gates", "operator", "");
+        Path growCount = sandbox.resolve("desk-fingerprint-grow.count");
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-grows", growCount, 1);
+        Continuation.Carried fingerCarried = Continuation.continuation(finger, "dfp-1");
+        TaskLoop.Outcome fingerAfter = new TaskLoop(new ProcessRunner())
+                .run(new ConfigLoader().load(finger, "hello"), UserConfig.load(home), "dfp-2",
+                        false, fingerCarried.failover(), fingerCarried.continuation());
+        check.eq("a gate receipt from before the repair is not the final tree (" + fingerAfter.reason() + ")",
+                "kept_writer_tree_ungated", fingerAfter.reason());
+        check.that("and the run is not ready for a person",
+                !"ready_for_human".equals(fingerAfter.reason())
+                        && !"human_gate".equals(fingerAfter.nextAction()));
+        Map<String, Object> passedGate = steps(fingerAfter).stream()
+                .filter(row -> Boolean.TRUE.equals(row.get("ok")) && "gates".equals(row.get("step")))
+                .findFirst().orElse(null);
+        Map<String, Object> repairRow = steps(fingerAfter).stream()
+                .filter(row -> row.get("fix_for") != null).findFirst().orElse(null);
+        check.that("gates did pass once", passedGate != null && passedGate.get("candidate_fingerprint") != null);
+        check.that("the repair moved the tree those gates passed",
+                passedGate != null && repairRow != null
+                        && !passedGate.get("candidate_fingerprint").equals(repairRow.get("candidate_fingerprint")));
+        check.eq("the original writer was not paid again", 1, counted(fingerCount));
+        check.eq("the repair writer ran once", 1, counted(growCount));
+
+        // The same repair, with gates willing to recheck, covers the tree the repair left.
+        Path recheck = baselineProject(sandbox, "desk-recheck", true);
+        writeProfiles(home, sandbox, "desk-recheck", 1, 1);
+        Path recheckCount = sandbox.resolve("desk-recheck.count");
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-desktop-blocked", recheckCount, 1);
+        writeProfile(home, "loop-review", "reviewer", "reviewvendor", true,
+                "reviewer", "role, task_id, status, verdict, summary, findings",
+                "review", sandbox.resolve("desk-recheck-review.count"), 2);
+        workflowPolicy(home, """
+                    - { stage: implement, run: role, role: implementer, on_fail: stop }
+                    - { stage: gates, run: machine_gates, on_fail: fix, recheck_after_fix: true }
+                    - { stage: review, run: role, role: reviewer, when: [review_required], on_fail: stop, on_findings: fix, recheck_after_fix: true }
+                """);
+        TaskLoop.Outcome recheckStop = loop(recheck, home, "drc-1");
+        check.eq("the recheck fixture still stops on the host desktop",
+                "writer_blocked_by_host_desktop", recheckStop.reason());
+        dev.oseer.approval.ApprovalStore recheckStore = new dev.oseer.approval.ApprovalStore(recheck);
+        recheckStore.resolve("drc-1", recheckStore.read("drc-1").updatedAt().toString(),
+                "advance-to-gates", "operator", "");
+        Path recheckGrow = sandbox.resolve("desk-recheck-grow.count");
+        writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                "implementer", "role, task_id, status, summary, files_changed",
+                "impl-grows", recheckGrow, 1);
+        Continuation.Carried recheckCarried = Continuation.continuation(recheck, "drc-1");
+        TaskLoop.Outcome recheckAfter = new TaskLoop(new ProcessRunner())
+                .run(new ConfigLoader().load(recheck, "hello"), UserConfig.load(home), "drc-2",
+                        false, recheckCarried.failover(), recheckCarried.continuation());
+        check.eq("gates that recheck after the repair can reach a person (" + recheckAfter.reason() + ")",
+                "ready_for_human", recheckAfter.reason());
+        long gatePasses = steps(recheckAfter).stream()
+                .filter(row -> Boolean.TRUE.equals(row.get("ok")) && "gates".equals(row.get("step")))
+                .count();
+        check.that("machine gates ran again after the repair", gatePasses >= 2);
+        check.eq("the original writer was not paid on the continuation", 1, counted(recheckCount));
+
+        // Symlink retargeting between identical-byte files must invalidate both kept-tree
+        // continuation and final settlement after a passing gate; unversioned legacy receipts
+        // must also be rejected when link identity is unproven.
+        if (!WINDOWS) {
+            Path sym = baselineProject(sandbox, "desk-symlink", true);
+            Files.writeString(sym.resolve("src/target-a.txt"), "identical-bytes\n");
+            Files.writeString(sym.resolve("src/target-b.txt"), "identical-bytes\n");
+            Path symLink = sym.resolve("src/link.txt");
+            Files.createSymbolicLink(symLink, Path.of("target-a.txt"));
+            dev.oseer.git.GitRepository symGit = new dev.oseer.git.GitRepository(sym, new ProcessRunner());
+            symGit.git(List.of("add", "src/target-a.txt", "src/target-b.txt", "src/link.txt"));
+            symGit.git(List.of("-c", "user.name=Overseer Tests", "-c", "user.email=oseer@example.invalid",
+                    "commit", "-m", "add symlink targets"));
+            writeProfiles(home, sandbox, "desk-symlink", 1, 1);
+            Path symCount = sandbox.resolve("desk-symlink.count");
+            writeProfile(home, "loop-impl", "implementer", "implvendor", false,
+                    "implementer", "role, task_id, status, summary, files_changed",
+                    "impl-desktop-blocked", symCount, 1);
+            writeProfile(home, "loop-review", "reviewer", "reviewvendor", true,
+                    "reviewer", "role, task_id, status, verdict, summary, findings",
+                    "review", sandbox.resolve("desk-symlink-review.count"), 2);
+            workflowPolicy(home, """
+                        - { stage: implement, run: role, role: implementer, on_fail: stop }
+                        - { stage: gates, run: machine_gates, on_fail: fix, recheck_after_fix: false }
+                        - { stage: review, run: role, role: reviewer, when: [review_required], on_fail: stop, on_findings: fix, recheck_after_fix: true }
+                    """);
+            TaskLoop.Outcome symStop = loop(sym, home, "dsym-1");
+            check.eq("symlink fixture stops on host desktop",
+                    "writer_blocked_by_host_desktop", symStop.reason());
+            dev.oseer.approval.ApprovalStore symStore = new dev.oseer.approval.ApprovalStore(sym);
+            symStore.resolve("dsym-1", symStore.read("dsym-1").updatedAt().toString(),
+                    "advance-to-gates", "operator", "");
+
+            // 1. Retarget symlink before continuation -> kept_writer_tree_changed.
+            Files.delete(symLink);
+            Files.createSymbolicLink(symLink, Path.of("target-b.txt"));
+            Continuation.Carried symCarried = Continuation.continuation(sym, "dsym-1");
+            TaskLoop.Outcome symBeforeCont = new TaskLoop(new ProcessRunner())
+                    .run(new ConfigLoader().load(sym, "hello"), UserConfig.load(home), "dsym-2",
+                            false, symCarried.failover(), symCarried.continuation());
+            check.eq("retargeting a symlink before continuation refuses the kept tree",
+                    "kept_writer_tree_changed", symBeforeCont.reason());
+
+            // 2. Restore original link target, but simulate a legacy unversioned fingerprint in decision.
+            Files.delete(symLink);
+            Files.createSymbolicLink(symLink, Path.of("target-a.txt"));
+            Path decisionFile = symStore.decisionPath("dsym-1");
+            String decisionJson = Files.readString(decisionFile);
+            String v2Fp = symStore.read("dsym-1").candidateFingerprint();
+            check.that("decision stores versioned v2 fingerprint", v2Fp != null && v2Fp.startsWith("v2:"));
+            Files.writeString(decisionFile, decisionJson.replace(v2Fp, v2Fp.substring(3)));
+            Continuation.Carried legacyCarried = Continuation.continuation(sym, "dsym-1");
+            TaskLoop.Outcome legacyRefused = new TaskLoop(new ProcessRunner())
+                    .run(new ConfigLoader().load(sym, "hello"), UserConfig.load(home), "dsym-legacy",
+                            false, legacyCarried.failover(), legacyCarried.continuation());
+            check.eq("unversioned legacy receipt cannot authorize kept-tree continuation",
+                    "kept_writer_tree_changed", legacyRefused.reason());
+
+            // 3. Restore versioned decision; gates pass on target-a, repair retargets symlink to target-b
+            // with recheck_after_fix: false -> settlement refuses with kept_writer_tree_ungated.
+            Files.writeString(decisionFile, decisionJson);
+            String retargetScript = "ln -sfn target-b.txt src/link.txt && "
+                    + "printf '{\"structuredOutput\":{\"role\":\"implementer\",\"task_id\":\"hello\","
+                    + "\"status\":\"completed\",\"summary\":\"retargeted\",\"files_changed\":[\"src/link.txt\"]}}\\n'";
+            Files.writeString(home.resolve("profiles/loop-impl.yaml"), """
+                    version: 1
+                    profile: loop-impl
+                    role: implementer
+                    vendor: implvendor
+                    command: /bin/sh
+                    read_only: false
+                    args:
+                      - "-c"
+                      - %s
+                    limits: { wall_clock_minutes: 2 }
+                    prompt_template: prompts/implementer.md
+                    json_schema: schemas/implementer.json
+                    artifact:
+                      required_fields: [role, task_id, status, summary, files_changed]
+                    verification:
+                      verified_on: "2026-08-26"
+                    """.formatted(yaml(retargetScript)));
+            Continuation.Carried afterGateCarried = Continuation.continuation(sym, "dsym-1");
+            TaskLoop.Outcome retargetAfterGate = new TaskLoop(new ProcessRunner())
+                    .run(new ConfigLoader().load(sym, "hello"), UserConfig.load(home), "dsym-3",
+                            false, afterGateCarried.failover(), afterGateCarried.continuation());
+            check.eq("retargeting a symlink after a passing gate fails settlement (" + retargetAfterGate.reason() + ")",
+                    "kept_writer_tree_ungated", retargetAfterGate.reason());
+        }
+    }
+
+    private static RoleRunner.Outcome blocked(String summary) {
+        return blocked(summary, null);
+    }
+
+    private static RoleRunner.Outcome blocked(String summary, Object commands) {
+        Map<String, Object> account = new java.util.LinkedHashMap<>();
+        account.put("summary", summary);
+        if (commands != null) account.put("commands_run", commands);
+        return new RoleRunner.Outcome(false, "role_reported_blocked", "implementer", "loop-impl",
+                "implvendor", Map.of(), null, Map.of("blocked_account", account));
+    }
+
     private void baselineChecks(Check check, Path sandbox, Path home) throws Exception {
         Path red = baselineProject(sandbox, "baseline-red", false);
         writeProfiles(home, sandbox, "baseline-red", 1, 1);
@@ -7298,11 +8339,14 @@ public final class TaskLoopTest implements Suite {
                 Path.of(String.valueOf(finalGate.get("report")))));
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> commands = (List<Map<String, Object>>) gateReport.get("commands");
-        check.eq("the final gate runs both baseline and focused task checks", 2, commands.size());
+        check.eq("the final gate runs health, the screen-capture baseline, and the task check",
+                3, commands.size());
         check.contains("the baseline command remains first after the agent changed the tree",
                 String.valueOf(commands.get(0).get("command")), "health.txt");
-        check.contains("and the task check follows it", String.valueOf(commands.get(1).get("command")),
-                "result.txt");
+        check.contains("the screen-capture baseline is the command a desktop stop must match",
+                String.valueOf(commands.get(1).get("command")), "screen-capture-ok");
+        check.contains("and the task check follows the baseline commands",
+                String.valueOf(commands.get(2).get("command")), "result.txt");
 
         dev.oseer.approval.ApprovalStore approvals =
                 new dev.oseer.approval.ApprovalStore(green);
@@ -7834,7 +8878,7 @@ public final class TaskLoopTest implements Suite {
                 project: %s
                 base_ref: HEAD
                 checks:
-                  health: [%s]
+                  health: [%s, "echo screen-capture-ok"]
                   task: [%s]
                 scopes:
                   app: ["src"]

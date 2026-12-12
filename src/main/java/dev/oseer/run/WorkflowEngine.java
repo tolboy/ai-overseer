@@ -1,5 +1,6 @@
 package dev.oseer.run;
 
+import dev.oseer.approval.HumanDecision;
 import dev.oseer.config.ConfigLoader;
 import dev.oseer.config.TaskSpec;
 import dev.oseer.config.UserConfig;
@@ -139,6 +140,10 @@ final class WorkflowEngine {
             runStage(stage, index);
         }
         if (deferredFindingsStop != null) throw new StopException(deferredFindingsStop);
+        // The chain is otherwise finished, which is what becomes ready_for_human. A kept
+        // writer tree still needs a machine-gates receipt from this run; checked here, after
+        // the stages have had their chance to produce one, not when the writer is skipped.
+        refuseUngatedKeptTree();
     }
 
     private void runStage(Workflow.Stage stage, int index) throws Exception {
@@ -149,11 +154,13 @@ final class WorkflowEngine {
             return;
         }
 
+        stopIfOnlyTheDesktopFailed(stage, outcome);
         while (outcome.failed() && "fix".equals(stage.onFail())
                 && RunFailurePolicy.canRepair(stage, outcome)
                 && fixRoundsUsed() < task.maxFixAttempts()) {
             fixRound(stage, index, failureContext(stage, outcome));
             outcome = execute(stage);
+            stopIfOnlyTheDesktopFailed(stage, outcome);
         }
         if (outcome.failed()) throw new StopException(terminalReason(stage, outcome));
         if (!judgesCandidate(stage, task)) {
@@ -194,6 +201,176 @@ final class WorkflowEngine {
             throw new StopException(stage.findingsReason());
         }
         finished(stage);
+    }
+
+    /**
+     * A writer whose only failures were host-desktop tests the baseline passed outside its
+     * sandbox stops as an environment problem, before a fix round pays another writer to hit
+     * the same wall. The person can keep the tree with {@code advance-to-gates}.
+     */
+    private void stopIfOnlyTheDesktopFailed(Workflow.Stage stage, StageOutcome outcome) {
+        if (outcome instanceof StageOutcome.Role role && outcome.failed()) {
+            stopIfOnlyTheDesktopFailed(stage, role.outcome());
+        }
+    }
+
+    private void stopIfOnlyTheDesktopFailed(Workflow.Stage stage, RoleRunner.Outcome outcome) {
+        // An earlier subtask, or a stage that still has a later implementer after it, is
+        // not "only the desktop": writer work remains, and advance-to-gates would skip it.
+        if (writerWorkRemains(stage)) return;
+        // advance-to-gates keeps the tree so a later machine-gates stage can verify it on
+        // the host. With none active after this writer, that answer would offer a success
+        // the gates never ran, so the stop stays an ordinary writer failure.
+        if (!activeMachineGatesFollow(stage)) return;
+        boolean candidatePresent;
+        try {
+            // changedSourcePaths throws when git cannot be read. hasSourceChanges returns
+            // true on that error, which would classify a stop whose candidate is unproven.
+            candidatePresent = outcome != null && !outcome.ok() && !baseline.changedSourcePaths().isEmpty();
+        } catch (Exception unreadable) {
+            return;
+        }
+        Map<String, Object> evidence = HostDesktopBlock.classify(outcome, summary, candidatePresent);
+        if (evidence == null) return;
+        evidence.put("stage", stage.name());
+        summary.put("environment_block", evidence);
+        progress.line("      " + RunNarration.pad(stage.name(), 10) + "the writer's only failures need "
+                + "the host desktop, which the baseline passed; stopping as environment, not work");
+        throw new StopException(HostDesktopBlock.REASON);
+    }
+
+    /**
+     * Writer work still owed after this stop. Every planned subtask of the stopped writer
+     * must have been dispatched, the failing one being the last, and a repair row without
+     * a subtask index does not count as that dispatch. Only a later implementer this plan
+     * will actually run suppresses the offer. A writer we cannot place fails closed.
+     */
+    private boolean writerWorkRemains(Workflow.Stage stage) {
+        Workflow.Stage writer = stage;
+        if (stage.kind() != Workflow.Kind.ROLE || !"implementer".equals(stage.role())) {
+            writer = writerStageOf(stage.fixWith());
+        }
+        if (writer == null || workflow.stages().indexOf(writer) < 0) return true;
+        int planned = task.subtasks().size();
+        boolean reached = false;
+        for (Workflow.Stage each : workflow.stages()) {
+            if (each.kind() != Workflow.Kind.ROLE || !"implementer".equals(each.role())) continue;
+            if (plan.skipReason(each) != null) continue;
+            boolean stopped = each == writer || each.name().equals(writer.name());
+            if (!KeptWriterTree.dispatched(steps, each.name(), planned, !stopped)) return true;
+            if (stopped) {
+                reached = true;
+                break;
+            }
+        }
+        if (!reached) return true;
+        return KeptWriterTree.laterActiveWriter(workflow, writer, user, task);
+    }
+
+    /**
+     * An active machine-gates stage later than the writer that just stopped.
+     * A stage whose {@code when} does not hold will not run, so it is not active.
+     * A writer this chain cannot place fails closed and does not offer advance-to-gates.
+     */
+    private boolean activeMachineGatesFollow(Workflow.Stage stage) {
+        Workflow.Stage writer = stage;
+        if (stage.kind() != Workflow.Kind.ROLE || !"implementer".equals(stage.role())) {
+            writer = writerStageOf(stage.fixWith());
+        }
+        if (writer == null) return false;
+        List<Workflow.Stage> stages = workflow.stages();
+        int writerAt = stages.indexOf(writer);
+        if (writerAt < 0) return false;
+        for (int index = writerAt + 1; index < stages.size(); index++) {
+            Workflow.Stage later = stages.get(index);
+            if (later.kind() == Workflow.Kind.MACHINE_GATES && plan.skipReason(later) == null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * {@code advance-to-gates}: the writer's tree from the run this continues is kept as the
+     * person saw it, and the first pass does not dispatch any writer stage. Refused, before
+     * any writer is skipped, when the decision is not that answer on that reason for this
+     * task, or the tree, diff base or contract moved.
+     */
+    private Map<String, Object> keptWriterTree(Workflow.Stage stage, String role) throws Exception {
+        if (!"implementer".equals(role) || attempt != 0 || carried == null || !carried.writerKept()) {
+            return null;
+        }
+        if (!baseline.hasSourceChanges()) throw new StopException("kept_writer_tree_empty");
+        String refused = keptTreeRefusal();
+        if (refused != null) {
+            summary.put("kept_writer_tree", Map.of("from_run", carried.fromRunId(), "refused", refused));
+            throw new StopException("kept_writer_tree_changed");
+        }
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("step", role);
+        row.put("stage", stage.name());
+        row.put("attempt", 0L);
+        row.put("ok", true);
+        row.put("code", "writer_tree_kept");
+        row.put("kept_from_run", carried.fromRunId());
+        row.put("decision", HumanDecision.ADVANCE_TO_GATES);
+        row.put("candidate_fingerprint", baseline.fingerprint());
+        return row;
+    }
+
+    /**
+     * The same binding as the lease check, including the live fingerprint. The tree can
+     * move between that check and the moment the writer stage is skipped.
+     */
+    private String keptTreeRefusal() {
+        return KeptWriterTree.refusal(loaded.root(), carried, summary, baseline.fingerprint(),
+                workflow, user, task);
+    }
+
+    /**
+     * advance-to-gates may be offered to a person only after a machine-gates stage has
+     * passed the kept tree in this run. The project baseline is not that receipt: it ran
+     * before the writer. A chain that skipped the stage, or never declared one, must not
+     * become ready_for_human. Ordinary runs, and a dry run, are not this path.
+     */
+    private void refuseUngatedKeptTree() {
+        if (dryRun || carried == null || !carried.writerKept()) return;
+        if (machineGatesPassedThisRun()) return;
+        Map<String, Object> refused = new LinkedHashMap<>();
+        if (carried.fromRunId() != null) refused.put("from_run", carried.fromRunId());
+        refused.put("refused", "no machine-gates stage passed on the kept tree in this run");
+        summary.put("kept_writer_tree", refused);
+        progress.line("      kept writer tree has no passing machine-gates receipt in this run; "
+                + "not offering it as ready");
+        throw new StopException("kept_writer_tree_ungated");
+    }
+
+    /**
+     * A machine-gates stage that finished in this run on the tree as it stands now.
+     * A passing receipt from an earlier fingerprint does not cover a later repair.
+     */
+    private boolean machineGatesPassedThisRun() {
+        Set<String> passed = new LinkedHashSet<>();
+        for (Workflow.Stage stage : workflow.stages()) {
+            if (stage.kind() == Workflow.Kind.MACHINE_GATES && completed.contains(stage.name())) {
+                passed.add(stage.name());
+            }
+        }
+        if (passed.isEmpty()) return false;
+        String now = baseline.fingerprint();
+        if (now == null || now.isBlank()) return false;
+        for (Map<String, Object> step : steps) {
+            if (!Boolean.TRUE.equals(step.get("ok"))) continue;
+            if (Boolean.TRUE.equals(step.get("dry_run")) || Boolean.TRUE.equals(step.get("reused"))) {
+                continue;
+            }
+            // GateStage labels every machine-gates dispatch "gates", whatever the stage
+            // was named, and stampStage records that name on the same row.
+            boolean gates = "gates".equals(step.get("step"))
+                    || (step.get("stage") != null && passed.contains(String.valueOf(step.get("stage"))));
+            if (gates && now.equals(step.get("candidate_fingerprint"))) return true;
+        }
+        return false;
     }
 
     private void finished(Workflow.Stage stage) {
@@ -239,6 +416,10 @@ final class WorkflowEngine {
         candidateWriters.recordWriterOutcome(fix);
         if (!fix.ok()) {
             requireDeadlineNotTheCause(fix);
+            // A contract the fix rewrote is the writer's doing, even when the account also
+            // names a host-desktop failure. Checked first so that stop cannot hide it.
+            baseline.requireUnchangedContract(loaded);
+            stopIfOnlyTheDesktopFailed(stage, fix);
             throw new StopException(RunFailurePolicy.reasonFor(fix, "fix_attempt_failed"));
         }
         reviews.recordRepairReceipt(fix, attempt, beforeRepair);
@@ -333,6 +514,16 @@ final class WorkflowEngine {
 
     private StageOutcome runRoleBody(Workflow.Stage stage) throws Exception {
         String role = stage.role();
+        Map<String, Object> kept = dryRun ? null : keptWriterTree(stage, role);
+        if (kept != null) {
+            budget.forgo(stage.name());
+            forgoSubtasks(stage);
+            steps.add(kept);
+            summary.put("writer_kept_from", carried.fromRunId());
+            progress.line("      " + RunNarration.pad(stage.name(), 10) + "kept the writer's tree from "
+                    + carried.fromRunId() + " (advance-to-gates); not dispatched");
+            return StageOutcome.Reused.INSTANCE;
+        }
         Map<String, Object> standing = takeReusableVerdict(stage, role);
         if (standing != null) {
             // A reused verdict is not a dispatch: neither the stage's own bound nor its later
@@ -379,6 +570,7 @@ final class WorkflowEngine {
         stampRouting(stage);
         if (dryRun) {
             if (result.failed()) previewStop(stage, result);
+            else candidateWriters.recordWriterOutcome(result.outcome());
             return visualReview ? StageOutcome.Preview.INSTANCE : result;
         }
         candidateWriters.recordWriterOutcome(result.outcome());
@@ -564,8 +756,17 @@ final class WorkflowEngine {
 
     private void previewStop(Workflow.Stage stage, StageOutcome.Role result) {
         if (summary.get("would_stop") != null) return;
-        summary.put("would_stop", terminalReason(stage, result));
         RoleRunner.Outcome outcome = result.outcome();
+        // LoopPreflight already proved live routing can pair an alternate writer with this
+        // reader and recorded routing_warning; do not promote that same independence gap to
+        // a hard stop during dry-run when the default unrouted writer ran.
+        if ("independent_review_unavailable".equals(summary.get("routing_warning"))
+                && "role_unresolved".equals(outcome.code())
+                && outcome.rejected() != null && !outcome.rejected().isEmpty()
+                && outcome.rejected().values().stream().allMatch(RoleResolver::isIndependenceReason)) {
+            return;
+        }
+        summary.put("would_stop", terminalReason(stage, result));
         StringBuilder why = new StringBuilder("stage " + stage.name() + ": " + outcome.code());
         if (outcome.rejected() != null && !outcome.rejected().isEmpty()) {
             why.append(", refused profiles ").append(outcome.rejected());

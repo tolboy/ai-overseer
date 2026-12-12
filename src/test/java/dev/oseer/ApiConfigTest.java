@@ -193,6 +193,74 @@ public final class ApiConfigTest implements Suite {
         check.eq("a removed cached connection cannot dispatch", "role_api_connection_missing",
                 new dev.oseer.execution.ApiExecutor().execute(pending).code());
         Files.writeString(connectionPath, savedConnection);
+        // M7: a profile stamped under a pre-canonicalization vendor alias (e.g. mistral -> mistralai)
+        // must still verify and remain eligible when all other inputs are unchanged, while still
+        // invalidating when another input (such as model) changes.
+        Path mistralFile = home.resolve("profiles/mistral-legacy.yaml");
+        String mistralBase = """
+                version: 1
+                profile: mistral-legacy
+                role: reviewer
+                runner: api
+                connection: probe-api
+                model_vendor: mistral
+                model: mistral/mistral-large
+                read_only: true
+                prompt_template: prompts/reviewer.md
+                json_schema: schemas/reviewer.json
+                enforce_schema: true
+                limits:
+                  wall_clock_minutes: 5
+                  max_output_tokens: 128
+                """;
+        Files.writeString(mistralFile, mistralBase);
+        Profile unboundMistral = UserConfig.load(home).profiles().get("mistral-legacy");
+        check.eq("mistral canonicalizes to mistralai", "mistralai", unboundMistral.independenceVendor());
+        String legacyContract = String.join("\n", "api-chat-v1", "api-context-v1",
+                unboundMistral.apiConnection().fingerprint(),
+                "reviewer", "mistral/mistral-large", "mistral", "128",
+                "prompts/reviewer.md", "schemas/reviewer.json", "true", "[]",
+                dev.oseer.git.GitRepository.sha256(template),
+                dev.oseer.git.GitRepository.sha256(schema));
+        String legacyStamp = java.util.HexFormat.of().formatHex(
+                java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(legacyContract.getBytes(StandardCharsets.UTF_8)));
+        Files.writeString(mistralFile, mistralBase + "verification:\n  verified_on: \"2026-10-01\"\n  connection_fingerprint: \""
+                + legacyStamp + "\"\n");
+        Profile legacyVerified = UserConfig.load(home).profiles().get("mistral-legacy");
+        check.that("a profile stamped under legacy vendor mistral still verifies after canonicalization",
+                legacyVerified.verified());
+        check.eq("resolver admits the legacy-stamped mistral profile", null,
+                new RoleResolver().candidates("reviewer", reviewPolicy("mistral-legacy"),
+                        Map.of("mistral-legacy", legacyVerified), RoleResolver.Writers.NONE,
+                        ignored -> true, Set.of()).getFirst().rejected());
+        // RoleContract legacy receipt compatibility: pre-upgrade mistral vendor spelling and
+        // legacy verification fingerprint must still match on continuation reuse.
+        Files.writeString(home.resolve("policy.yaml"),
+                "version: 1\nroles:\n  reviewer: { profiles: [mistral-legacy], strategy: first, require_independent_vendor: true }\n");
+        UserConfig legacyUser = UserConfig.load(home);
+        dev.oseer.config.Workflow.Stage reviewStage = legacyUser.policy().workflow().stages().stream()
+                .filter(s -> "review".equals(s.name())).findFirst().orElseThrow();
+        Map<String, Object> legacyReceiptContract = new java.util.LinkedHashMap<>(dev.oseer.role.RoleContract.of(
+                "review", "reviewer", legacyUser.policy().roles().get("reviewer"),
+                legacyUser.profiles().get("mistral-legacy"), legacyUser));
+        legacyReceiptContract.putAll(dev.oseer.role.RoleContract.routingOf(reviewStage));
+        legacyReceiptContract.put("vendor", "mistral");
+        legacyReceiptContract.put("model_vendor", "mistral");
+        legacyReceiptContract.put("api_connection_fingerprint", legacyStamp);
+        check.eq("legacy mistral role_contract receipt matches upgraded mistralai profile", null,
+                dev.oseer.role.RoleContract.differenceFrom(legacyReceiptContract, reviewStage, legacyUser));
+        Map<String, Object> differentVendorContract = new java.util.LinkedHashMap<>(legacyReceiptContract);
+        differentVendorContract.put("vendor", "openai");
+        check.that("a genuinely different vendor in role_contract still declines reuse",
+                dev.oseer.role.RoleContract.differenceFrom(differentVendorContract, reviewStage, legacyUser) != null);
+        Files.deleteIfExists(home.resolve("policy.yaml"));
+        Files.writeString(mistralFile, Files.readString(mistralFile)
+                .replace("mistral/mistral-large", "mistral/mistral-small"));
+        check.that("changing the model still invalidates the legacy mistral stamp",
+                !UserConfig.load(home).profiles().get("mistral-legacy").verified());
+        Files.deleteIfExists(mistralFile);
+
         String stamped = Files.readString(file);
         String connectionText = Files.readString(home.resolve("connections/probe-api.yaml"));
         String templateText = Files.readString(template);

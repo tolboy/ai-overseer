@@ -387,6 +387,11 @@ public final class PreparationHardeningTest implements Suite {
         check.eq("dry-run previewed pinned planner", "plan-alt", dryReview.get("planner_profile"));
         check.eq("dry-run previewed pinned plan_reviewer", "rev-alt", dryReview.get("reviewer_profile"));
         check.eq("dry-run previewed independent assurance", RoleResolver.INDEPENDENT, dryReview.get("assurance"));
+        List<Map<String, Object>> dryCast = (List<Map<String, Object>>) dry.report().get("cast");
+        check.that("the do dry-run cast names the pinned planner", dryCast.stream().anyMatch(row ->
+                "prepare".equals(row.get("stage")) && "plan-alt".equals(row.get("profile"))));
+        check.that("and the pinned plan reviewer", dryCast.stream().anyMatch(row ->
+                "plan-review".equals(row.get("stage")) && "rev-alt".equals(row.get("profile"))));
 
         // 3. Full `oseer do --prepare always` (Preparation + TaskLoop + WorkflowAdmission.overlayGap)
         // must accept prepare and plan-review overrides without throwing run_override_unknown_stage.
@@ -404,6 +409,56 @@ public final class PreparationHardeningTest implements Suite {
         check.eq("full run used pinned plan_reviewer", "rev-alt", fullHistory.get(0).get("reviewer_profile"));
         check.that("full run actually executed implementer and created output",
                 Files.isRegularFile(fullProj.resolve("src/result.txt")));
+        DoCommand.Outcome reused = new DoCommand(new ProcessRunner())
+                .withOverride(bootstrapOverride)
+                .run(new DoCommand.Options(fullProj, GOAL, "app", "low", "hello", "ov-reuse",
+                        "HEAD", true, true, false, false, false, false, null, "auto"),
+                        UserConfig.load(home));
+        check.that("reusing the contract still previews", reused.ok());
+        check.that("a reused contract admits the prepare pin",
+                !"run_override_invalid".equals(reused.code()));
+        List<Map<String, Object>> skipped = (List<Map<String, Object>>) reused.report().get("skipped_stages");
+        check.that("prepare is reported skipped because the contract was reused", skipped.stream().anyMatch(row ->
+                "prepare".equals(row.get("stage")) && "contract_reused".equals(row.get("reason"))));
+        check.that("and plan-review is skipped with it", skipped.stream().anyMatch(row ->
+                "plan-review".equals(row.get("stage")) && "contract_reused".equals(row.get("reason"))));
+
+        DoCommand.Outcome alwaysExisting = new DoCommand(new ProcessRunner())
+                .withOverride(bootstrapOverride)
+                .run(new DoCommand.Options(fullProj, GOAL, "app", "low", "hello", "ov-always-existing",
+                        "HEAD", true, true, false, false, false, false, null, "always"),
+                        UserConfig.load(home));
+        check.that("prepare always dry-run on an existing contract succeeds", alwaysExisting.ok());
+        List<Map<String, Object>> alwaysCast =
+                (List<Map<String, Object>>) alwaysExisting.report().get("cast");
+        check.that("and the cast still names prepare", alwaysCast.stream().anyMatch(row ->
+                "prepare".equals(row.get("stage")) && "plan-alt".equals(row.get("profile"))));
+        check.that("and plan-review", alwaysCast.stream().anyMatch(row ->
+                "plan-review".equals(row.get("stage")) && "rev-alt".equals(row.get("profile"))));
+
+        // M4: --prepare always --draft-only --dry-run on an existing contract preserves the
+        // preparation cast (prepare and plan-review) through finishDraftOnly.
+        DoCommand.Outcome alwaysDraftDry = new DoCommand(new ProcessRunner())
+                .withOverride(bootstrapOverride)
+                .run(new DoCommand.Options(fullProj, GOAL, "app", "low", "hello", "ov-always-draft-dry",
+                        "HEAD", true, true, false, false, false, true, null, "always"),
+                        UserConfig.load(home));
+        check.that("prepare always --draft-only --dry-run on existing contract succeeds", alwaysDraftDry.ok());
+        List<Map<String, Object>> draftDryCast =
+                (List<Map<String, Object>>) alwaysDraftDry.report().get("cast");
+        check.that("draft-only dry-run keeps prepare in cast", draftDryCast != null && draftDryCast.stream().anyMatch(row ->
+                "prepare".equals(row.get("stage")) && "plan-alt".equals(row.get("profile"))));
+        check.that("draft-only dry-run keeps plan-review in cast", draftDryCast != null && draftDryCast.stream().anyMatch(row ->
+                "plan-review".equals(row.get("stage")) && "rev-alt".equals(row.get("profile"))));
+
+        // Live --prepare auto reuse with bootstrap overrides also succeeds (not only dryRun=true).
+        DoCommand.Outcome liveReuse = new DoCommand(new ProcessRunner())
+                .withOverride(bootstrapOverride)
+                .run(new DoCommand.Options(fullProj, GOAL, "app", "low", "hello", "ov-reuse-live",
+                        "HEAD", true, false, false, false, false, false, null, "auto"),
+                        UserConfig.load(home));
+        check.that("live auto reuse admits bootstrap overrides",
+                !"run_override_invalid".equals(liveReuse.code()));
 
         // 4. Operator pin cannot waive strict independence.
         Path samePinProj = sandbox.resolve("override-same-pin");
@@ -454,10 +509,98 @@ public final class PreparationHardeningTest implements Suite {
         DoCommand.Outcome skippedPin = new DoCommand(new ProcessRunner())
                 .withOverride(RunOverride.fromArgs(new String[] {"--use", "prepare=plan-alt"}))
                 .run(new DoCommand.Options(autoSkip, GOAL, "app", "low", "hello", "ov-auto-skip",
+                        "HEAD", true, true, false, false, false, false, null, "auto"),
+                        UserConfig.load(home));
+        check.that("a skipped auto prepare admits --use prepare",
+                !"run_override_invalid".equals(skippedPin.code()));
+
+        Files.writeString(home.resolve("policy.yaml"), """
+                version: 1
+                roles:
+                  implementer:
+                    profiles: [stub-impl]
+                    strategy: first
+                    require_independent_vendor: false
+                  reviewer:
+                    profiles: [rev-code]
+                    strategy: first
+                    require_independent_vendor: true
+                review:
+                  required_for_risk: [medium, high]
+                """);
+        Path fresh = sandbox.resolve("auto-no-planner");
+        scaffoldProject(fresh);
+        DoCommand.Outcome draftedNew = new DoCommand(new ProcessRunner())
+                .run(new DoCommand.Options(fresh, GOAL, "app", "low", "hello", "ov-no-planner",
+                        "HEAD", true, true, false, false, false, false, null, "auto"),
+                        UserConfig.load(home));
+        check.that("auto with no planner still previews a new contract", draftedNew.ok());
+        check.eq("and the contract was drafted, not reused", false, draftedNew.report().get("task_existed"));
+        Object freshSkipped = draftedNew.report().get("skipped_stages");
+        boolean claimedReuse = freshSkipped instanceof List<?> rows && rows.stream().anyMatch(row ->
+                row instanceof Map<?, ?> map && "contract_reused".equals(map.get("reason")));
+        check.that("a newly drafted contract is not labelled contract_reused", !claimedReuse);
+        boolean markedNoPlanner = freshSkipped instanceof List<?> rows && rows.stream().anyMatch(row ->
+                row instanceof Map<?, ?> map && "prepare".equals(map.get("stage"))
+                        && "planner_not_configured".equals(map.get("reason")));
+        check.that("fresh auto without planner marks prepare skipped as planner_not_configured", markedNoPlanner);
+
+        // M4: --prepare auto --use prepare=... with no planner configured is consistent in Preview and Start.
+        Path freshWithPin = sandbox.resolve("auto-no-planner-pin");
+        scaffoldProject(freshWithPin);
+        DoCommand.Outcome freshPinDry = new DoCommand(new ProcessRunner())
+                .withOverride(RunOverride.fromArgs(new String[] {"--use", "prepare=plan-alt"}))
+                .run(new DoCommand.Options(freshWithPin, GOAL, "app", "low", "hello", "ov-no-planner-pin-dry",
+                        "HEAD", true, true, false, false, false, false, null, "auto"),
+                        UserConfig.load(home));
+        check.that("auto no-planner preview admits --use prepare", freshPinDry.ok());
+        List<Map<String, Object>> pinDrySkipped =
+                (List<Map<String, Object>>) freshPinDry.report().get("skipped_stages");
+        check.that("auto no-planner preview marks prepare skipped",
+                pinDrySkipped != null && pinDrySkipped.stream().anyMatch(row ->
+                        "prepare".equals(row.get("stage")) && "planner_not_configured".equals(row.get("reason"))));
+        DoCommand.Outcome freshPinLive = new DoCommand(new ProcessRunner())
+                .withOverride(RunOverride.fromArgs(new String[] {"--use", "prepare=plan-alt"}))
+                .run(new DoCommand.Options(freshWithPin, GOAL, "app", "low", "hello", "ov-no-planner-pin-live",
                         "HEAD", true, false, false, false, false, false, null, "auto"),
                         UserConfig.load(home));
-        check.that("skipped --prepare auto refuses --use prepare=", !skippedPin.ok());
-        check.eq("skipped auto pin is run_override_invalid", "run_override_invalid", skippedPin.code());
+        check.that("auto no-planner live start also admits --use prepare",
+                !"run_override_invalid".equals(freshPinLive.code()));
+
+        // B2: generic-vendor planners (saved model or gateway alias) resolve developer from
+        // recorded vendor_attempts and never credit a strict plan_reviewer as independent.
+        writePlannerProfile(home, "plan-local", "local", "plan");
+        Path planLocalYaml = home.resolve("profiles/plan-local.yaml");
+        String baseLocalPlanner = Files.readString(planLocalYaml).replace(
+                "\"--prompt-file\", \"{{prompt_file}}\"",
+                "\"--prompt-file\", \"{{prompt_file}}\", \"--model\", \"{{model}}\"");
+        Files.writeString(planLocalYaml, baseLocalPlanner + "model: anthropic/claude-opus-4-6\n");
+        writePlanReviewerProfile(home, "rev-anthropic-strict", "anthropic", "plan-review-pass",
+                sandbox.resolve("local-plan-rev.count"), 1);
+        writePolicy(home, List.of("plan-local"), List.of("rev-anthropic-strict"), true, "stub-impl", "rev-code");
+
+        Path localPlanOverrideProj = sandbox.resolve("local-planner-anthropic");
+        scaffoldProject(localPlanOverrideProj);
+        DoCommand.Outcome localPlanSameDev = new DoCommand(new ProcessRunner())
+                .run(new DoCommand.Options(localPlanOverrideProj, GOAL, "app", "low", "hello", "ov-local-plan-anth",
+                        "HEAD", true, false, false, false, false, true, null, "always"),
+                        UserConfig.load(home));
+        check.that("generic planner running anthropic model refuses strict anthropic plan_reviewer",
+                !localPlanSameDev.ok());
+        check.eq("reports independent_review_unavailable", "independent_review_unavailable",
+                localPlanSameDev.code());
+
+        Files.writeString(planLocalYaml, baseLocalPlanner + "model: gateway-alias\n");
+        Path localPlanAliasProj = sandbox.resolve("local-planner-alias");
+        scaffoldProject(localPlanAliasProj);
+        DoCommand.Outcome localPlanAlias = new DoCommand(new ProcessRunner())
+                .run(new DoCommand.Options(localPlanAliasProj, GOAL, "app", "low", "hello", "ov-local-plan-alias",
+                        "HEAD", true, false, false, false, false, true, null, "always"),
+                        UserConfig.load(home));
+        check.that("generic planner with gateway alias refuses strict anthropic plan_reviewer",
+                !localPlanAlias.ok());
+        check.eq("gateway alias planner reports independent_review_unavailable",
+                "independent_review_unavailable", localPlanAlias.code());
     }
 
     private String setupAmendmentProject(Path project, String runId) throws Exception {

@@ -47,9 +47,21 @@ public final class CredentialResolver {
         if (connection.credentialRef() == null) state = "not_required";
         else {
             try {
-                String value = read(connection);
-                present = value != null && !value.isBlank();
-                state = !present ? "missing" : acceptable(value) ? "ready" : "invalid";
+                if (connection.apiKeyEnv() == null && connection.osStoreTarget() != null && store.available()) {
+                    // Presence only: a status page must not pull the secret into this process.
+                    OsCredentialStore.Presence presence;
+                    try {
+                        presence = store.presence(connection.osStoreTarget());
+                    } catch (RuntimeException failure) {
+                        throw new IllegalStateException("connection credential source could not be read");
+                    }
+                    present = presence != OsCredentialStore.Presence.ABSENT;
+                    state = switch (presence) { case PRESENT -> "ready"; case ABSENT -> "missing"; case INVALID -> "invalid"; };
+                } else {
+                    String value = read(connection);
+                    present = value != null && !value.isBlank();
+                    state = !present ? "missing" : acceptable(value) ? "ready" : "invalid";
+                }
             } catch (IllegalStateException failure) {
                 state = "unavailable";
             }

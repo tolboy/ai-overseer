@@ -5,6 +5,8 @@ vendor: claude
 command: claude
 runner: direct
 read_only: true
+# Passed per call through {{model}}, so a dashboard run can choose another model for that run only.
+model: opus
 
 # The prompt goes on stdin, not in argv. On Windows the JVM does not escape a
 # double quote inside an argument, and this prompt embeds the artifact schema:
@@ -15,6 +17,8 @@ args:
   - "-p"
   - "--output-format"
   - "json"
+  - "--model"
+  - "{{model}}"
   - "--max-turns"
   - "12"
   - "--allowedTools"

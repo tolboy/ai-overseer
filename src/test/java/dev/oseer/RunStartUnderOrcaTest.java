@@ -266,7 +266,10 @@ public final class RunStartUnderOrcaTest implements Suite {
         Path log = Files.createTempFile(sandbox, "orca-calls-", ".json");
         Path stdout = Files.createTempFile(sandbox, "stdout-", ".txt");
         Path stderr = Files.createTempFile(sandbox, "stderr-", ".txt");
-        List<String> command = new ArrayList<>(List.of(javaExecutable(), "-cp", absoluteClassPath(),
+        // The harness decodes both redirected streams as UTF-8. Set their encoding explicitly:
+        // Windows JDKs can otherwise use the console code page for redirected output.
+        List<String> command = new ArrayList<>(List.of(javaExecutable(),
+                "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-cp", absoluteClassPath(),
                 UnderFakeOrca.class.getName(), log.toString()));
         command.addAll(List.of(args));
         ProcessBuilder builder = new ProcessBuilder(command).directory(cwd.toFile())

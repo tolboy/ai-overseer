@@ -87,7 +87,7 @@ public final class ApiExecutor implements RoleExecutor {
         if (effortProblem != null) return failure(effortProblem, started, "", evidence);
         String dispatchedFingerprint = profile.apiFingerprint();
         if (profile.apiSettings().verificationFingerprint() != null
-                && !profile.apiSettings().verificationFingerprint().equals(dispatchedFingerprint)) {
+                && !profile.matchesVerificationFingerprint(profile.apiSettings().verificationFingerprint())) {
             return failure("role_api_profile_changed", started, "", evidence);
         }
         if (profile.apiSettings().verificationFingerprint() != null) {

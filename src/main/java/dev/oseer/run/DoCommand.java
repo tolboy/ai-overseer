@@ -123,6 +123,8 @@ public final class DoCommand {
     private final RunOverride override;
     private RunReadiness readiness;
     private TaskRouting taskRouting;
+    /** Prepare and plan-review rows from a dry run that already resolved them. */
+    private List<Map<String, Object>> pendingPreparationCast = List.of();
 
     public DoCommand(ProcessRunner processes) { this(processes, Progress.SILENT); }
 
@@ -190,6 +192,7 @@ public final class DoCommand {
     }
 
     public Outcome run(Options options, UserConfig user) throws Exception {
+        pendingPreparationCast = List.of();
         Path requested = options.project();
         if (looksMangled(options.goal())) {
             return fail("goal_mangled_by_console_encoding", requested, requested, null,
@@ -266,6 +269,7 @@ public final class DoCommand {
     private Outcome runOwned(Options options, UserConfig user, Path requested, Path root,
                              Isolation.Placement placement, String backend, String taskId, String runId,
                              String isolateFrom, WorktreeLease.Scope execution) throws Exception {
+        pendingPreparationCast = List.of();
         if (!Files.isRegularFile(root.resolve(".oseer/project.yaml"))) {
             try {
                 new ProjectInitializer().initialize(root, options.baseRef());
@@ -492,6 +496,11 @@ public final class DoCommand {
         if (explicitBudget && !options.dryRun()) runner.within(TaskLoop.preparationGate(ceilings));
         Preparation.Outcome prepared = runner.run(root, project, user, taskId, runId,
                 options.goal(), scope, risk, PlannerDraft.Access.DO_DEFAULT, options.dryRun());
+        if (options.dryRun() && contractExists) {
+            // The new-contract dry run returns before the loop. An existing contract
+            // continues into the loop, which has no prepare stage of its own.
+            pendingPreparationCast = preparationCast(prepared);
+        }
         if (!prepared.ok()) {
             Map<String, Object> report = fail(prepared.code(), requested, root, taskId,
                     prepared.message() == null ? prepared.code() : prepared.message()).report();
@@ -525,6 +534,15 @@ public final class DoCommand {
             if (preparationPlan != null) {
                 report.put("budget_plan", preparationPlan.toMap(preparationCap, user.policy().repairReserve()));
             }
+            // No contract yet. The preparation dry run already resolved prepare and plan-review,
+            // and the overlay cast is what the workflow would dispatch from the draft inputs.
+            List<Map<String, Object>> cast = new ArrayList<>(preparationCast(prepared));
+            RunOverride shown = override == null ? RunOverride.NONE : override;
+            // An explicit draft mode is not a review. review_required can then be skipped
+            // when the risk does not require it, instead of staying undecided.
+            Boolean reviewOnly = options.mode() == null ? null : Boolean.FALSE;
+            cast.addAll(WorkflowPreview.overlayCast(user, shown, risk, reviewOnly, null));
+            report.put("cast", cast);
             if (prepared.planReview() != null) report.put("plan_review", prepared.planReview());
             PreparationStopRecorder.attachCorpusVisibility(report, root, runId, user.home());
             return new PreparedPlan(null, null, null, null, null, 0,
@@ -566,15 +584,31 @@ public final class DoCommand {
                 card, preparationCap, null);
     }
 
+    private static List<Map<String, Object>> preparationCast(Preparation.Outcome prepared) {
+        List<Map<String, Object>> cast = new ArrayList<>();
+        if (prepared != null && prepared.role() != null) {
+            cast.add(Preparation.castRow(Preparation.STAGE_PREPARE, "planner", prepared.role()));
+        }
+        if (prepared != null && prepared.planReview() != null) {
+            cast.add(Preparation.castRow(Preparation.STAGE_PLAN_REVIEW, "plan_reviewer", prepared.planReview()));
+        }
+        return cast;
+    }
+
     private Outcome checkPreparationReadiness(Options options, UserConfig user, Path root, Path requested,
                                               String taskId, String runId, TaskSpec.ResolvedTask measured)
             throws Exception {
         Map<String, Profile> checksByKey = new LinkedHashMap<>();
         Set<String> checkRoles = new LinkedHashSet<>(Preparation.payingRoles(user));
         Set<String> bootstrapRoles = Set.copyOf(checkRoles);
+        boolean reviewByRisk = user.policy() != null
+                && user.policy().reviewRequiredForRisk().contains(measured.risk());
         if (!options.draftOnly()) {
             for (Workflow.Stage stage : user.policy().workflow().stages()) {
-                if (stage.kind() == Workflow.Kind.ROLE) checkRoles.add(stage.role());
+                if (stage.kind() == Workflow.Kind.ROLE
+                        && WorkflowAdmission.skipReason(stage, user, measured, reviewByRisk) == null) {
+                    checkRoles.add(stage.role());
+                }
             }
         }
         for (String role : checkRoles) {
@@ -583,7 +617,7 @@ public final class DoCommand {
                 for (String name : spec.profiles()) {
                     Profile profile = user.profiles().get(name);
                     if (profile != null && profile.verified() && profile.role().equals(role)) {
-                        checksByKey.putIfAbsent(profile.name() + "@" + profile.effort(), profile);
+                        checksByKey.putIfAbsent(profile.name() + "@" + profile.model() + "@" + profile.effort(), profile);
                     }
                 }
             }
@@ -594,7 +628,8 @@ public final class DoCommand {
         }
         if (!options.draftOnly() && user.policy() != null && user.policy().workflow() != null) {
             for (Workflow.Stage stage : user.policy().workflow().stages()) {
-                if (stage.kind() == Workflow.Kind.ROLE) {
+                if (stage.kind() == Workflow.Kind.ROLE
+                        && WorkflowAdmission.skipReason(stage, user, measured, reviewByRisk) == null) {
                     addOverriddenReadinessProfile(checksByKey, user, stage.name(), stage.role());
                 }
             }
@@ -628,9 +663,9 @@ public final class DoCommand {
             }
         }
         if (base == null || !base.verified() || !base.role().equals(role)) return;
-        Profile effective = override.adapt(stage, base, user.profiles());
+        Profile effective = override.adapt(stage, base, user.profiles(), user);
         if (effective != null && effective.verified() && effective.role().equals(role)) {
-            checksByKey.putIfAbsent(effective.name() + "@" + effective.effort(), effective);
+            checksByKey.putIfAbsent(effective.name() + "@" + effective.model() + "@" + effective.effort(), effective);
         }
     }
 
@@ -656,6 +691,23 @@ public final class DoCommand {
         report.put("scope", scope);
         report.put("risk", risk);
         report.put("lands", false);
+        if (options.dryRun()) report.put("dry_run", true);
+        if (!pendingPreparationCast.isEmpty()) {
+            List<Map<String, Object>> cast = new ArrayList<>();
+            for (Map<String, Object> row : pendingPreparationCast) {
+                cast.add(new LinkedHashMap<>(row));
+            }
+            report.put("cast", cast);
+        }
+        if (!dispatchPlanner && "auto".equals(options.prepare())) {
+            String skipReason = drafted.existed() ? "contract_reused" : "planner_not_configured";
+            List<Map<String, Object>> skipped = new ArrayList<>();
+            skipped.add(Map.of("stage", Preparation.STAGE_PREPARE, "reason", skipReason));
+            if (Preparation.reviewsPlans(user)) {
+                skipped.add(Map.of("stage", Preparation.STAGE_PLAN_REVIEW, "reason", skipReason));
+            }
+            report.put("skipped_stages", skipped);
+        }
         if (preparationPlan != null) {
             report.put("budget_plan", preparationPlan.toMap(preparationCap, user.policy().repairReserve()));
         }
@@ -718,9 +770,44 @@ public final class DoCommand {
         if (planReview != null) report.put("plan_review", planReview);
         report.put("summary", String.valueOf(loop.summary()));
         report.put("steps", loop.summaryReport().get("steps"));
-        for (String carried : List.of("preexisting_violations", "resolution", "would_stop")) {
+        for (String carried : List.of("preexisting_violations", "resolution", "would_stop",
+                "routing_warning", "cast", "skipped_stages")) {
             Object value = loop.summaryReport().get(carried);
             if (value != null) report.put(carried, value);
+        }
+        if (!pendingPreparationCast.isEmpty()) {
+            List<Map<String, Object>> cast = new ArrayList<>(pendingPreparationCast);
+            if (report.get("cast") instanceof List<?> rows) {
+                for (Object row : rows) {
+                    if (row instanceof Map<?, ?> map) {
+                        Map<String, Object> copy = new LinkedHashMap<>();
+                        map.forEach((key, value) -> copy.put(String.valueOf(key), value));
+                        cast.add(copy);
+                    }
+                }
+            }
+            report.put("cast", cast);
+        }
+        // Report the actual skip reason for an auto preparation that did not dispatch a planner:
+        // reused existing contract vs no planner configured on a fresh draft.
+        if (preparation != null && "auto".equals(preparation.mode()) && !preparation.includedInPlan()) {
+            String skipReason = (drafted != null && drafted.existed())
+                    ? "contract_reused" : "planner_not_configured";
+            List<Map<String, Object>> skipped = new ArrayList<>();
+            if (report.get("skipped_stages") instanceof List<?> rows) {
+                for (Object row : rows) {
+                    if (row instanceof Map<?, ?> map) {
+                        Map<String, Object> copy = new LinkedHashMap<>();
+                        map.forEach((key, value) -> copy.put(String.valueOf(key), value));
+                        skipped.add(copy);
+                    }
+                }
+            }
+            skipped.add(Map.of("stage", Preparation.STAGE_PREPARE, "reason", skipReason));
+            if (Preparation.reviewsPlans(user)) {
+                skipped.add(Map.of("stage", Preparation.STAGE_PLAN_REVIEW, "reason", skipReason));
+            }
+            report.put("skipped_stages", skipped);
         }
         report.put("decision_path", loop.summaryReport().get("decision_path"));
         report.put("decision_state", loop.summaryReport().get("decision_state"));

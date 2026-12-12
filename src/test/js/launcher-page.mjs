@@ -48,6 +48,11 @@ vm.runInNewContext(script, {document, window:{}, fetch, Option:Element, setTimeo
 
 (async () => {
     await flush();
+    // The kind panels are synced on load, not only on change: a restored radio fires no event.
+    assert.equal(element('launch-do').hidden, false, 'do panel shown for kind do on load');
+    assert.equal(element('launch-run').hidden, true, 'run panel hidden for kind do on load');
+    assert.equal(element('launch-goal').required, true, 'goal is required for do');
+    assert.equal(element('launch-goal').disabled, false, 'goal is editable for do');
     const form = element('launch-form');
     const preview = element('launch-preview');
     const start = element('launch-start');

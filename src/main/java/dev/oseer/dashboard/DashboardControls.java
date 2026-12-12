@@ -3,25 +3,12 @@ package dev.oseer.dashboard;
 /** Same-origin, text-only controls; requests cannot carry filenames, commands or raw YAML. */
 final class DashboardControls {
     private DashboardControls() {}
-    static final String BUDGET_HTML = """
-            <fieldset><legend>{{t:next.task_mode}}</legend><div class="next-fields">
-            <label>{{t:next.mode}}<select id="task-mode" aria-describedby="task-mode-help"><option value="">{{t:next.not_set}}</option><option value="quick">{{t:next.quick_small_change}}</option><option value="bug">{{t:next.bug_bug_fix}}</option><option value="task">{{t:next.task_regular_task}}</option><option value="refactor">{{t:next.refactor_no_behavior_changes}}</option><option value="review">{{t:next.review_read_only}}</option><option value="review-fix">{{t:next.review_fix_audit_then_fix}}</option></select></label>
-            </div><p id="task-mode-help" class="muted">{{t:next.mode_fills_only_what_the}}</p></fieldset>
-            <fieldset><legend>{{t:next.task_budgets}}</legend><div class="next-fields">
-            <label>{{t:next.calls_1_50}}<input id="limit-max_role_runs" type="number" min="1" max="50" step="1" required></label>
-            <label>{{t:next.cost_usd_0_no_spending}}<input id="limit-max_cost_usd" type="number" min="0" max="10000" step="any" required></label>
-            <label>{{t:next.cost_mode}}<select id="limit-cost_cap"><option value="threshold">{{t:next.threshold_on_known_spending}}</option><option value="strict">{{t:next.strict_cap_with_reservations}}</option></select></label>
-            <label>{{t:next.chain_time_minutes_1_1440}}<input id="limit-max_elapsed_minutes" type="number" min="1" max="1440" step="1" placeholder="{{t:next.unlimited}}"></label>
-            <label>{{t:next.fixes_0_10}}<input id="limit-max_fix_attempts" type="number" min="0" max="10" step="1"></label>
-            <label>{{t:next.call_timeout_minutes_1_240}}<input id="limit-timeout_minutes" type="number" min="1" max="240" step="1"></label>
-            <label>{{t:next.human_question_deadline_hours_1}}<input id="limit-gate_ttl_hours" type="number" min="1" max="720" step="1" placeholder="{{t:next.no_deadline}}"></label>
-            </div><p class="muted">{{t:next.unpriced_costs_remain_unknown_a}}</p></fieldset>
-            """;
     static final String HTML = """
             <section id="personal-settings" class="editor" aria-labelledby="personal-title">
             <p id="settings-receipt" role="status" aria-live="polite"></p>
             <h2 id="personal-title">{{t:next.personal_defaults}}</h2>
             <p class="muted">{{t:next.saved_in_your_personal_policy}}</p>
+            <label>{{t:dash.task}}<select id="personal-task"><option value="">{{t:dash.loading_tasks}}</option></select></label>
             <p id="personal-status" role="status" aria-live="polite">{{t:next.choose_a_task_to_check}}</p>
             <div id="personal-roles"></div>
             <fieldset><legend>{{t:next.retries_and_failovers}}</legend><div class="next-fields">
@@ -53,35 +40,13 @@ final class DashboardControls {
             """;
 
     static final String SCRIPT = """
-            const limitKeys=['max_role_runs','max_cost_usd','cost_cap','max_elapsed_minutes','max_fix_attempts','timeout_minutes','gate_ttl_hours'];
             const personalKeys=['on_quota_exhausted','on_vendor_failure','max_per_stage','max_attempts','backoff_seconds','repair_reserve'];
-            let taskEdit=null,personalEdit=null,personalData=null,personalGeneration=0,analyticsGeneration=0;
+            let personalEdit=null,personalData=null,personalGeneration=0,analyticsGeneration=0;
             async function settingsPost(path,request){const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Overseer-Token':token},body:JSON.stringify(request)});const result=await response.json();
             if(!response.ok)throw Error(response.status===409?'{{t:next.settings_conflict}}'+(result.error??'config_conflict')+'{{t:next.reload_and_check_the_diff}}':result.message??result.error);return result}
-            function clearTaskEdit(){taskEdit=null;$('task-apply').disabled=true;$('task-edit-diff').textContent='';$('task-edit-file').textContent='';$('task-save-status').textContent=''}
-            const modeHelp={'':'{{t:next.mode_not_set_task_and}}',quick:'{{t:next.quick_low_risk_policy_usually}}',bug:'{{t:next.bug_requires_reproduce_a_command}}',task:'{{t:next.task_no_preset_same_as}}',refactor:'{{t:next.refactor_behavior_stays_the_same}}',review:'{{t:next.review_help}}','review-fix':'{{t:next.review_fix_help}}'};
-            function drawModeHelp(){$('task-mode-help').textContent=modeHelp[$('task-mode').value]??''}
-            function fillLimits(d){for(const key of limitKeys)$('limit-'+key).value=d[key]??'';$('task-mode').value=d.mode??'';drawModeHelp()}
-            $('task-mode').addEventListener('change',()=>{drawModeHelp();clearNext();$('next-status').textContent='{{t:next.mode_changed_click_check_lineup}}';$('next-preview').disabled=false});
-            for(const key of limitKeys)$('limit-'+key).addEventListener('input',()=>{clearNext();$('next-status').textContent='{{t:next.budget_changed_repeat_preview_before}}'});
-            function taskChanges(){const use=Object.create(null),limits=Object.create(null);
-            for(const field of $('next-stages').querySelectorAll('[data-next-stage]'))for(const control of field.querySelectorAll('[data-next-kind]')){const value=control.value.trim();if(value)(use[control.dataset.nextKind]??=Object.create(null))[field.dataset.nextStage]=value}
-            for(const key of limitKeys){const input=$('limit-'+key);if(!input.reportValidity())throw Error('{{t:next.check_the_budget}} '+key);const v=input.value===''?null:key==='cost_cap'?input.value:Number(input.value);if(v!==nextData[key])limits[key]=v}
-            const changes={use,limits},mode=$('task-mode').value||null;if(mode!==(nextData.mode??null))changes.mode=mode;return changes}
             function previewText(p){const plan=p.budget_plan;return '{{t:next.minimum_calls}} '+plan.minimum_success_calls+' · cap: '+plan.requested_cap+' {{t:next.reserve}} '+plan.repair_reserve+
             (plan.recovery_branches.length?'\\n{{t:next.fixes}}\\n'+plan.recovery_branches.map(b=>b.stage+'{{t:next.another}} '+b.calls_required_here+' {{t:next.calls}} '+(b.repair_allowed_under_cap?'{{t:next.fits}}':'{{t:next.does_not_fit}}')).join('\\n'):'')}
             function problemText(p){return (p.problems||[]).map(p=>(p.stage?p.stage+': ':'')+(p.code??p.stop_reason??'{{t:next.rejected}}')+' · '+(p.message??'')).join('\\n')}
-            async function previewTask(){if(!nextData)return;clearNext();const generation=nextGeneration;$('next-preview').disabled=true;
-            try{const request={task:nextData.task,revision:nextData.revision,target:'task',changes:taskChanges()},result=await settingsPost('/api/settings/preview',request);if(generation!==nextGeneration)return;
-            taskEdit={...request,preview_sha256:result.preview_sha256};const p=result.preview,e=result.exports;
-            $('next-cast').textContent=p.would_run.map(plannedDispatch).join('\\n');$('next-budget').textContent=previewText(p);$('next-problems').textContent=problemText(p);
-            $('task-edit-file').textContent=result.file;$('task-edit-diff').textContent=result.diff;$('task-apply').disabled=!result.apply_allowed;
-            $('next-dry-command').value=e?.dry_run_command??'';$('next-run-command').value=e?.run_command??'';const overlay=e?.task_overlay??'';$('next-yaml').value=/^\\s*(use:\\s*)?\\{\\}\\s*$/.test(overlay)?'':overlay;
-            for(const button of document.querySelectorAll('[data-next-copy]'))button.disabled=!$(button.dataset.nextCopy).value;
-            $('next-result').hidden=false;$('next-status').textContent=!p.settings_ok?'{{t:next.there_are_reasons_for_rejection}}':e?'{{t:next.lineup_and_budget_validated_you}}':'{{t:next.lineup_and_budget_validated_save}}';
-            }catch(e){if(generation===nextGeneration)$('next-status').textContent=e.message}finally{if(nextData)$('next-preview').disabled=false}}
-            $('task-apply').addEventListener('click',async()=>{if(!taskEdit)return;const edit=taskEdit;clearTaskEdit();$('next-preview').disabled=true;$('task-save-status').textContent='{{t:next.saving}}';
-            try{const result=await settingsPost('/api/settings/apply',edit);$('settings-receipt').textContent='{{t:next.task_saved}} '+result.file+' · backup: '+result.backup;await loadConfig();$('next-status').textContent='{{t:next.task_settings_saved_repeat_preview}}'}catch(e){$('task-save-status').textContent=e.message;clearNext();$('next-status').textContent=e.message}});
             function clearPersonal(){personalGeneration++;personalEdit=null;$('personal-result').hidden=true;$('personal-apply').disabled=true}
             async function loadPersonal(task){clearPersonal();personalData=null;$('personal-preview').disabled=true;$('personal-roles').replaceChildren();const generation=personalGeneration;
             if(!task){$('personal-status').textContent='{{t:next.choose_a_task}}';return}$('personal-status').textContent='{{t:next.reading_personal_policy}}';
@@ -94,7 +59,7 @@ final class DashboardControls {
             for(const key of personalKeys)$('personal-'+key).value=d[key];$('personal-preview').disabled=false;$('personal-status').textContent='{{t:next.personal_policy_loaded_preview_will}} '+task+'.';
             }catch(e){if(generation===personalGeneration)$('personal-status').textContent=e.message}}
             for(const key of personalKeys)$('personal-'+key).addEventListener('input',()=>{clearPersonal();$('personal-status').textContent='{{t:next.policy_changed_repeat_preview}}'});
-            $('personal-reload').addEventListener('click',()=>loadPersonal($('next-task').value));
+            $('personal-reload').addEventListener('click',()=>loadPersonal($('personal-task').value));
             function personalChanges(){const changes={roles:Object.create(null)};for(const field of $('personal-roles').querySelectorAll('[data-personal-role]')){const row=Object.create(null);for(const control of field.querySelectorAll('[data-role-kind]'))row[control.dataset.roleKind]=control.dataset.roleKind==='profiles'?control.value.split(',').map(p=>p.trim()).filter(Boolean):control.value||null;changes.roles[field.dataset.personalRole]=row}
             for(const key of personalKeys){const input=$('personal-'+key);if(!input.reportValidity())throw Error('{{t:next.check}} '+key);changes[key]=input.type==='number'?Number(input.value):input.value}return changes}
             $('personal-preview').addEventListener('click',async()=>{if(!personalData)return;clearPersonal();const generation=personalGeneration;$('personal-preview').disabled=true;
@@ -120,6 +85,6 @@ final class DashboardControls {
             $('analytics-status').textContent='{{t:next.read}} '+new Date(d.observed_at).toLocaleTimeString()+'{{t:next.known_unknown_number_of_measurements}}';
             }catch(e){if(generation===analyticsGeneration)$('analytics-status').textContent='{{t:next.analytics_unavailable}} '+e.message}}
             for(const id of ['analytics-task','analytics-run'])$(id).addEventListener('input',()=>{analyticsGeneration++;$('analytics-status').textContent='{{t:next.filter_changed_click_refresh_analytics}}'});
-            $('analytics-reload').addEventListener('click',loadAnalytics);loadAnalytics();
+            $('analytics-reload').addEventListener('click',loadAnalytics);onceShown('analytics',loadAnalytics);
             """;
 }

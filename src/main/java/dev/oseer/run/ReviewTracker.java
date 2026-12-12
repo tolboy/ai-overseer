@@ -348,11 +348,12 @@ final class ReviewTracker {
 
     private String assuranceOf(Object resolved, String vendor) {
         if (!candidateWriters.readersAvoid().known()) return RoleResolver.UNPROVEN;
-        if (resolved instanceof String label && !label.isBlank()
-                && !RoleResolver.NONE.equals(label) && !RoleResolver.UNPROVEN.equals(label)) {
+        if (resolved instanceof String label && !label.isBlank() && !RoleResolver.NONE.equals(label)) {
             return label;
         }
-        if (vendor != null && candidateWriters.contains(vendor)) return "coauthor";
+        String canonical = vendor == null || vendor.isBlank() ? null : dev.oseer.config.Profile.canonicalVendor(vendor);
+        if (dev.oseer.config.ModelDeveloper.isUnprovenDeveloper(canonical)) return RoleResolver.UNPROVEN;
+        if (candidateWriters.contains(canonical)) return "coauthor";
         return RoleResolver.INDEPENDENT;
     }
 

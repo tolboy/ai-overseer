@@ -97,6 +97,182 @@ public final class ModelRoutingLoopTest implements Suite {
         check.eq("continuation does not repay the implementer",List.of("alternate","review","review"),continuation.calls);
         check.eq("continuation identifies selection reuse","first",routing(resumed).get("selection_reused_from"));
         check.that("prior implementation judgement is reused",resumed.summaryReport().get("reused_judgements") instanceof Map<?,?>);
+
+        // M2: standby writer is NOT promised by Preview while a primary writer is eligible,
+        // matching live routing (ModelRoutingPlan.permitted).
+        Fixture standbyPreview = new Fixture();
+        Files.writeString(standbyPreview.home.resolve("profiles/rev-openai.yaml"),
+                "version: 1\nprofile: rev-openai\nrole: reviewer\nvendor: openai\nmodel: fixture-model\n"
+                + "runner: direct\ncommand: java\nargs: ['-version']\nread_only: true\n"
+                + "prompt_template: prompts/reviewer.md\njson_schema: schemas/reviewer.json\n"
+                + "verification: {verified_on: '2026-10-29'}\n");
+        Files.writeString(standbyPreview.home.resolve("policy.yaml"), """
+                version: 1
+                roles:
+                  implementer: {profiles: [primary, alternate], strategy: first, api_fallback_profiles: [alternate], fallback_standby: true}
+                  reviewer: {profiles: [rev-openai], strategy: first, require_independent_vendor: true}
+                review: {required_for_risk: [medium, high]}
+                workflow:
+                  stages:
+                    - {stage: implement, run: role, role: implementer, on_fail: stop}
+                    - {stage: gates, run: machine_gates, on_fail: stop}
+                    - {stage: review, run: role, role: reviewer, on_fail: stop, on_findings: stop}
+                """);
+        var standbyDry = standbyPreview.loop((u,p,t,targets,progress)->advice(Map.of("implement","alternate")))
+                .withOverride(new RunOverride(Map.of("review","rev-openai"),Map.of(),Map.of()))
+                .run(standbyPreview.loaded(), standbyPreview.user(), "standby-dry", true);
+        check.eq("preview does not promise standby writer while primary is eligible",
+                "independent_review_unavailable", standbyDry.summaryReport().get("would_stop"));
+        check.eq("preview emits no routing_warning for an inadmissible standby writer",
+                null, standbyDry.summaryReport().get("routing_warning"));
+        var standbyLive = standbyPreview.loop((u,p,t,targets,progress)->advice(Map.of("implement","alternate")))
+                .withOverride(new RunOverride(Map.of("review","rev-openai"),Map.of(),Map.of()))
+                .run(standbyPreview.loaded(), standbyPreview.user(), "standby-live", false);
+        check.that("live routing rejects the same standby roster", !standbyLive.ok());
+
+        // M2: strict_cost_cap disables live routing, so Preview and dispatchPreview must not
+        // rebuild the cast with routableAssignment.
+        Fixture strictCap = new Fixture();
+        Files.writeString(strictCap.home.resolve("profiles/rev-openai.yaml"),
+                "version: 1\nprofile: rev-openai\nrole: reviewer\nvendor: openai\nmodel: fixture-model\n"
+                + "runner: direct\ncommand: java\nargs: ['-version']\nread_only: true\n"
+                + "limits: { wall_clock_minutes: 5, max_cost_usd: 1.0 }\n"
+                + "prompt_template: prompts/reviewer.md\njson_schema: schemas/reviewer.json\n"
+                + "verification: {verified_on: '2026-10-29'}\n");
+        for (String pName : List.of("primary", "alternate")) {
+            Path pf = strictCap.home.resolve("profiles/" + pName + ".yaml");
+            Files.writeString(pf, Files.readString(pf) + "limits: { wall_clock_minutes: 5, max_cost_usd: 1.0 }\n");
+        }
+        Files.writeString(strictCap.home.resolve("policy.yaml"), """
+                version: 1
+                roles:
+                  implementer: {profiles: [primary, alternate], strategy: first}
+                  reviewer: {profiles: [rev-openai], strategy: first, require_independent_vendor: true}
+                review: {required_for_risk: [medium, high]}
+                workflow:
+                  stages:
+                    - {stage: implement, run: role, role: implementer, on_fail: stop}
+                    - {stage: gates, run: machine_gates, on_fail: stop}
+                    - {stage: review, run: role, role: reviewer, on_fail: stop, on_findings: stop}
+                """);
+        Files.writeString(strictCap.root.resolve(".oseer/tasks/task.yaml"),
+                Files.readString(strictCap.root.resolve(".oseer/tasks/task.yaml"))
+                        .replace("cost_cap: off", "cost_cap: strict, max_cost_usd: 10.0"));
+        var strictDry = strictCap.loop((u,p,t,targets,progress)->advice(Map.of("implement","alternate")))
+                .withOverride(new RunOverride(Map.of("review","rev-openai"),Map.of(),Map.of()))
+                .run(strictCap.loaded(), strictCap.user(), "strict-dry", true);
+        check.eq("strict_cost_cap preview stops instead of promising routed cast",
+                "independent_review_unavailable", strictDry.summaryReport().get("would_stop"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> strictCast = (List<Map<String, Object>>) strictDry.summaryReport().get("cast");
+        Map<String, Object> strictRevRow = strictCast.stream()
+                .filter(r -> "review".equals(r.get("stage"))).findFirst().orElseThrow();
+        check.eq("strict_cost_cap cast keeps review unresolved", null, strictRevRow.get("profile"));
+
+        // M2: WorkflowAdmission.withPreviewWriter uses effective writer developer (e.g. generic writer
+        // running anthropic model conflicts with anthropic reviewer in Preview).
+        Fixture genericWriterPrev = new Fixture();
+        Files.writeString(genericWriterPrev.home.resolve("profiles/local-anth.yaml"),
+                "version: 1\nprofile: local-anth\nrole: implementer\nvendor: local\n"
+                + "model: anthropic/claude-opus-4-6\nrunner: direct\ncommand: java\nargs: ['-version']\nread_only: false\n"
+                + "prompt_template: prompts/implementer.md\njson_schema: schemas/implementer.json\n"
+                + "verification: {verified_on: '2026-10-29'}\n");
+        Files.writeString(genericWriterPrev.home.resolve("policy.yaml"), """
+                version: 1
+                roles:
+                  implementer: {profiles: [local-anth], strategy: first}
+                  reviewer: {profiles: [dependent], strategy: first, require_independent_vendor: true}
+                review: {required_for_risk: [medium, high]}
+                workflow:
+                  stages:
+                    - {stage: implement, run: role, role: implementer, on_fail: stop}
+                    - {stage: gates, run: machine_gates, on_fail: stop}
+                    - {stage: review, run: role, role: reviewer, on_fail: stop, on_findings: stop}
+                """);
+        var genericDry = genericWriterPrev.loop((u,p,t,targets,progress)->advice(Map.of()))
+                .run(genericWriterPrev.loaded(), genericWriterPrev.user(), "generic-dry", true);
+        check.eq("generic writer running anthropic model conflicts with anthropic reviewer in preview",
+                "independent_review_unavailable", genericDry.summaryReport().get("would_stop"));
+
+        // M2: preview, dry-run, and live dispatch share effective-profile admission in BOTH directions.
+        Fixture peerOverride = new Fixture();
+        Files.writeString(peerOverride.home.resolve("profiles/claude-impl.yaml"),
+                "version: 1\nprofile: claude-impl\nrole: implementer\nvendor: anthropic\n"
+                + "model: claude-opus-4-6\nrunner: direct\ncommand: java\nargs: ['-version', '--model', '{{model}}']\n"
+                + "read_only: false\nprompt_template: prompts/implementer.md\njson_schema: schemas/implementer.json\n"
+                + "verification: {verified_on: '2026-10-29'}\n");
+        Files.writeString(peerOverride.home.resolve("profiles/claude-rev.yaml"),
+                "version: 1\nprofile: claude-rev\nrole: reviewer\nvendor: anthropic\n"
+                + "model: claude-sonnet-4-6\nrunner: direct\ncommand: java\nargs: ['-version', '--model', '{{model}}']\n"
+                + "read_only: true\nprompt_template: prompts/reviewer.md\njson_schema: schemas/reviewer.json\n"
+                + "verification: {verified_on: '2026-10-29'}\n");
+        Files.writeString(peerOverride.home.resolve("policy.yaml"), """
+                version: 1
+                roles:
+                  implementer: {profiles: [claude-impl], strategy: first}
+                  reviewer:
+                    profiles: [claude-rev]
+                    strategy: first
+                    require_independent_vendor: false
+                    same_vendor_peer: {implementer: claude-impl, reviewer: claude-rev}
+                review: {required_for_risk: [medium, high]}
+                workflow:
+                  stages:
+                    - {stage: implement, run: role, role: implementer, on_fail: stop}
+                    - {stage: gates, run: machine_gates, on_fail: stop}
+                    - {stage: review, run: role, role: reviewer, on_fail: stop, on_findings: stop}
+                """);
+        Files.writeString(peerOverride.root.resolve(".oseer/tasks/task.yaml"),
+                Files.readString(peerOverride.root.resolve(".oseer/tasks/task.yaml"))
+                        + "review_assurance: same_vendor_peer\n");
+        Files.writeString(CheckSettings.file(peerOverride.home), "version: 1\nrouting:\n  model_selection_enabled: false\n");
+
+        // Direction 1: valid saved peer pair overridden so reviewer uses writer's exact model must fail preview & dry-run.
+        RunOverride sameModelOverride = RunOverride.fromArgs(new String[] {"--model", "review=claude-opus-4-6"});
+        Map<String, Object> sameSettings = TaskLoop.settingsPreview(
+                peerOverride.root, peerOverride.loaded(), peerOverride.user(), sameModelOverride, p -> true);
+        check.eq("settingsPreview rejects reviewer override to writer exact model",
+                Boolean.FALSE, sameSettings.get("settings_ok"));
+        List<Map<String, Object>> sameDispatch = TaskLoop.dispatchPreview(
+                peerOverride.root, peerOverride.loaded(), peerOverride.user(), p -> true, sameModelOverride);
+        Map<String, Object> sameRevRow = sameDispatch.stream()
+                .filter(r -> "review".equals(r.get("stage"))).findFirst().orElseThrow();
+        check.eq("dispatchPreview leaves same-model reviewer unresolved", null, sameRevRow.get("profile"));
+        check.contains("dispatchPreview explains peer_same_model_as_writer",
+                String.valueOf(sameRevRow.get("unresolved")), "peer_same_model_as_writer");
+        var sameDry = peerOverride.loop((u,p,t,targets,progress)->advice(Map.of()))
+                .withOverride(sameModelOverride)
+                .run(peerOverride.loaded(), peerOverride.user(), "peer-same-dry", true);
+        check.eq("dry-run records predicted writer and stops on same-model reviewer override",
+                "independent_review_unavailable", sameDry.summaryReport().get("would_stop"));
+
+        // Direction 2 (reverse): writer overridden to saved reviewer model AND reviewer overridden to distinct model
+        // must succeed in settingsPreview, dispatchPreview, dry-run, AND live dispatch.
+        RunOverride swappedOverride = RunOverride.fromArgs(new String[] {
+                "--model", "implement=claude-sonnet-4-6", "--model", "review=claude-opus-4-6"});
+        Map<String, Object> swappedSettings = TaskLoop.settingsPreview(
+                peerOverride.root, peerOverride.loaded(), peerOverride.user(), swappedOverride, p -> true);
+        check.eq("settingsPreview admits distinct swapped peer overrides",
+                Boolean.TRUE, swappedSettings.get("settings_ok"));
+        List<Map<String, Object>> swappedDispatch = TaskLoop.dispatchPreview(
+                peerOverride.root, peerOverride.loaded(), peerOverride.user(), p -> true, swappedOverride);
+        Map<String, Object> swappedRevRow = swappedDispatch.stream()
+                .filter(r -> "review".equals(r.get("stage"))).findFirst().orElseThrow();
+        check.eq("dispatchPreview resolves swapped reviewer profile", "claude-rev", swappedRevRow.get("profile"));
+        check.eq("dispatchPreview shows overridden reviewer model", "claude-opus-4-6", swappedRevRow.get("model"));
+        var swappedDry = peerOverride.loop((u,p,t,targets,progress)->advice(Map.of()))
+                .withOverride(swappedOverride)
+                .run(peerOverride.loaded(), peerOverride.user(), "peer-swapped-dry", true);
+        check.eq("dry-run admits distinct swapped peer overrides", null, swappedDry.summaryReport().get("would_stop"));
+        check.eq("dry-run records predicted writer model in writer_models",
+                List.of("claude-sonnet-4-6"), swappedDry.summaryReport().get("writer_models"));
+        var swappedLive = peerOverride.loop((u,p,t,targets,progress)->advice(Map.of()))
+                .withOverride(swappedOverride)
+                .run(peerOverride.loaded(), peerOverride.user(), "peer-swapped-live", false);
+        check.eq("live dispatch also succeeds for distinct swapped peer overrides (" + swappedLive.reason() + ")",
+                "ready_for_human", swappedLive.reason());
+        check.eq("live dispatch credits same_vendor_peer", "same_vendor_peer",
+                swappedLive.summaryReport().get("review_assurance"));
     }
     private static Map<?,?> routing(TaskLoop.Outcome result){return (Map<?,?>)result.summaryReport().get("task_routing");}
     private static TaskRouting.Result advice(Map<String,String> choices){return new TaskRouting.Result(new RunOverride(choices,Map.of(),Map.of()),

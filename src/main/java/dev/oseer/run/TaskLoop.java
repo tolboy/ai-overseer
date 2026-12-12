@@ -141,8 +141,22 @@ public final class TaskLoop {
      * What a previous run's recorded decision carries into this one.
      */
     public record Continuation(String fromRunId, String rejectionNote, boolean reuseJudgements,
-                               boolean rejection) {
+                               boolean rejection, boolean writerKept) {
         public static final Continuation NONE = new Continuation(null, null, false, false);
+
+        /** Every continuation except {@code advance-to-gates}: the writer is dispatched as usual. */
+        public Continuation(String fromRunId, String rejectionNote, boolean reuseJudgements,
+                            boolean rejection) {
+            this(fromRunId, rejectionNote, reuseJudgements, rejection, false);
+        }
+
+        /**
+         * {@code advance-to-gates}: the writer's tree from {@code fromRunId} is kept as written
+         * and the first pass goes straight to the machine gates and the readers.
+         */
+        public static Continuation keepingWriter(String fromRunId, String note) {
+            return new Continuation(fromRunId, note, false, false, true);
+        }
 
         /** A continuation that is not a rejection. Advance carries a note this way. */
         public Continuation(String fromRunId, String rejectionNote, boolean reuseJudgements) {
@@ -345,6 +359,13 @@ public final class TaskLoop {
         return RunFailurePolicy.isAboutTheWork(reason);
     }
 
+    /** {@link HostDesktopBlock#classify}, for tests outside this package. */
+    public static Map<String, Object> hostDesktopBlock(dev.oseer.role.RoleRunner.Outcome outcome,
+                                                       Map<String, Object> summary,
+                                                       boolean candidatePresent) {
+        return HostDesktopBlock.classify(outcome, summary, candidatePresent);
+    }
+
     public static String reasonForContinuation(Map<String, Object> prior) {
         return RunFailurePolicy.reasonForContinuation(prior);
     }
@@ -480,10 +501,31 @@ public final class TaskLoop {
                 dryRun, prior, carried, diffBaseCommit, configSnapshot, contractHash,
                 overlay, authorizedFailover, reviewByRisk, callPlan, budget, steps);
 
-        boolean selectModels = !dryRun && config.taskRouting() != null
+        // advance-to-gates keeps one tree. The whole binding is compared here, before
+        // preflight, model checks, readiness, the baseline or any vendor work, including
+        // when the writer stage itself will be skipped. Consuming the authorization checks again.
+        if (!dryRun && carried.writerKept()) {
+            String fingerprint;
+            try {
+                fingerprint = git.sourceFingerprint(diffBaseCommit);
+            } catch (Exception unreadable) {
+                fingerprint = null;
+            }
+            if (fingerprint != null) summary.put("candidate_fingerprint", fingerprint);
+            String refused = KeptWriterTree.refusal(root, carried, summary, fingerprint,
+                    workflow, user, task);
+            if (refused != null) {
+                summary.put("kept_writer_tree", Map.of("from_run", String.valueOf(carried.fromRunId()),
+                        "refused", refused));
+                return settlement.stop(ledger, summary, "kept_writer_tree_changed", steps, 0, budget);
+            }
+        }
+
+        boolean routingAvailable = config.taskRouting() != null
                 && !task.budget().strictCostCap() && modelSelectionEnabled(user);
+        boolean selectModels = !dryRun && routingAvailable;
         Optional<String> preflightStop = LoopPreflight.check(config.processes(), git, loaded, user,
-                workflow, task, diffBaseCommit, reviewByRisk, dryRun, selectModels, roles, overlay,
+                workflow, task, diffBaseCommit, reviewByRisk, dryRun, selectModels, routingAvailable, roles, overlay,
                 dev.oseer.run.Preparation.bootstrapStagesFor(user, prior),
                 authorizedFailover, budget, progress, summary);
         if (preflightStop.isPresent()) {
@@ -492,7 +534,8 @@ public final class TaskLoop {
 
         String candidateFingerprint = git.sourceFingerprint(diffBaseCommit);
         summary.put("candidate_fingerprint", candidateFingerprint);
-        List<Map<String, Object>> currentCast = cast(root, workflow, user, task, reviewByRisk, roles, overlay);
+        List<Map<String, Object>> currentCast = cast(root, workflow, user, task, reviewByRisk, roles, overlay,
+                routingAvailable);
         summary.put("cast", currentCast);
 
         List<Map<String, Object>> effortWarnings = List.of();
@@ -560,7 +603,7 @@ public final class TaskLoop {
             return settlement.finishDryRun(ledger, summary, task, callPlan);
         }
         return settlement.finishReadyForHuman(root, runId, diffBaseCommit, user, task, callPlan,
-                git, ledger, summary, steps, stale, attempt, budget);
+                git, ledger, summary, steps, stale, attempt, budget, carried.writerKept());
     }
 
     private Preparation claimOrReserveRun(EvidenceLedger ledger, TaskSpec.ResolvedTask task) throws Exception {

@@ -53,6 +53,7 @@ final class RunFailurePolicy {
             "prompt_undeliverable",
             "orca_worker_not_started",
             CONTROLLER_INTERRUPTED,
+            HostDesktopBlock.REASON,
             CONTRACT_AMENDMENT);
 
     /**

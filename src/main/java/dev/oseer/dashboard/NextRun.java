@@ -129,6 +129,7 @@ public final class NextRun {
             String flag = switch (kind.getKey()) {
                 case "profile" -> "--use";
                 case "effort" -> "--effort";
+                case "model" -> "--model";
                 case "host" -> "--host";
                 default -> throw new IllegalArgumentException("Unknown override");
             };

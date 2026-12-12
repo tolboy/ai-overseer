@@ -22,6 +22,11 @@ final class DashboardShell {
             .brand h1 span{color:var(--muted);font-weight:400}.brand #path{margin:0;font-size:12px}.brand #connection{margin-left:auto;font-size:12px}
             .tabs{display:flex;gap:4px;overflow-x:auto;margin-top:14px}.tabs button{background:none;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--muted);padding:9px 14px;font:inherit;white-space:nowrap;cursor:pointer}
             .tabs button[aria-selected=true]{color:var(--ink);border-bottom-color:var(--accent)}.tabs button:hover{color:var(--ink)}.tabs button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+            .tabs .more{position:relative}.tabs .more summary{list-style:none;cursor:pointer;color:var(--muted);padding:9px 14px;border-bottom:2px solid transparent}.tabs .more summary::-webkit-details-marker{display:none}
+            .tabs .more summary::after{content:" ▾"}.tabs .more.has-current summary{color:var(--ink);border-bottom-color:var(--accent)}
+            .tabs .more-menu{position:absolute;z-index:20;top:100%;left:0;min-width:220px;display:flex;flex-direction:column;background:var(--panel,#fff);border:1px solid var(--line,#ddd);border-radius:10px;padding:6px;box-shadow:0 12px 32px rgba(0,0,0,.18)}
+            .tabs .more-menu button{text-align:left;border-bottom:0;border-radius:6px}.tabs .more-menu button[aria-selected=true]{background:rgba(127,127,127,.12)}
+            .tabs{overflow:visible}
             .tabs .count{display:inline-block;min-width:18px;margin-left:6px;padding:0 6px;border-radius:9px;background:#3b2a20;color:var(--warn);font-size:12px;text-align:center}
             .panel>h2:first-child,.panel>section:first-child>h2:first-of-type{margin-top:18px}
             .js .panel[hidden]{display:none}
@@ -61,17 +66,19 @@ final class DashboardShell {
 
     static final String HEADER = """
             <header class="topbar"><div class="brand"><h1>AI Overseer <span>{{t:shell.dashboard}}</span></h1><p id="path" class="muted"></p>
-            <div class="topbar-side"><label class="lang">{{t:lang.label}} <select id="lang-switch"><option value="en">{{t:lang.en}}</option><option value="ru">{{t:lang.ru}}</option></select></label>
+            <div class="topbar-side">
             <div id="connection" role="status">{{t:shell.connecting}}</div></div></div>
             <nav class="tabs" role="tablist" aria-label="{{t:shell.dashboard_sections}}">
-            <button role="tab" id="tab-overview" aria-controls="panel-overview" aria-selected="true">{{t:shell.overview}}</button>
-            <button role="tab" id="tab-launch" aria-controls="panel-launch" aria-selected="false" tabindex="-1">{{t:launch.tab}}</button>
+            <button role="tab" id="tab-board" aria-controls="panel-board" aria-selected="true">Run</button>
             <button role="tab" id="tab-runs" aria-controls="panel-runs" aria-selected="false" tabindex="-1">{{t:dash.runs}}</button>
-            <button role="tab" id="tab-next" aria-controls="panel-next" aria-selected="false" tabindex="-1">{{t:dash.next_run}}</button>
+            <details class="more" id="tabs-more"><summary>More</summary><div class="more-menu">
+            <button role="tab" id="tab-overview" aria-controls="panel-overview" aria-selected="false" tabindex="-1">{{t:shell.overview}}</button>
+            <button role="tab" id="tab-launch" aria-controls="panel-launch" aria-selected="false" tabindex="-1">{{t:launch.tab}}</button>
             <button role="tab" id="tab-roles" aria-controls="panel-roles" aria-selected="false" tabindex="-1">{{t:shell.roles_and_vendors}}</button>
             <button role="tab" id="tab-analytics" aria-controls="panel-analytics" aria-selected="false" tabindex="-1">{{t:shell.analytics}}</button>
             <button role="tab" id="tab-connections" aria-controls="panel-connections" aria-selected="false" tabindex="-1">{{t:shell.connections}}</button>
             <button role="tab" id="tab-planreview" aria-controls="panel-planreview" aria-selected="false" tabindex="-1">{{t:planreview.tab}}</button>
+            </div></details>
             </nav></header>
             <div id="credential-warning" class="banner-warning" role="alert" hidden><b>{{t:cred.title}}</b> <span id="credential-warning-list"></span><p>{{t:cred.fix}}</p></div>
             """;
@@ -108,13 +115,16 @@ final class DashboardShell {
             (()=>{'use strict';document.documentElement.classList.add('js');
             const el=id=>document.getElementById(id),pageToken=document.querySelector('meta[name=oseer-token]').content;
             const make=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n};
-            const panels=['overview','launch','runs','next','roles','analytics','connections','planreview'];
-            const legacy={'next-run':'next','personal-settings':'roles','analytics':'analytics','runs':'runs','model-settings':'roles','api-auth-settings':'connections'};
-            function show(name,focus){if(!panels.includes(name))name='overview';for(const p of panels){const on=p===name;el('panel-'+p).hidden=!on;const tab=el('tab-'+p);tab.setAttribute('aria-selected',on);tab.tabIndex=on?0:-1;if(on&&focus)tab.focus()}
-            if(name==='connections'){const d=el('api-auth-settings');if(d)d.open=true}}
-            function route(){let hash;try{hash=decodeURIComponent(location.hash.slice(1))}catch(e){show('overview');return}if(hash.startsWith('run/')){show('runs');const [rid,jid]=hash.slice(4).split('@');openRun(rid,jid);return}
-            if(hash.startsWith('tab-')){show(hash.slice(4));return}const target=hash&&document.getElementById(hash);
-            if(legacy[hash]){show(legacy[hash]);if(target)target.scrollIntoView()}else if(target){const panel=target.closest('.panel');show(panel?panel.id.slice(6):'overview');target.scrollIntoView()}else show('overview')}
+            const panels=['board','runs','overview','launch','roles','analytics','connections','planreview'];
+            const more=['overview','launch','roles','analytics','connections','planreview'];
+            const legacy={'next-run':'board','tab-next':'board','personal-settings':'roles','analytics':'analytics','runs':'runs','model-settings':'roles','api-auth-settings':'connections'};
+            function show(name,focus){if(!panels.includes(name))name='board';for(const p of panels){const on=p===name;el('panel-'+p).hidden=!on;const tab=el('tab-'+p);tab.setAttribute('aria-selected',on);tab.tabIndex=on?0:-1;if(on&&focus)tab.focus()}
+            const menu=el('tabs-more');if(menu){menu.classList.toggle('has-current',more.includes(name));if(!focus)menu.open=false}
+            if(name==='connections'){const d=el('api-auth-settings');if(d)d.open=true}
+            document.dispatchEvent(new CustomEvent('oseer:panel-shown',{detail:name}))}
+            function route(){let hash;try{hash=decodeURIComponent(location.hash.slice(1))}catch(e){show('board');return}if(hash.startsWith('run/')){show('runs');const [rid,jid]=hash.slice(4).split('@');openRun(rid,jid);return}
+            if(legacy[hash]==='board'){show('board');return}if(hash.startsWith('tab-')){show(hash.slice(4));return}const target=hash&&document.getElementById(hash);
+            if(legacy[hash]){show(legacy[hash]);if(target)target.scrollIntoView()}else if(target){const panel=target.closest('.panel');show(panel?panel.id.slice(6):'board');target.scrollIntoView()}else show('board')}
             for(const p of panels)el('tab-'+p).addEventListener('click',()=>{history.replaceState(null,'','#tab-'+p);show(p)});
             document.querySelector('.tabs').addEventListener('keydown',e=>{const i=panels.findIndex(p=>el('tab-'+p).getAttribute('aria-selected')==='true');
             let next=null;if(e.key==='ArrowRight')next=(i+1)%panels.length;else if(e.key==='ArrowLeft')next=(i-1+panels.length)%panels.length;else if(e.key==='Home')next=0;else if(e.key==='End')next=panels.length-1;
@@ -131,7 +141,7 @@ final class DashboardShell {
             for(const [stage,rows] of primaryOf(plan)){const pos=rows[0].strategy==='rotate'&&rows[0].position>=0?rows[0].position%rows.length:0;const main=rows[pos]??rows[0];
             const card=make('article');const off=castSkip(rows);if(off)card.className='skipped';card.append(make('h3',stage+' · '+(roleText[main.role]??main.role)));card.append(make('div',main.profile,'who'));
             card.append(make('div',[main.vendor,main.model??(main.runner==='orca'?'{{t:shell.agent_model}}':'{{t:dash.default_model}}'),main.effort?('effort '+main.effort):null,main.runner].filter(Boolean).join(' · '),'meta'));
-            const chips=make('div');chips.style.marginTop='8px';if(off){chips.append(make('span',off,'chip skipped'));card.append(chips);box.append(card);continue}chips.append(make('span',main.verified?'{{t:shell.eligibility_confirmed}}':'{{t:shell.not_verified}}',main.verified?'chip verified':'chip unverified'));
+            const chips=make('div');chips.style.marginTop='8px';if(off){chips.append(make('span',off,'chip skipped'));card.append(chips);box.append(card);continue}chips.append(make('span',main.rejected?reason(main.rejected):main.verified?'{{t:shell.eligibility_confirmed}}':'{{t:shell.not_verified}}',!main.rejected&&main.verified?'chip verified':'chip unverified'));
             if(main.strategy==='rotate')chips.append(document.createTextNode(' '),make('span','{{t:shell.rotation}}','chip'));card.append(chips);
             const rest=rows.filter(r=>r!==main).map(r=>r.profile);if(rest.length)card.append(make('div','{{t:shell.next_in_line}} '+rest.join(', '),'reserve'));box.append(card)}}
             function drawKpis(){const pending=data.pending_decisions||[],runs=data.runs||[],active=(data.attempts||[]).filter(a=>a.view_state==='running');
@@ -210,8 +220,10 @@ final class DashboardShell {
             const unsettled=d=>d.state==='running'||d.state==='starting'||d.state==='no_summary';
             async function loadRun(){const generation=detailGeneration,id=detailRun;if(!id)return;
             try{const r=await fetch('/api/runs/'+encodeURIComponent(id)+(detailJob?'?job='+encodeURIComponent(detailJob):''),{cache:'no-store'});if(generation!==detailGeneration)return;if(!r.ok){el('run-detail-status').textContent=r.status===404?'{{t:shell.run_not_found}}':'{{t:shell.run_data_unavailable}}';return}
-            const d=await r.json();if(generation!==detailGeneration)return;drawDetail(d);if(unsettled(d))detailTimer=setTimeout(loadRun,2000)}
-            catch(e){if(generation===detailGeneration){el('run-detail-status').textContent='{{t:shell.cannot_reach_the_dashboard}}';detailTimer=setTimeout(loadRun,4000)}}}
+            const d=await r.json();if(generation!==detailGeneration)return;drawDetail(d);if(unsettled(d))waitFor('changed',2000,10000).then(()=>{if(generation===detailGeneration)loadRun()})}
+            catch(e){if(generation===detailGeneration){el('run-detail-status').textContent='{{t:shell.cannot_reach_the_dashboard}}';detailTimer=setTimeout(()=>whenVisible().then(loadRun),4000)}}}
+            const whenVisible=()=>typeof oseerWhenVisible==='function'?oseerWhenVisible():Promise.resolve();
+            const waitFor=(kind,pollMs,liveMs)=>typeof oseerEvents==='object'?oseerEvents.wait(kind,pollMs,liveMs):whenVisible().then(()=>new Promise(r=>setTimeout(r,pollMs)));
             function openRun(id,job){if(!id)return;clearTimeout(detailTimer);detailGeneration++;detailRun=id;detailJob=job||null;const box=el('run-detail');box.hidden=false;el('run-detail-steps').replaceChildren();el('run-detail-status').textContent='{{t:shell.loading}}';loadRun();box.focus({preventScroll:true});box.scrollIntoView({block:'start'})}
             el('run-detail-close').addEventListener('click',()=>{clearTimeout(detailTimer);detailGeneration++;detailRun=null;el('run-detail').hidden=true;history.replaceState(null,'','#tab-runs')});
             window.overseerOpenRun=(id,job)=>{location.hash='run/'+encodeURIComponent(id)+(job?'@'+encodeURIComponent(job):'')};

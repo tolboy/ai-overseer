@@ -1,6 +1,7 @@
 package dev.oseer.role;
 
 import dev.oseer.config.ConfigLoader;
+import dev.oseer.config.ModelDeveloper;
 import dev.oseer.config.Policy;
 import dev.oseer.config.Profile;
 import dev.oseer.config.RunOverride;
@@ -268,8 +269,14 @@ public final class RoleRunner {
 
     public List<RoleResolver.Candidate> routingCandidates(UserConfig user, String role,
                                                           RoleResolver.Writers writers) {
+        return routingCandidates(user, null, role, writers);
+    }
+
+    public List<RoleResolver.Candidate> routingCandidates(UserConfig user, String stage, String role,
+                                                          RoleResolver.Writers writers) {
         return new RoleResolver().candidates(role, user.policy(), user.profiles(), writers,
-                this::available, failover.exhaustedMutable(), Set.of(), failover.unavailableMutable(), alreadyReviewed);
+                this::available, failover.exhaustedMutable(), Set.of(), failover.unavailableMutable(),
+                alreadyReviewed, stage, assignments.overlay(), user);
     }
 
     public boolean pinnedForRouting(String stage, String role) {
@@ -303,13 +310,14 @@ public final class RoleRunner {
             RoleResolver.Writers known = writers == null ? RoleResolver.Writers.NONE : writers;
             String pinned = assignments.pinFor(stage, role, failover::isUsable);
             Profile selected = pinned != null
-                    ? assignments.resolvePinned(pinned, role, user, known,
+                    ? assignments.resolvePinned(pinned, stage, role, user, known,
                             assignments.pinnedByOperator(stage, role), failover.exclusions(), this::available).selected()
                     : new RoleResolver().resolve(role, user.policy(), user.profiles(), known,
                             stagePosition >= 0 ? stagePosition : RotationStore.nextRotation(root, role, true),
                             this::available, failover.exhaustedMutable(), Set.of(),
-                            failover.unavailableMutable(), alreadyReviewed).selected();
-            return assignments.overlay().adapt(stage, selected, user.profiles());
+                            failover.unavailableMutable(), alreadyReviewed,
+                            stage, assignments.overlay(), user).selected();
+            return assignments.overlay().adapt(stage, selected, user.profiles(), user);
         } catch (Exception nobody) {
             LOG.debug("peek found no profile for stage=" + stage + " role=" + role, nobody);
             return null;
@@ -348,13 +356,14 @@ public final class RoleRunner {
         RoleResolver.Writers known = writers == null ? RoleResolver.Writers.NONE : writers;
         String pinned = assignments.pinFor(stage, role, failover::isUsable);
         if (pinned != null) {
-            assignments.resolvePinned(pinned, role, user, known,
+            assignments.resolvePinned(pinned, stage, role, user, known,
                     assignments.pinnedByOperator(stage, role), failover.exclusions(), this::available);
             return;
         }
         new RoleResolver().resolve(role, user.policy(), user.profiles(), known,
                 Math.max(0, rotation), this::available, failover.exhaustedMutable(),
-                Set.of(), failover.unavailableMutable(), alreadyReviewed);
+                Set.of(), failover.unavailableMutable(), alreadyReviewed,
+                stage, assignments.overlay(), user);
     }
 
     // ------------------------------------------------------------------ execution overloads
@@ -448,12 +457,13 @@ public final class RoleRunner {
                         spent, roleInvocationId, roleFailovers, failover.exhaustedMutable());
             }
 
-            Profile chosen = assignments.overlay().adapt(stageName, resolution.selected(), user.profiles());
-            RoleResolver.Unresolvable precheckFailure = checkAdaptedProfile(role, chosen, resolution, user);
-            if (precheckFailure != null) {
-                return RoleReportBuilder.unresolved(ledger, role, user, attempts, precheckFailure,
+            Profile chosen = assignments.overlay().adapt(stageName, resolution.selected(), user.profiles(), user);
+            AdaptedCheck checked = checkAdaptedProfile(role, chosen, resolution, user, spec, effectiveWriters);
+            if (checked.failure() != null) {
+                return RoleReportBuilder.unresolved(ledger, role, user, attempts, checked.failure(),
                         spent, roleInvocationId, roleFailovers, failover.exhaustedMutable());
             }
+            resolution = checked.resolution();
 
             Path mcpFile = chosen.mcpConfig() == null ? null : user.resolve(chosen.mcpConfig());
             if (mcpFile != null && !Files.isRegularFile(mcpFile)) {
@@ -519,6 +529,23 @@ public final class RoleRunner {
             }
 
             if (dryRun) {
+                if (!profile.readOnly() || "planner".equals(role)) {
+                    Profile saved = resolution.selected();
+                    String savedVendor = saved == null ? profile.independenceVendor() : saved.independenceVendor();
+                    Map<String, Object> dryAttempt = new LinkedHashMap<>();
+                    dryAttempt.put("vendor", savedVendor);
+                    dev.oseer.config.ModelDeveloper.applyWriterDeveloper(dryAttempt, profile,
+                            saved == null ? null : saved.model(), profile.model(), savedVendor, user);
+                    if (Boolean.TRUE.equals(dryAttempt.get("developer_unproven"))) {
+                        report.put("developer_unproven", true);
+                    }
+                    if (dryAttempt.get("vendor") instanceof String effective && !effective.isBlank()) {
+                        report.put("effective_vendor", effective);
+                    }
+                    if (dryAttempt.get("overlapping_vendors") instanceof List<?> overlapping && !overlapping.isEmpty()) {
+                        report.put("overlapping_vendors", overlapping);
+                    }
+                }
                 return RoleReportBuilder.dryRunOutcome(ledger, role, evidenceName, profile, resolution, report);
             }
 
@@ -539,6 +566,12 @@ public final class RoleRunner {
 
             Map<String, Object> attemptRow = RoleAttemptEvidence.receipt(
                     attempt, profile, result, inheritsUnfinishedWork);
+            if (!profile.readOnly() || "planner".equals(role)) {
+                Profile saved = resolution.selected();
+                String savedVendor = saved == null ? profile.independenceVendor() : saved.independenceVendor();
+                dev.oseer.config.ModelDeveloper.applyWriterDeveloper(attemptRow, profile,
+                        saved == null ? null : saved.model(), profile.model(), savedVendor, user);
+            }
             boolean charged = !Boolean.FALSE.equals(result.evidence().get("vendor_turn_started"));
             if (!charged) {
                 attemptRow.put("budget_charged", false);
@@ -593,6 +626,8 @@ public final class RoleRunner {
 
             if (result.ok() && result.artifact() != null) {
                 RoleReportBuilder.writeArtifact(ledger, root, role, result.artifact(), report);
+            } else if ("role_reported_blocked".equals(result.code()) && result.artifact() != null) {
+                report.put("blocked_account", RoleReportBuilder.blockedAccount(result.artifact()));
             }
             recordFailoverChain(report, attempts);
             return RoleReportBuilder.persistRoleOutcome(ledger, reportStem, result.ok(), result.code(),
@@ -627,18 +662,22 @@ public final class RoleRunner {
     private RoleResolver.Resolution resolveForAttempt(String pinned, String role, UserConfig user,
                                                       RoleResolver.Writers writers, long rotation) {
         return pinned != null
-                ? assignments.resolvePinned(pinned, role, user, writers,
+                ? assignments.resolvePinned(pinned, stageName, role, user, writers,
                         assignments.pinnedByOperator(stageName, role), failover.exclusions(), this::available)
                 : new RoleResolver().resolve(role, user.policy(), user.profiles(), writers, rotation,
                         this::available, failover.exhaustedMutable(),
-                        failover.vendorFailedMutable(), failover.unavailableMutable(), alreadyReviewed);
+                        failover.vendorFailedMutable(), failover.unavailableMutable(), alreadyReviewed,
+                        stageName, assignments.overlay(), user);
     }
 
-    private RoleResolver.Unresolvable checkAdaptedProfile(String role, Profile chosen,
-                                                          RoleResolver.Resolution resolution,
-                                                          UserConfig user) {
+    private record AdaptedCheck(RoleResolver.Unresolvable failure, RoleResolver.Resolution resolution) {}
+
+    private AdaptedCheck checkAdaptedProfile(String role, Profile chosen,
+                                              RoleResolver.Resolution resolution,
+                                              UserConfig user, Policy.RoleSpec spec,
+                                              RoleResolver.Writers writers) {
         String overlayProblem = assignments.overlay().problem(
-                stageName, resolution.selected(), user.profiles());
+                stageName, resolution.selected(), user.profiles(), user);
         if (overlayProblem != null
                 || failover.exhaustedMutable().contains(chosen.name())
                 || failover.unavailableMutable().contains(chosen.name())
@@ -653,15 +692,43 @@ public final class RoleRunner {
                     : failover.unavailableMutable().contains(chosen.name())
                     ? "profile unavailable this run: " + chosen.name()
                     : "profile failed this attempt: " + chosen.name();
-            return new RoleResolver.Unresolvable(message, Map.of(chosen.name(), why));
+            return new AdaptedCheck(new RoleResolver.Unresolvable(message, Map.of(chosen.name(), why)),
+                    resolution);
         }
         if (!available(chosen)) {
             Map<String, String> rejected = new LinkedHashMap<>(resolution.rejected());
             rejected.put(chosen.name(), "executable_not_found");
-            return new RoleResolver.Unresolvable("no eligible profile for role " + role
-                    + ": " + rejected, rejected);
+            return new AdaptedCheck(new RoleResolver.Unresolvable("no eligible profile for role " + role
+                    + ": " + rejected, rejected), resolution);
         }
-        return null;
+        // The overlay already refused an unproven or cross-developer model. Recompute
+        // assurance from the model that will run, because the saved vendor column did not change.
+        if (chosen.readOnly() && resolution.selected() != null && chosen.model() != null
+                && !chosen.model().equals(resolution.selected().model())) {
+            String developer = ModelDeveloper.of(chosen, chosen.model(), user);
+            if (developer == null || ModelDeveloper.ofProfile(chosen) == null) {
+                return new AdaptedCheck(new RoleResolver.Unresolvable(
+                        "the model developer cannot be proven for " + chosen.model()
+                                + " on profile " + chosen.name()
+                                + ", so a reviewer override is refused",
+                        Map.of(chosen.name(), "model_developer_unproven")), resolution);
+            }
+            String assurance = RoleResolver.assuranceOf(spec, chosen, user.profiles(), writers, developer, user);
+            // Unknown writers stay unproven. That label is what the policy permits; refusing
+            // it only because the model was overridden would reject a reading that was allowed.
+            if (assurance.startsWith("refused:")) {
+                String code = assurance.substring("refused:".length());
+                return new AdaptedCheck(new RoleResolver.Unresolvable(
+                        "per-run model " + chosen.model() + " on " + chosen.name()
+                                + " is not an independent reading: " + assurance,
+                        Map.of(chosen.name(), code)), resolution);
+            }
+            if (!assurance.equals(resolution.assurance())) {
+                resolution = new RoleResolver.Resolution(
+                        resolution.selected(), resolution.rejected(), assurance);
+            }
+        }
+        return new AdaptedCheck(null, resolution);
     }
 
     private Profile admitAndCapWallClock(Path root, UserConfig user, Profile profile,

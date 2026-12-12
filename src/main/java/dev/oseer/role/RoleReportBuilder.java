@@ -204,6 +204,46 @@ final class RoleReportBuilder {
         report.put("artifact_sha256", GitRepository.sha256(artifactFile));
     }
 
+    /**
+     * The writer's own account of an attempt it reported as blocked, small enough to keep in
+     * its report. Nothing else keeps it: the artifact file is written only for a passing role,
+     * and the engine reads this to tell a sandbox without a desktop from a stuck change.
+     */
+    static Map<String, Object> blockedAccount(Map<String, Object> artifact) {
+        Map<String, Object> account = new LinkedHashMap<>();
+        if (artifact == null) return account;
+        // A cut field can hide a failure that was not a desktop problem. The classifier
+        // refuses an account marked truncated rather than guess from what was kept.
+        boolean truncated = false;
+        for (String key : List.of("summary", "remaining_risks", "files_changed", "commands_run")) {
+            Object value = artifact.get(key);
+            if (value instanceof String text) {
+                if (text.length() > 4000) {
+                    account.put(key, text.substring(0, 4000));
+                    truncated = true;
+                } else {
+                    account.put(key, text);
+                }
+            } else if (value instanceof List<?> list) {
+                if (list.size() > 40) truncated = true;
+                List<String> kept = new ArrayList<>();
+                for (Object item : list) {
+                    if (kept.size() == 40) break;
+                    String text = String.valueOf(item);
+                    if (text.length() > 400) {
+                        kept.add(text.substring(0, 400));
+                        truncated = true;
+                    } else {
+                        kept.add(text);
+                    }
+                }
+                account.put(key, kept);
+            }
+        }
+        if (truncated) account.put("truncated", true);
+        return account;
+    }
+
     static RoleRunner.Outcome persistRoleOutcome(EvidenceLedger ledger, String reportStem,
                                                  boolean ok, String code, String role,
                                                  Profile profile, RoleResolver.Resolution resolution,
@@ -213,10 +253,21 @@ final class RoleReportBuilder {
             throws IOException {
         report.put("vendor_attempts", attempts);
         report.put("attempts_cost_usd", spent);
+        String outcomeVendor = profile.vendor();
+        if (!profile.readOnly() || "planner".equals(role)) {
+            boolean anyUnproven = false;
+            String lastVendor = null;
+            for (Map<String, Object> row : attempts) {
+                if (Boolean.TRUE.equals(row.get("developer_unproven"))) anyUnproven = true;
+                if (row.get("vendor") instanceof String v && !v.isBlank()) lastVendor = v;
+            }
+            if (anyUnproven) report.put("developer_unproven", true);
+            if (lastVendor != null) outcomeVendor = lastVendor;
+        }
         RoleAttemptEvidence.includeFailovers(report, roleFailovers);
         Path path = ledger.writeReport("role-" + reportStem, report);
         ledger.append("role_run", report);
-        return new RoleRunner.Outcome(ok, code, role, profile.name(), profile.vendor(),
+        return new RoleRunner.Outcome(ok, code, role, profile.name(), outcomeVendor,
                 resolution.rejected(), path, report);
     }
 

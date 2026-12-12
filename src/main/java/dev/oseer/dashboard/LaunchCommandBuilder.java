@@ -3,12 +3,16 @@ package dev.oseer.dashboard;
 import dev.oseer.approval.HumanDecision;
 import dev.oseer.config.TaskDraft;
 import dev.oseer.config.TaskSpec;
+import dev.oseer.config.UserConfig;
+import dev.oseer.config.Workflow;
 import dev.oseer.core.Maps;
 import dev.oseer.process.ProcessRunner;
+import dev.oseer.run.Preparation;
 
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -28,7 +32,8 @@ final class LaunchCommandBuilder {
     private LaunchCommandBuilder() {}
 
     static PreviewCommand buildPreview(String kind, Map<String, Object> params, Path project,
-                                       String runId, Path scratchDir, Predicate<String> knownTask)
+                                       String runId, Path scratchDir, Predicate<String> knownTask,
+                                       Path home)
             throws RunLauncher.Refused {
         List<String> argv = new ArrayList<>();
         Path goalFile = null;
@@ -74,14 +79,15 @@ final class LaunchCommandBuilder {
         } else {
             throw new RunLauncher.Refused(400, "kind_invalid", "kind must be do or run");
         }
-        argv.addAll(overrides(params));
+        argv.addAll(overrides(params, admittedStages(home, "do".equals(kind))));
         if (flag(params, "no_orca_gate")) argv.add("--no-orca-gate");
         argv.addAll(List.of("--no-wait-for-gate", "--no-decision-page", "--run-id", runId));
         return new PreviewCommand(argv, goalFile, goalText, label, draftedTask);
     }
 
     static AnswerCommand buildAnswer(Map<String, Object> payload, String runId,
-                                     HumanDecision pending, String commandFirst, String nextRunId)
+                                     HumanDecision pending, String commandFirst, String nextRunId,
+                                     Path home)
             throws RunLauncher.Refused {
         if (!pending.updatedAt().toString().equals(payload.get("expected_updated_at"))) {
             throw new RunLauncher.Refused(409, "stale_decision", "the decision changed; reload it before answering");
@@ -123,13 +129,14 @@ final class LaunchCommandBuilder {
 
         List<List<String>> chain = new ArrayList<>();
         chain.add(approve);
-        boolean startsInApprove = Set.of("advance", "apply", "replan", "proceed").contains(decision);
+        boolean startsInApprove = Set.of("advance", "apply", "replan", "proceed", "advance-to-gates")
+                .contains(decision);
         if (!startsInApprove) approve.add("--no-start");
         boolean requiresUnsupervised = false;
         if (continues) {
             Map<String, Object> params = Maps.copyMap(payload.get("params"));
             approve.add("--start-unless-waiting");
-            List<String> stageOverrides = overrides(params);
+            List<String> stageOverrides = overrides(params, admittedStages(home, "replan".equals(decision)));
             requiresUnsupervised = !stageOverrides.isEmpty();
             if (flag(params, "no_orca_gate")) stageOverrides.add("--no-orca-gate");
             approve.addAll(stageOverrides);
@@ -154,9 +161,52 @@ final class LaunchCommandBuilder {
         return argv;
     }
 
-    static List<String> overrides(Map<String, Object> params) throws RunLauncher.Refused {
+    /**
+     * Stage names the CLI will admit: role stages, plus the bootstrap stages preparation
+     * overlays. Machine gates and the browser harness have no profile to pin, and the CLI
+     * rejects an overlay that names them. A missing policy uses the built-in chain. A
+     * policy file that is present but does not parse fails closed: falling open onto the
+     * built-in names would admit a stage the broken file never declared.
+     */
+    static Set<String> admittedStages(Path home) throws RunLauncher.Refused {
+        return admittedStages(home, false);
+    }
+
+    /**
+     * Bootstrap names are admitted only when this command can run preparation.
+     * A workflow role stage that happens to use the same name stays admitted.
+     */
+    static Set<String> admittedStages(Path home, boolean prepare) throws RunLauncher.Refused {
+        UserConfig user;
+        try {
+            user = home == null ? null : UserConfig.load(home);
+        } catch (Exception failed) {
+            throw new RunLauncher.Refused(400, "stages_unreadable", "the workflow stages could not be read");
+        }
+        if (user != null && user.policyPresent() && user.policy() == null) {
+            throw new RunLauncher.Refused(400, "stages_unreadable",
+                    "policy.yaml is present but does not parse, so stage names cannot be admitted");
+        }
+        Workflow workflow = user == null || user.policy() == null
+                ? Workflow.builtIn() : user.policy().workflow();
+        Set<String> names = new LinkedHashSet<>();
+        if (workflow != null) {
+            for (Workflow.Stage stage : workflow.stages()) {
+                if (stage.kind() != Workflow.Kind.ROLE) continue;
+                if (stage.name() != null && !stage.name().isBlank()) names.add(stage.name());
+            }
+        }
+        if (prepare) {
+            names.add(Preparation.STAGE_PREPARE);
+            if (Preparation.reviewsPlans(user)) names.add(Preparation.STAGE_PLAN_REVIEW);
+        }
+        return names;
+    }
+
+    static List<String> overrides(Map<String, Object> params, Set<String> stages) throws RunLauncher.Refused {
         List<String> argv = new ArrayList<>();
-        for (String[] spec : new String[][] {{"use", "--use"}, {"effort", "--effort"}}) {
+        Set<String> allowedStages = stages == null ? Set.of() : stages;
+        for (String[] spec : new String[][] {{"use", "--use"}, {"model", "--model"}, {"effort", "--effort"}}) {
             Object raw = params.get(spec[0]);
             if (raw == null) continue;
             if (!(raw instanceof Map<?, ?> map) || map.size() > 12) {
@@ -166,8 +216,19 @@ final class LaunchCommandBuilder {
                 String stage = String.valueOf(entry.getKey());
                 String value = entry.getValue() == null ? "" : String.valueOf(entry.getValue()).trim();
                 if (value.isEmpty()) continue;
-                Pattern allowed = "use".equals(spec[0]) ? RunLauncher.NAME : RunLauncher.EFFORT;
-                if (!RunLauncher.STAGE.matcher(stage).matches() || !allowed.matcher(value).matches()) {
+                Pattern allowed = switch (spec[0]) {
+                    case "use" -> RunLauncher.NAME;
+                    case "model" -> RunLauncher.MODEL;
+                    default -> RunLauncher.EFFORT;
+                };
+                // Membership, not a character class: a configured name may contain '_' or a space.
+                // '=' would split the pair. A leading '--' is another flag. One leading dash is
+                // a legal stage name: the CLI accepts `--use -review=profile`.
+                boolean stageOk = allowedStages.contains(stage) && !stage.isBlank()
+                        && stage.indexOf('=') < 0 && stage.indexOf('\0') < 0
+                        && stage.indexOf('\n') < 0 && stage.indexOf('\r') < 0
+                        && !stage.startsWith("--");
+                if (!stageOk || !allowed.matcher(value).matches()) {
                     throw new RunLauncher.Refused(400, spec[0] + "_invalid",
                             spec[0] + " " + stage + "=" + value + " is not a stage and a name");
                 }

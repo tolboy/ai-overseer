@@ -1,0 +1,46 @@
+version: 1
+profile: claude-implement
+role: implementer
+vendor: claude
+command: claude
+runner: direct
+# Claude runs through the Claude Code CLI as its own vendor (not through Antigravity).
+# This role writes to the workspace. The task must also grant
+# authority.workspace_write, or oseer refuses the run.
+read_only: false
+# The model is passed per call, so a dashboard run can pick another one for that run only.
+model: opus
+
+# The prompt goes on stdin: on Windows a double quote inside an argument breaks argv
+# (see claude-review.yaml). acceptEdits lets Claude Code edit files without asking.
+prompt_delivery: stdin
+args:
+  - "-p"
+  - "--output-format"
+  - "json"
+  - "--model"
+  - "{{model}}"
+  - "--permission-mode"
+  - "acceptEdits"
+  - "--max-turns"
+  - "60"
+  - "--allowedTools"
+  - "Read,Grep,Glob,Edit,Write,Bash"
+
+limits:
+  wall_clock_minutes: 40
+
+prompt_template: prompts/implementer.md
+json_schema: schemas/implementer.json
+artifact:
+  required_fields: [role, task_id, status, summary, files_changed]
+
+verification:
+  # Not in the starter policy. Probe it, then add it to the implementer role:
+  #   oseer profiles --verify claude-implement
+  probe: 'claude -p "Reply with exactly: ok" --output-format json --max-turns 1 --model opus'
+  what_to_check:
+    - "exits 0 without opening an interactive session"
+    - "edits files under --permission-mode acceptEdits without prompting"
+    - "stdout is a JSON envelope; note which key carries the answer"
+    - "the model in the envelope matches --model"

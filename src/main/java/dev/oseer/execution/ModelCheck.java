@@ -315,7 +315,7 @@ public final class ModelCheck {
             values.put("prompt", prompt); values.put("prompt_file", promptFile.toString());
             values.put("schema_json", Json.write(Map.of("type", "object", "properties", Map.of("pong", Map.of("type", "string")),
                     "required", List.of("pong"), "additionalProperties", false)));
-            values.put("repo_root", fixture.toString()); values.put("model", profile.model() == null ? "" : profile.model());
+            values.put("repo_root", fixture.toString()); values.put("model", CliCommandBuilder.effectiveCliModel(profile));
             values.put("effort", profile.effort() == null ? "" : profile.effort());
             values.put("run_id", "check"); values.put("task_id", "check");
             values.put("mcp_config", noMcp.toString()); values.put("evidence_dir", evidence.toString());

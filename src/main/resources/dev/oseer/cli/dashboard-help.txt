@@ -1,0 +1,14 @@
+usage: oseer dashboard [--project DIR] [--port N] [--open-orca] [--no-launcher]
+       oseer settings  (the same server)
+
+Serves the local browser UI on 127.0.0.1 and stays running until Ctrl+C.
+
+  --project DIR   the repository whose runs the page shows (default: current directory)
+  --port N        listen port, 0..65535 (default 0: any free port; the URL is printed as JSON)
+  --open-orca     also open the page in an Orca tab
+  --no-launcher   read-only page: no Launch tab, no runs started from the browser
+  -h, --help      print this help and exit without starting a server
+
+Its Launch tab previews and starts do/run, answers decisions, lands and cancels as child
+processes of this server. An answer given on a decision page that continues the loop runs
+it from this process.

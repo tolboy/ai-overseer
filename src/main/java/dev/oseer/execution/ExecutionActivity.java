@@ -9,7 +9,9 @@ public record ExecutionActivity(Attempt attempt, Update update, long elapsedMill
         DISPATCHING, OUTPUT, TOOL_STARTED, TOOL_FINISHED, MESSAGE, PROVIDER_ERROR,
         OBSERVER_UNAVAILABLE, ATTEMPT_FINISHED,
         /** The vendor's own session log grew while its pipes stayed silent (Grok). */
-        SESSION_PROGRESS
+        SESSION_PROGRESS,
+        /** The CLI's process tree used CPU while its pipes stayed silent (buffered JSON output). */
+        PROCESS_BUSY
     }
 
     public record Attempt(String stage, String role, String profile, String vendor,
@@ -56,6 +58,7 @@ public record ExecutionActivity(Attempt attempt, Update update, long elapsedMill
             case OBSERVER_UNAVAILABLE -> "live output unavailable";
             case ATTEMPT_FINISHED -> "attempt returned";
             case SESSION_PROGRESS -> "session log grew";
+            case PROCESS_BUSY -> "CLI process busy";
         };
         return label(attempt.role()) + " · " + label(attempt.vendor()) + "/"
                 + label(attempt.modelRequested()) + " " + label(attempt.effortRequested())

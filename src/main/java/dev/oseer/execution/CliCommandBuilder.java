@@ -25,6 +25,8 @@ import java.util.Map;
 public final class CliCommandBuilder {
 
     private static final OseerLog LOG = OseerLog.of(CliCommandBuilder.class);
+    private static final java.util.Set<String> AGY_EFFORT_SUFFIXES =
+            java.util.Set.of("none", "low", "medium", "high", "xhigh", "max");
 
     /** Minimal standalone CLI launch inputs decoupled from {@link RoleExecutor.Request}. */
     public record StandaloneRequest(
@@ -96,7 +98,7 @@ public final class CliCommandBuilder {
         argumentValues.put("repo_root", repoRoot.toAbsolutePath().normalize().toString());
         argumentValues.put("run_id", runId);
         argumentValues.put("task_id", taskId);
-        argumentValues.put("model", profile.model() == null ? "" : profile.model());
+        argumentValues.put("model", effectiveCliModel(profile));
         argumentValues.put("effort", profile.effort() == null ? "" : profile.effort());
         argumentValues.put("mcp_config", profile.mcpConfig() == null ? "" : profile.mcpConfig());
         argumentValues.put("evidence_dir", evidenceDirectory.toAbsolutePath().normalize().toString());
@@ -184,6 +186,32 @@ public final class CliCommandBuilder {
             LOG.debug("where.exe lookup failed for command " + command, failure);
         }
         return command;
+    }
+
+    /**
+     * Model string rendered into {@code {{model}}} for a CLI launch.
+     *
+     * <p>Antigravity's {@code agy models} lists effort-suffixed ids (such as
+     * {@code gemini-4-neon-high}), and {@code agy} refuses a command whose
+     * {@code --model <base>-<effortA>} conflicts with {@code --effort <effortB>}.
+     * When a profile binds {@code {{effort}}} and an override or Jev selects a
+     * different effort, stripping the conflicting effort suffix lets {@code agy}
+     * honour the chosen effort cleanly without altering the profile's identity.
+     */
+    public static String effectiveCliModel(Profile profile) {
+        String model = profile.model();
+        if (model == null) return "";
+        String effort = profile.effort();
+        if (effort == null || effort.isBlank()) return model;
+        if (!"agy".equals(dev.oseer.config.ServiceBinding.client(profile.command()))) return model;
+        if (profile.args().stream().noneMatch(arg -> arg.contains("{{effort}}"))) return model;
+        int dash = model.lastIndexOf('-');
+        if (dash <= 0 || dash >= model.length() - 1) return model;
+        String suffix = model.substring(dash + 1).toLowerCase(Locale.ROOT);
+        if (AGY_EFFORT_SUFFIXES.contains(suffix) && !suffix.equalsIgnoreCase(effort)) {
+            return model.substring(0, dash);
+        }
+        return model;
     }
 
     private static boolean hasWhitespace(String argument) {

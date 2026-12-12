@@ -55,6 +55,33 @@ public final class HeartbeatTest implements Suite {
             check.contains("pipe output is named as output",
                     narration.lines.get(narration.lines.size() - 1), "last output ");
         }
+        // A buffered-JSON CLI (agy, claude -p --output-format json) prints nothing until it is done;
+        // its CPU time is what tells "working" from "hung", and a printed line still wins.
+        Lines buffered = new Lines();
+        try (Heartbeat alive = Heartbeat.over("reviewer", buffered, board, Duration.ofMillis(40))) {
+            alive.filledBy("agy-review", "agy");
+            alive.saw(dev.oseer.execution.ExecutionActivity.Kind.DISPATCHING);
+            var events = new java.util.ArrayList<dev.oseer.execution.ExecutionActivity.Kind>();
+            var probe = dev.oseer.execution.DirectCliExecutor.processBusy(update -> {
+                events.add(update.kind());
+                alive.saw(update.kind());
+            });
+            check.eq("the CPU probe never counts as stream activity", Long.MIN_VALUE, probe.getAsLong());
+            probe.cpu(Duration.ofSeconds(1));
+            check.eq("the first sample is only a baseline", 0, events.size());
+            probe.cpu(Duration.ofSeconds(1));
+            check.eq("no CPU used, no sign", 0, events.size());
+            probe.cpu(Duration.ofSeconds(4));
+            check.eq("CPU used is one busy sign", List.of(dev.oseer.execution.ExecutionActivity.Kind.PROCESS_BUSY), events);
+            Thread.sleep(100);
+            check.contains("a silent but busy CLI says it is busy",
+                    buffered.lines.get(buffered.lines.size() - 1), "no output yet (it prints when done); CLI busy ");
+            alive.saw(dev.oseer.execution.ExecutionActivity.Kind.OUTPUT);
+            alive.saw(dev.oseer.execution.ExecutionActivity.Kind.PROCESS_BUSY);
+            Thread.sleep(100);
+            check.contains("after real output the busy sign does not bring back no output yet",
+                    buffered.lines.get(buffered.lines.size() - 1), "last output ");
+        }
         Lines bare = new Lines();
         try (Heartbeat gates = Heartbeat.over("gates", bare, board, Duration.ofMillis(40))) {
             Thread.sleep(120);

@@ -33,7 +33,21 @@ final class LaunchJobStore {
 
     private LaunchJobStore() {}
 
+    /** Best-effort. Live launch and drive keep running when the disk write fails. */
     static void persist(RunLauncher.Job job) {
+        try {
+            write(job);
+        } catch (IOException failure) {
+            LOG.debug("Failed to persist launcher job " + job.id, failure);
+        }
+    }
+
+    /** Attach refuses the request when the record cannot be written. */
+    static void persistRequired(RunLauncher.Job job) throws IOException {
+        write(job);
+    }
+
+    private static void write(RunLauncher.Job job) throws IOException {
         Map<String, Object> record = new LinkedHashMap<>();
         record.put("id", job.id);
         record.put("kind", job.kind);
@@ -48,12 +62,8 @@ final class LaunchJobStore {
         record.put("started_at", job.started.toString());
         record.put("ended_at", job.ended == null ? null : job.ended.toString());
         record.put("note", job.note);
-        try {
-            Files.createDirectories(job.dir);
-            JsonFile.writeAtomically(job.dir.resolve(RunLauncher.JOB_RECORD), record);
-        } catch (IOException failure) {
-            LOG.debug("Failed to persist launcher job " + job.id, failure);
-        }
+        Files.createDirectories(job.dir);
+        JsonFile.writeAtomically(job.dir.resolve(RunLauncher.JOB_RECORD), record);
     }
 
     static List<RunLauncher.Job> restore(Path home) {
@@ -274,7 +284,12 @@ final class LaunchJobStore {
         row.put("started_at", job.started.toString());
         row.put("ended_at", job.ended == null ? null : job.ended.toString());
         row.put("elapsed_ms", Duration.between(job.started, end).toMillis());
-        row.put("waiting", !job.live() && job.runId != null && pending(worktree, job.runId) != null);
+        HumanDecision pending = !job.live() && job.runId != null ? pending(worktree, job.runId) : null;
+        row.put("waiting", pending != null);
+        // The run board offers its one-click answer only where the decision itself offers it.
+        if (pending != null && pending.options().contains(HumanDecision.ADVANCE_TO_GATES)) {
+            row.put("advance_to_gates", Map.of("updated_at", pending.updatedAt().toString()));
+        }
         return row;
     }
 
@@ -296,6 +311,19 @@ final class LaunchJobStore {
                 Object value = result.get(key);
                 if (value instanceof Boolean flag) shown.put(key, flag);
                 else if (value != null) shown.put(key, redact(List.of(String.valueOf(value))).get(0));
+            }
+            if (result.get("model_check") instanceof Map<?, ?> check
+                    && check.get("results") instanceof List<?> rows) {
+                List<Map<String, Object>> failedChecks = new ArrayList<>();
+                for (Object raw : rows) {
+                    if (raw instanceof Map<?, ?> row && Boolean.FALSE.equals(row.get("ok"))) {
+                        Map<String, Object> item = new LinkedHashMap<>();
+                        if (row.get("profile") != null) item.put("profile", String.valueOf(row.get("profile")));
+                        if (row.get("code") != null) item.put("code", String.valueOf(row.get("code")));
+                        failedChecks.add(item);
+                    }
+                }
+                if (!failedChecks.isEmpty()) shown.put("failed_checks", failedChecks);
             }
             view.put("result", shown);
         }

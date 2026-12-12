@@ -5,6 +5,7 @@ import dev.oseer.BundledResources;
 import dev.oseer.config.ConnectionService;
 import dev.oseer.config.ModelSettingsService;
 import dev.oseer.config.UserConfig;
+import dev.oseer.execution.CredentialResolver;
 import dev.oseer.execution.OsCredentialStore;
 import dev.oseer.execution.OsCredentialStores;
 import dev.oseer.process.ProcessRunner;
@@ -38,6 +39,8 @@ public final class Dashboard implements AutoCloseable {
     private final HttpServer server;
     private volatile RunLauncher launcher;
     private final ExecutorService requests;
+    private final DashboardWatch watch;
+    private volatile boolean stopped;
 
     public Dashboard(Path project, int port) throws IOException {
         this(project, port, null);
@@ -85,18 +88,20 @@ public final class Dashboard implements AutoCloseable {
                 .replace("{{ACTIONS}}", decisions == null ? "false" : "true");
 
         this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
-        this.requests = Executors.newFixedThreadPool(8, task -> {
-            Thread thread = new Thread(task, "oseer-dashboard-request");
-            thread.setDaemon(true);
-            return thread;
-        });
+        // Virtual threads: an open page holds one long event stream; ordinary requests are
+        // still limited to eight at a time inside the router.
+        this.requests = Executors.newThreadPerTaskExecutor(
+                Thread.ofVirtual().name("oseer-dashboard-request-", 0).factory());
         this.server.setExecutor(requests);
 
         DashboardRouter router = new DashboardRouter(
                 project, home, token, renderedIndex, decisions, nextRun, settings,
                 analytics, connections, models, environment,
                 () -> this.launcher,
-                () -> this.server.getAddress().getPort());
+                () -> this.server.getAddress().getPort(),
+                new CredentialWarnings(new CredentialResolver(environment, vault)));
+        this.watch = new DashboardWatch(project, home);
+        router.live(watch, () -> !stopped);
         this.server.createContext("/", router::handle);
     }
 
@@ -108,8 +113,15 @@ public final class Dashboard implements AutoCloseable {
         return "http://127.0.0.1:" + server.getAddress().getPort() + "/";
     }
 
+    /** The watcher's version, so tests can see which requests bump it. */
+    long watchedVersion() {
+        return watch.version();
+    }
+
     @Override
     public void close() {
+        stopped = true;
+        watch.close();
         server.stop(0);
         requests.shutdownNow();
         RunLauncher runs = launcher;
@@ -139,7 +151,6 @@ public final class Dashboard implements AutoCloseable {
 
     private static final String HTML = BundledResources.readText(
             "/dev/oseer/dashboard/dashboard.html")
-            .replace("{{BUDGET_HTML}}", DashboardControls.BUDGET_HTML)
             .replace("{{PERSONAL_HTML}}", DashboardControls.HTML.substring(
                     0, DashboardControls.HTML.indexOf("<section id=\"analytics\"")))
             .replace("{{ANALYTICS_HTML}}", DashboardControls.HTML.substring(
@@ -152,5 +163,8 @@ public final class Dashboard implements AutoCloseable {
             .replace("{{SHELL_SCRIPT}}", DashboardShell.SCRIPT)
             .replace("{{LAUNCH_CSS}}", RunLauncherUi.CSS)
             .replace("{{LAUNCH_HTML}}", RunLauncherUi.HTML)
-            .replace("{{LAUNCH_SCRIPT}}", RunLauncherUi.SCRIPT);
+            .replace("{{LAUNCH_SCRIPT}}", RunLauncherUi.SCRIPT)
+            .replace("{{BOARD_CSS}}", PipelineBoardUi.CSS)
+            .replace("{{BOARD_HTML}}", PipelineBoardUi.HTML)
+            .replace("{{BOARD_SCRIPT}}", PipelineBoardUi.SCRIPT);
 }

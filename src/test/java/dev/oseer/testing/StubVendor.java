@@ -121,7 +121,8 @@ public final class StubVendor {
      * it has been called in all, which the counter file already records across processes.
      *
      * Steps: `pass` and `p1` are reviewer verdicts, `rate` is a rate-limited call, `impl`
-     * writes the result an implementer is asked for.
+     * writes the result an implementer is asked for. `build` fails on the code. `desktop`
+     * fails only on a missing host desktop.
      */
     private static void sequence(String[] steps, String[] args) throws Exception {
         Path counter = Path.of(flag(args, "--counter"));
@@ -150,6 +151,33 @@ public final class StubVendor {
                             "summary", "call " + seen,
                             "findings", "pass".equals(step) ? List.of() : List.of(p1("SEQ-1"))),
                     "total_cost_usd", 0.004)));
+            case "build" -> {
+                Path target = Path.of("src", "result.txt");
+                Files.createDirectories(target.getParent());
+                Files.writeString(target, "partial", StandardCharsets.UTF_8);
+                System.out.println(dev.oseer.json.Json.write(java.util.Map.of("structuredOutput",
+                        java.util.Map.of("role", "implementer", "task_id", "hello", "status", "blocked",
+                                "summary", "The build fails: cannot find symbol Widget.",
+                                "files_changed", List.of("src/result.txt"),
+                                "remaining_risks", List.of()))));
+            }
+            case "desktop" -> {
+                Path target = Path.of("src", "result.txt");
+                Files.createDirectories(target.getParent());
+                Files.writeString(target, "ok", StandardCharsets.UTF_8);
+                java.util.Map<String, Object> structured = new java.util.LinkedHashMap<>();
+                structured.put("role", "implementer");
+                structured.put("task_id", "hello");
+                structured.put("status", "blocked");
+                structured.put("summary", "Created src/result.txt. ScreenCaptureTest fails: BitBlt returned "
+                        + "Win32 error 6 (invalid handle) because this sandbox has no interactive desktop.");
+                structured.put("files_changed", List.of("src/result.txt"));
+                structured.put("remaining_risks", List.of("Screen capture needs the host desktop session"));
+                // Same command body the project baseline records, so the stop is tied to that check.
+                structured.put("commands_run", List.of(
+                        "echo screen-capture-ok exit 1: screen capture unavailable, Win32 error 6 invalid handle"));
+                System.out.println(dev.oseer.json.Json.write(java.util.Map.of("structuredOutput", structured)));
+            }
             default -> {
                 System.err.println("unknown sequence step: " + step);
                 System.exit(2);
@@ -185,6 +213,75 @@ public final class StubVendor {
             // result the gate looks for, and a `src/rev.txt` carrying the call count, so two
             // dispatches leave two different source fingerprints. It models a resume whose
             // re-dispatched implementer moves the tree out from under a carried review.
+            // A writer whose tree is done but whose sandbox has no desktop: the screen-capture
+            // test it ran fails there, so it reports blocked. The other mode is a writer that
+            // is blocked by its own build, which must stay a writer failure.
+            case "impl-desktop-blocked", "impl-build-blocked" -> {
+                Path src = Path.of("src");
+                Files.createDirectories(src);
+                Files.writeString(src.resolve("result.txt"), "ok", StandardCharsets.UTF_8);
+                String counterPath = flag(args, "--counter");
+                if (counterPath != null) {
+                    Path counter = Path.of(counterPath);
+                    int seen = Files.isRegularFile(counter)
+                            ? Integer.parseInt(Files.readString(counter).strip()) : 0;
+                    Files.writeString(counter, String.valueOf(seen + 1), StandardCharsets.UTF_8);
+                }
+                String summary = "impl-desktop-blocked".equals(mode)
+                        ? "Created src/result.txt. 41 tests passed, 0 failed in the unit suite. "
+                            + "ScreenCaptureTest fails: BitBlt returned Win32 error 6 (invalid handle) "
+                            + "because this sandbox has no interactive desktop."
+                        : "Created src/result.txt. The build fails: cannot find symbol Widget.";
+                java.util.Map<String, Object> structured = new java.util.LinkedHashMap<>();
+                structured.put("role", "implementer");
+                structured.put("task_id", "hello");
+                structured.put("status", "blocked");
+                structured.put("summary", summary);
+                structured.put("files_changed", List.of("src/result.txt"));
+                structured.put("remaining_risks", "impl-desktop-blocked".equals(mode)
+                        ? List.of("Screen capture needs the host desktop session")
+                        : List.of());
+                if ("impl-desktop-blocked".equals(mode)) {
+                    // The body before "exit" is the baseline command this sandbox could not run.
+                    structured.put("commands_run", List.of(
+                            "echo screen-capture-ok exit 1: screen capture unavailable, Win32 error 6 invalid handle"));
+                }
+                System.out.println(dev.oseer.json.Json.write(java.util.Map.of("structuredOutput", structured)));
+            }
+            // First dispatch completes without the file the gate requires, and does not touch
+            // the contract. The fix dispatch mutates the contract, writes the file, and reports
+            // a host-desktop block. The contract stop has to win over the desktop stop.
+            case "impl-gate-then-desktop-contract" -> {
+                String counterPath = flag(args, "--counter");
+                int seen = 0;
+                if (counterPath != null) {
+                    Path counter = Path.of(counterPath);
+                    seen = Files.isRegularFile(counter)
+                            ? Integer.parseInt(Files.readString(counter).strip()) : 0;
+                    Files.writeString(counter, String.valueOf(seen + 1), StandardCharsets.UTF_8);
+                }
+                if (seen == 0) {
+                    System.out.println(dev.oseer.json.Json.write(java.util.Map.of("structuredOutput",
+                            java.util.Map.of("role", "implementer", "task_id", "hello",
+                                    "status", "completed", "summary", "left the gate red",
+                                    "files_changed", List.of(), "remaining_risks", List.of()))));
+                } else {
+                    Path src = Path.of("src");
+                    Files.createDirectories(src);
+                    Files.writeString(src.resolve("result.txt"), "ok", StandardCharsets.UTF_8);
+                    Path task = Path.of(".oseer", "tasks", "hello.yaml");
+                    if (Files.isRegularFile(task)) {
+                        Files.writeString(task, Files.readString(task) + "\n# mutated\n",
+                                StandardCharsets.UTF_8);
+                    }
+                    System.out.println(dev.oseer.json.Json.write(java.util.Map.of("structuredOutput",
+                            java.util.Map.of("role", "implementer", "task_id", "hello", "status", "blocked",
+                                    "summary", "Created src/result.txt. ScreenCaptureTest fails: BitBlt returned "
+                                            + "Win32 error 6 because this sandbox has no interactive desktop.",
+                                    "files_changed", List.of("src/result.txt"),
+                                    "remaining_risks", List.of("Screen capture needs the host desktop session")))));
+                }
+            }
             case "impl-grows" -> {
                 Path src = Path.of("src");
                 Files.createDirectories(src);

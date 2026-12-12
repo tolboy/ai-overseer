@@ -32,16 +32,25 @@ public final class EffortCapabilities {
         if (home != null && user != null) {
             var catalog = catalogs.computeIfAbsent(VendorSettingsService.displayVendorId(profile),
                     id -> Optional.ofNullable(VendorSettingsService.catalogEfforts(home, user, profile)));
-            var listed = catalog.map(models -> models.levels().get(model)).orElse(null);
+            var entry = catalog.orElse(null);
+            var listed = entry == null ? null : entry.levels().get(model);
             if (listed != null) {
                 if (profile.connectionRef()!=null && !"openrouter_reasoning".equals(
-                        catalog.map(c -> c.deliveries().get(model)).orElse(null))) return List.of();
+                        entry.deliveries().get(model))) return List.of();
                 var offered=ordered(listed);
-                return profile.connectionRef()==null?offered:offered.stream().filter(API_LEVELS::contains).toList();
+                if (profile.connectionRef()!=null) return offered.stream().filter(API_LEVELS::contains).toList();
+                // Respect an explicitly empty effort list when the CLI catalog actually reports effort metadata;
+                // fall back to built-in levels only when the CLI catalog omits effort metadata across all models
+                // (e.g. `agy models` returns id/label only).
+                if (!offered.isEmpty() || catalogReportsEfforts(entry)) return offered;
             }
         }
         if(profile.connectionRef()!=null)return List.of();
         return builtIn(profile, model);
+    }
+
+    private static boolean catalogReportsEfforts(VendorSettingsService.CatalogEfforts entry) {
+        return entry != null && entry.levels().values().stream().anyMatch(l -> l != null && !l.isEmpty());
     }
 
     /** Same as {@link #levels} for the profile's configured model. */
@@ -57,7 +66,9 @@ public final class EffortCapabilities {
                 "orca".equals(profile.runner())?"orca_launch_setting":"cli_argument_template");
         var catalog=profile==null?null:catalogs.get(VendorSettingsService.displayVendorId(profile));
         var entry=catalog==null?null:catalog.orElse(null);
-        boolean listed=entry!=null && entry.levels().containsKey(profile.model());
+        List<String> catalogLevels = (entry == null || profile.model() == null) ? null : entry.levels().get(profile.model());
+        boolean listed = catalogLevels != null
+                && (profile.connectionRef() != null || !catalogLevels.isEmpty() || catalogReportsEfforts(entry));
         result.put("source",listed?"model_catalog":levels.isEmpty()?"unavailable":"builtin_compatibility_table");
         result.put("source_description",listed?entry.source():null);
         result.put("observed_at",listed?entry.fetchedAt():null);
@@ -102,11 +113,15 @@ public final class EffortCapabilities {
         } catch(Exception unavailable){return "role_effort_unsupported";}
     }
 
-    /** Conservative table used only while no catalog lists the model. */
+    /** Conservative table used only while no catalog lists the model's effort levels. */
     static List<String> builtIn(Profile profile, String model) {
         String vendor = Profile.canonicalVendor(profile.modelVendor());
         if ("openai".equals(vendor) && model.startsWith("gpt-6")) return List.of("low", "medium", "high", "xhigh", "max");
-        if ("x-ai".equals(vendor) && "grok-4.7".equals(model)) return List.of("low", "medium", "high", "xhigh");
+        if ("x-ai".equals(vendor) && model.startsWith("grok-4.7")) return List.of("low", "medium", "high", "xhigh");
+        if ("google".equals(vendor) && "agy".equals(dev.oseer.config.ServiceBinding.client(profile.command()))
+                && (model.startsWith("gemini-4") || model.startsWith("gemini-pro-orchestrator"))) {
+            return List.of("low", "medium", "high", "xhigh");
+        }
         return List.of();
     }
 

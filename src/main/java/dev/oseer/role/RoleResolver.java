@@ -1,5 +1,6 @@
 package dev.oseer.role;
 
+import dev.oseer.config.ModelDeveloper;
 import dev.oseer.config.Policy;
 import dev.oseer.config.Profile;
 
@@ -34,27 +35,45 @@ public final class RoleResolver {
      *                    weaker assurance and a contract has to ask for it.
      */
     public record Writers(Set<String> vendors, Set<String> profiles, boolean known,
-                          boolean peerAllowed) {
-        public static final Writers NONE = new Writers(Set.of(), Set.of(), true, false);
+                          boolean peerAllowed, Set<String> models, boolean modelsKnown) {
+        public static final Writers NONE = new Writers(Set.of(), Set.of(), true, false, Set.of(), true);
+
+        public Writers(Set<String> vendors, Set<String> profiles, boolean known, boolean peerAllowed) {
+            this(vendors, profiles, known, peerAllowed, Set.of(), true);
+        }
 
         public Writers {
-            vendors = vendors.stream().map(Profile::canonicalVendor)
+            vendors = vendors.stream()
+                    .filter(v -> v != null && !v.isBlank())
+                    .map(Profile::canonicalVendor)
                     .collect(java.util.stream.Collectors.toUnmodifiableSet());
             profiles = Set.copyOf(profiles);
+            models = models == null ? Set.of() : models.stream()
+                    .filter(m -> m != null && !m.isBlank())
+                    .collect(java.util.stream.Collectors.toUnmodifiableSet());
         }
 
         /** The legacy single-vendor form: one implementer, provenance known. */
         public static Writers of(String implementerVendor) {
             if (implementerVendor == null || implementerVendor.isBlank()) return NONE;
-            return new Writers(Set.of(implementerVendor), Set.of(), true, false);
+            return new Writers(Set.of(implementerVendor), Set.of(),
+                    !ModelDeveloper.isUnprovenDeveloper(implementerVendor), false, Set.of(), true);
         }
 
         public Writers allowingPeer(boolean allowed) {
-            return new Writers(vendors, profiles, known, allowed);
+            return new Writers(vendors, profiles, known, allowed, models, modelsKnown);
+        }
+
+        public Writers withModels(Set<String> models, boolean modelsKnown) {
+            return new Writers(vendors, profiles, known, peerAllowed, models, modelsKnown);
         }
 
         public boolean contains(String vendor) {
             return vendor != null && vendors.contains(Profile.canonicalVendor(vendor));
+        }
+
+        public boolean hasGenericVendor() {
+            return vendors.stream().anyMatch(ModelDeveloper::isUnprovenDeveloper);
         }
     }
 
@@ -90,6 +109,30 @@ public final class RoleResolver {
     public static final String JUDGE_NOT_READ_ONLY = "judge_not_read_only";
 
     public static boolean judges(String role) { return JUDGING_ROLES.contains(role); }
+
+    /**
+     * Static pin admission checks shared by live {@code resolvePinned} and new-goal preview:
+     * role match, connection availability, harness coding verification, effort capability,
+     * read-only judging, visual_qa vision verification, and profile verification.
+     */
+    public static String pinRejection(Profile profile, String role) {
+        if (profile == null) return "unknown profile";
+        if (role != null && !role.equals(profile.role())) return "role_mismatch";
+        if (profile.connectionRef() != null && (profile.apiConnection() == null
+                || !profile.apiConnection().enabled())) {
+            return "connection_unavailable";
+        }
+        if (profile.harness() != null && !profile.verified()) return "harness_coding_unproven";
+        if (dev.oseer.execution.EffortCapabilities.problem(profile) != null) {
+            return "role_effort_unsupported";
+        }
+        if (judges(role) && !profile.readOnly()) return JUDGE_NOT_READ_ONLY;
+        if ("visual_qa".equals(role) && !profile.hasVerifiedVision()) {
+            return "vision_capability_unverified";
+        }
+        if (!profile.verified()) return "profile_unverified";
+        return null;
+    }
 
     public record Resolution(Profile selected, Map<String, String> rejected, String assurance) {
         public Resolution(Profile selected, Map<String, String> rejected) {
@@ -130,7 +173,9 @@ public final class RoleResolver {
         return reason != null && (reason.equals("same_vendor_as_writer")
                 || reason.equals("shares_vendor_with_writer")
                 || reason.equals("writer_provenance_unknown")
+                || reason.equals("model_developer_unproven")
                 || reason.equals("peer_not_allowed_by_task")
+                || reason.equals("peer_same_model_as_writer")
                 || reason.startsWith("peer_pair_invalid"));
     }
 
@@ -189,12 +234,22 @@ public final class RoleResolver {
                               Writers writers, long rotation, Availability availability,
                               Set<String> exhausted, Set<String> vendorFailed,
                               Set<String> unavailable, Set<String> alreadyReviewed) {
+        return resolve(role, policy, profiles, writers, rotation, availability,
+                exhausted, vendorFailed, unavailable, alreadyReviewed, null, null, null);
+    }
+
+    public Resolution resolve(String role, Policy policy, Map<String, Profile> profiles,
+                              Writers writers, long rotation, Availability availability,
+                              Set<String> exhausted, Set<String> vendorFailed,
+                              Set<String> unavailable, Set<String> alreadyReviewed,
+                              String stage, dev.oseer.config.RunOverride overlay,
+                              dev.oseer.config.UserConfig user) {
         Policy.RoleSpec roleSpec = policy.roles().get(role);
         Map<String, String> rejected = new LinkedHashMap<>();
         List<Profile> eligible = new ArrayList<>();
         Map<String, String> assurances = new LinkedHashMap<>();
         for (Candidate candidate : candidates(role, policy, profiles, writers, availability,
-                exhausted, vendorFailed, unavailable, alreadyReviewed)) {
+                exhausted, vendorFailed, unavailable, alreadyReviewed, stage, overlay, user)) {
             if (!candidate.eligible()) { rejected.put(candidate.profile(), candidate.rejected()); continue; }
             eligible.add(profiles.get(candidate.profile()));
             assurances.put(candidate.profile(), candidate.assurance());
@@ -251,6 +306,16 @@ public final class RoleResolver {
                                       Writers writers, Availability availability, Set<String> exhausted,
                                       Set<String> vendorFailed, Set<String> unavailable,
                                       Set<String> alreadyReviewed) {
+        return candidates(role, policy, profiles, writers, availability, exhausted, vendorFailed,
+                unavailable, alreadyReviewed, null, null, null);
+    }
+
+    public List<Candidate> candidates(String role, Policy policy, Map<String, Profile> profiles,
+                                      Writers writers, Availability availability, Set<String> exhausted,
+                                      Set<String> vendorFailed, Set<String> unavailable,
+                                      Set<String> alreadyReviewed, String stage,
+                                      dev.oseer.config.RunOverride overlay,
+                                      dev.oseer.config.UserConfig user) {
         Policy.RoleSpec roleSpec = policy.roles().get(role);
         if (roleSpec == null) throw new IllegalArgumentException("role is not configured: " + role);
         Writers known = writers == null ? Writers.NONE : writers;
@@ -301,7 +366,7 @@ public final class RoleResolver {
                 verdicts.add(new Candidate(name, "vendor_failed_this_attempt", null));
                 continue;
             }
-            String assurance = assuranceOf(roleSpec, profile, profiles, known);
+            String assurance = effectiveAssurance(roleSpec, profile, stage, overlay, user, profiles, known);
             if (assurance.startsWith("refused:")) {
                 verdicts.add(new Candidate(name, assurance.substring("refused:".length()), null));
                 continue;
@@ -320,6 +385,32 @@ public final class RoleResolver {
     }
 
     /**
+     * Effective-profile assurance shared across preview, routing, and live dispatch.
+     * Applies any deliverable stage overlay before measuring peer/independence assurance so
+     * a reviewer override to the writer's model is rejected in preview and a distinct
+     * reviewer override is admitted even when the saved reviewer matched the writer.
+     */
+    public static String effectiveAssurance(Policy.RoleSpec spec, Profile saved, String stage,
+                                            dev.oseer.config.RunOverride overlay,
+                                            dev.oseer.config.UserConfig user,
+                                            Map<String, Profile> profiles, Writers writers) {
+        Profile effective = (overlay != null && stage != null)
+                ? overlay.adapt(stage, saved, profiles, user) : saved;
+        if (effective == null) effective = saved;
+        Profile baseline = (profiles != null && profiles.containsKey(effective.name()))
+                ? profiles.get(effective.name()) : saved;
+        String developer = effective.independenceVendor();
+        if (effective.readOnly() && effective.model() != null
+                && !effective.model().equals(baseline.model())) {
+            developer = ModelDeveloper.of(effective, effective.model(), user);
+            if (developer == null || ModelDeveloper.ofProfile(effective) == null) {
+                return "refused:model_developer_unproven";
+            }
+        }
+        return assuranceOf(spec, effective, profiles, writers, developer, user);
+    }
+
+    /**
      * What this profile could claim about the candidate, or `refused:<reason>` when it may not
      * read it at all.
      *
@@ -334,23 +425,68 @@ public final class RoleResolver {
      */
     public static String assuranceOf(Policy.RoleSpec spec, Profile profile,
                               Map<String, Profile> profiles, Writers writers) {
+        return assuranceOf(spec, profile, profiles, writers, profile.independenceVendor());
+    }
+
+    /**
+     * Same rules as {@link #assuranceOf(Policy.RoleSpec, Profile, Map, Writers)}, measured
+     * against {@code developer} rather than the saved profile vendor.
+     *
+     * A per-run model keeps the profile's vendor column, so the saved vendor would still
+     * say "independent" after the model that actually runs was written by someone else.
+     * Callers that adapt a model pass the effective developer. A null developer is not
+     * proof of independence; the caller refuses that override before asking.
+     */
+    public static String assuranceOf(Policy.RoleSpec spec, Profile profile,
+                              Map<String, Profile> profiles, Writers writers, String developer) {
+        return assuranceOf(spec, profile, profiles, writers, developer, null);
+    }
+
+    public static String assuranceOf(Policy.RoleSpec spec, Profile profile,
+                              Map<String, Profile> profiles, Writers writers, String developer,
+                              dev.oseer.config.UserConfig user) {
         if (judges(spec.role()) && !profile.readOnly()) return "refused:" + JUDGE_NOT_READ_ONLY;
         if (!profile.readOnly()) return NONE;
-        if (!writers.known()) {
+        if (developer == null || developer.isBlank()) return "refused:model_developer_unproven";
+        String vendor = Profile.canonicalVendor(developer);
+        boolean reviewerGeneric = ModelDeveloper.isUnprovenDeveloper(vendor);
+        // Check known writer overlap first: even when full provenance is unknown, a known
+        // writer must never be admitted as an unchallenged reader of its own work.
+        if (!reviewerGeneric && writers.contains(vendor)) {
+            if (spec.requireIndependentVendor()) return "refused:same_vendor_as_writer";
+            if ("plan_reviewer".equals(spec.role())) return SAME_VENDOR_UNVERIFIED;
+            if (!writers.known() || writers.hasGenericVendor()) {
+                return "refused:shares_vendor_with_writer";
+            }
+            return peerAssurance(spec, profile, profiles, writers, vendor, user);
+        }
+        // A generic reviewer (local, ollama, openrouter, custom, unknown) never proves
+        // independence from any writer. With no writers yet, admit as UNPROVEN.
+        if (reviewerGeneric) {
+            if (!writers.vendors().isEmpty() || !writers.known()) {
+                if (spec.requireIndependentVendor()) return "refused:model_developer_unproven";
+                return UNPROVEN;
+            }
+            return UNPROVEN;
+        }
+        if (!writers.known() || writers.hasGenericVendor()) {
             if ("plan_reviewer".equals(spec.role()) && spec.requireIndependentVendor()) {
                 return "refused:writer_provenance_unknown";
             }
             return UNPROVEN;
         }
-        if (!writers.contains(profile.independenceVendor())) return INDEPENDENT;
-        if (spec.requireIndependentVendor()) return "refused:same_vendor_as_writer";
-        if ("plan_reviewer".equals(spec.role())) return SAME_VENDOR_UNVERIFIED;
+        return INDEPENDENT;
+    }
+
+    private static String peerAssurance(Policy.RoleSpec spec, Profile profile,
+                                        Map<String, Profile> profiles, Writers writers,
+                                        String vendor, dev.oseer.config.UserConfig user) {
         Policy.PeerPair pair = spec.peer();
         if (pair == null) return "refused:shares_vendor_with_writer";
         String invalid = pair.problem(profiles, spec.role());
         if (invalid != null) return "refused:peer_pair_invalid:" + invalid;
         if (!pair.reviewer().equals(profile.name())) return "refused:shares_vendor_with_writer";
-        if (!writers.vendors().equals(Set.of(profile.independenceVendor()))) {
+        if (vendor == null || !writers.vendors().equals(Set.of(vendor))) {
             return "refused:shares_vendor_with_writer";
         }
         // The pair names one writer. A tree that a second profile of the same vendor also
@@ -359,6 +495,27 @@ public final class RoleResolver {
             return "refused:shares_vendor_with_writer";
         }
         if (!writers.peerAllowed()) return "refused:peer_not_allowed_by_task";
+        // Resolve native aliases where possible and compare the effective reviewer model
+        // against the models the writer actually ran, not only exact raw strings.
+        String reviewerModel = ModelDeveloper.normalizedModel(
+                ModelDeveloper.resolveAlias(profile, profile.model(), user));
+        if (reviewerModel == null || !writers.modelsKnown()) {
+            return "refused:peer_same_model_as_writer";
+        }
+        if (!writers.models().isEmpty()) {
+            for (String written : writers.models()) {
+                if (ModelDeveloper.samePeerModel(profile.model(), written, profile, user)) {
+                    return "refused:peer_same_model_as_writer";
+                }
+            }
+        } else {
+            Profile savedWriter = profiles.get(pair.implementer());
+            String savedWriterModel = savedWriter == null ? null : savedWriter.model();
+            if (savedWriterModel == null
+                    || ModelDeveloper.samePeerModel(profile.model(), savedWriterModel, profile, user)) {
+                return "refused:peer_same_model_as_writer";
+            }
+        }
         return SAME_VENDOR_PEER;
     }
 }

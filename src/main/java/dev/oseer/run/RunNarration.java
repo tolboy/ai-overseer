@@ -178,8 +178,12 @@ final class RunNarration {
         // acceptance never checks the text. The person deciding is owed what the readers said.
         List<Map<String, Object>> openFindings = Findings.openByStage(summary);
         if (!openFindings.isEmpty()) {
+            boolean blockingStopped = "blocking_findings_remain".equals(reason)
+                    || (summary.get("open_blocking_findings") instanceof Number blockers && blockers.longValue() > 0);
             progress.line("      " + openFindings.size() + " finding(s) the readers left open "
-                    + "(they did not stop the loop; read them before deciding):");
+                    + (blockingStopped
+                            ? "(blocking finding(s) stopped the loop; read them before deciding):"
+                            : "(they did not stop the loop; read them before deciding):"));
             for (Map<String, Object> finding : openFindings.subList(0, Math.min(5, openFindings.size()))) {
                 String message = String.valueOf(finding.get("message"));
                 progress.line("        " + finding.get("severity") + " " + finding.get("category") + " · "

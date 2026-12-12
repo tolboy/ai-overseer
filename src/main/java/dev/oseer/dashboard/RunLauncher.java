@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -37,11 +38,12 @@ public final class RunLauncher implements AutoCloseable {
 
     static final Set<String> RISKS = Set.of("low", "medium", "high");
     static final Set<String> PREPARE = Set.of("off", "auto", "always");
-    static final Set<String> CONTINUING = Set.of("retry", "switch", "advance", "apply", "replan", "proceed");
+    static final Set<String> CONTINUING = Set.of("retry", "switch", "advance", "apply", "replan", "proceed",
+            "advance-to-gates");
     static final Pattern NAME = Pattern.compile("[a-z0-9][a-z0-9._-]{0,79}");
     static final Pattern SCOPE = Pattern.compile("[A-Za-z0-9_./*-][A-Za-z0-9_./*, -]{0,399}");
-    static final Pattern STAGE = Pattern.compile("[a-z][a-z0-9-]{0,40}");
     static final Pattern EFFORT = Pattern.compile("[a-z]{1,16}");
+    static final Pattern MODEL = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}");
     static final Pattern SECRETISH = Pattern.compile(
             "(?i)(sk-[A-Za-z0-9_-]{8,}|xai-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|bearer\\s+[A-Za-z0-9._-]{8,}"
                     + "|(api[_-]?key|token|secret|password)\\s*[=:]\\s*\\S+)");
@@ -177,7 +179,7 @@ public final class RunLauncher implements AutoCloseable {
         Path project = project(params.get("project"));
         String runId = newRunId();
         LaunchCommandBuilder.PreviewCommand built = LaunchCommandBuilder.buildPreview(
-                kind, params, project, runId, scratchPath(), task -> tasks(project).contains(task));
+                kind, params, project, runId, scratchPath(), task -> tasks(project).contains(task), home);
 
         if (built.goalFile() != null) {
             scratch();
@@ -199,8 +201,9 @@ public final class RunLauncher implements AutoCloseable {
         }
 
         Path worktree = outcome.worktree() == null ? project : outcome.worktree();
-        boolean succeeded = outcome.exit() == 0 && outcome.result() != null
+        boolean drySucceeded = outcome.exit() == 0 && outcome.result() != null
                 && Boolean.TRUE.equals(outcome.result().get("ok"));
+        boolean succeeded = drySucceeded;
         if (LaunchFingerprinter.inputsChanged(home, before, project, project, built.argv(), built.goalFile())
                 || (!project.equals(worktree) && LaunchFingerprinter.inputsChanged(
                         home, before, project, worktree, built.argv(), built.goalFile()))) {
@@ -209,8 +212,36 @@ public final class RunLauncher implements AutoCloseable {
                     "the project, the policy or the task changed since the preview; preview again");
         }
 
+        String stop = wouldStop(outcome.result());
+        String warning = routingWarning(outcome.result());
+        if (warning != null && (stop == null || stop.equals(warning))) stop = null;
+        ModelDrift.Result models = ModelDrift.check(params, outcome.result());
+        String unresolved = unresolvedSelection(params, models);
+        // Drift and an unresolved row explain a dry run that otherwise succeeded, or a
+        // preflight stop. They must not rename a failed dry run.
+        boolean explain = drySucceeded || stop != null;
+        if (stop != null || (explain && unresolved != null) || (drySucceeded && models.refused())) {
+            succeeded = false;
+        }
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("ok", succeeded);
+        if (!models.cast().isEmpty()) view.put("cast", models.cast());
+        if (stop != null) {
+            view.put("dry_run_code", "preflight_stop");
+            view.put("dry_run_message", withResolution(stop, outcome.result()));
+        } else if (explain && unresolved != null) {
+            view.put("dry_run_code", "selection_unresolved");
+            view.put("dry_run_message", withResolution(unresolved, outcome.result()));
+        } else if (drySucceeded && models.refused()) {
+            view.put("model_drift", models.drift());
+            view.put("dry_run_code", "model_drift");
+            view.put("dry_run_message", withResolution(ModelDrift.describe(models.drift()), outcome.result()));
+        } else if (warning != null && drySucceeded) {
+            view.put("routing_warning", warning);
+            view.put("dry_run_message", withResolution(warning, outcome.result()));
+        }
+        if (!models.unverified().isEmpty()) view.put("models_unverified", models.unverified());
+        if (!models.skipped().isEmpty()) view.put("skipped", models.skipped());
         if (succeeded) {
             Preview preview = new Preview(token(), project, worktree, List.copyOf(built.argv()),
                     fingerprint(project, worktree, built.argv(), built.goalFile(), Set.of()),
@@ -230,7 +261,7 @@ public final class RunLauncher implements AutoCloseable {
         view.put("dry_run_exit", outcome.exit());
         if (outcome.result() != null) {
             for (String key : List.of("code", "reason", "next_action", "decision_reason", "message")) {
-                if (outcome.result().get(key) != null) {
+                if (outcome.result().get(key) != null && !view.containsKey("dry_run_" + key)) {
                     view.put("dry_run_" + key, redact(List.of(String.valueOf(outcome.result().get(key)))).get(0));
                 }
             }
@@ -296,7 +327,7 @@ public final class RunLauncher implements AutoCloseable {
         if (pending == null) throw new Refused(409, "decision_not_pending", "this run has no pending decision");
 
         LaunchCommandBuilder.AnswerCommand built = LaunchCommandBuilder.buildAnswer(
-                payload, runId, pending, command.getFirst(), newRunId());
+                payload, runId, pending, command.getFirst(), newRunId(), home);
         if (built.requiresUnsupervised()) ensureDecisionUnsupervised(project, runId);
         Path noteFile = built.note().isEmpty() ? null : scratch().resolve("note-" + token() + ".txt");
         try {
@@ -350,9 +381,21 @@ public final class RunLauncher implements AutoCloseable {
                     List.of(), runId);
             job.state = pending(project, runId) != null ? "stopped" : "finished";
             job.ended = job.started;
+        }
+        // Publish only after the record is on disk. A swallowed write used to bump the
+        // dashboard version for a job the next process could not restore.
+        try {
+            LaunchJobStore.persistRequired(job);
+        } catch (IOException failure) {
+            throw new Refused(503, "attach_not_saved", "the attachment could not be recorded");
+        }
+        synchronized (this) {
+            if (closed) {
+                LaunchJobStore.delete(job.dir.resolve(JOB_RECORD));
+                throw new Refused(503, "launcher_disabled", "the launcher is off");
+            }
             remember(job);
         }
-        LaunchJobStore.persist(job);
         return job.view();
     }
 
@@ -656,7 +699,59 @@ public final class RunLauncher implements AutoCloseable {
     // ---- Package-private & public compatibility facades ----
 
     static List<String> overrides(Map<String, Object> params) throws Refused {
-        return LaunchCommandBuilder.overrides(params);
+        return LaunchCommandBuilder.overrides(params, LaunchCommandBuilder.admittedStages(null, false));
+    }
+
+    /** A non-blank would_stop on the dry-run result, or on its summary map. */
+    private static String wouldStop(Map<String, Object> result) {
+        return fieldText(result, "would_stop");
+    }
+
+    private static String routingWarning(Map<String, Object> result) {
+        return fieldText(result, "routing_warning");
+    }
+
+    private static String fieldText(Map<String, Object> result, String key) {
+        if (result == null) return null;
+        String direct = stopText(result.get(key));
+        if (direct != null) return direct;
+        if (result.get("summary") instanceof Map<?, ?> summary) return stopText(summary.get(key));
+        return null;
+    }
+
+    /** The dry run's resolution, appended once so the preview says why, not only the code. */
+    private static String withResolution(String message, Map<String, Object> result) {
+        String resolution = fieldText(result, "resolution");
+        if (resolution == null || message.contains(resolution)) return message;
+        return message + " " + resolution;
+    }
+
+    private static String stopText(Object value) {
+        if (!(value instanceof String text) || text.isBlank()) return null;
+        return text;
+    }
+
+    /**
+     * A selected stage that will actually run and whose cast row is unresolved.
+     * A missing row is drift or an unverified bootstrap stage, not this refusal.
+     * A stage the person did not select is left alone.
+     */
+    private static String unresolvedSelection(Map<String, Object> params, ModelDrift.Result models) {
+        Set<String> skipped = new LinkedHashSet<>(models.skipped());
+        for (String stage : ModelDrift.selectedStages(params)) {
+            if (skipped.contains(stage)) continue;
+            Map<String, Object> row = null;
+            for (Map<String, Object> candidate : models.cast()) {
+                if (stage.equals(String.valueOf(candidate.get("stage")))) {
+                    row = candidate;
+                    break;
+                }
+            }
+            if (row == null || row.get("unresolved") == null) continue;
+            return "stage " + stage + " is selected and its cast row is unresolved: "
+                    + row.get("unresolved");
+        }
+        return null;
     }
 
     static void deleteDryRun(Path project, String runId) {

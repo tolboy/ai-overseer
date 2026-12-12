@@ -307,9 +307,10 @@ public final class RunTimelineTest implements Suite {
             dashboard.start();
             var page = client.send(HttpRequest.newBuilder(URI.create(dashboard.url())).build(), HttpResponse.BodyHandlers.ofString());
             check.contains("the page has a tab list", page.body(), "role=\"tablist\"");
-            for (String panel : List.of("overview", "runs", "next", "roles", "analytics", "connections")) {
+            for (String panel : List.of("board", "overview", "runs", "roles", "analytics", "connections")) {
                 check.contains("panel " + panel + " exists", page.body(), "id=\"panel-" + panel + "\"");
             }
+            check.that("the unreachable Next run panel is gone", !page.body().contains("id=\"panel-next\""));
             check.contains("the run timeline is on the page", page.body(), "id=\"run-detail\"");
             check.that("the frame never assigns innerHTML", !page.body().contains("innerHTML"));
             check.that("the frame loads nothing from another origin", !page.body().contains("src=\"http") && !page.body().contains("href=\"http"));

@@ -44,7 +44,7 @@ final class RunLauncherUi {
             <label class="check"><input type="radio" name="launch-kind" value="run"> {{t:launch.kind_run}}</label>
             </div>
             <div id="launch-do">
-            <label>{{t:launch.goal}}<textarea id="launch-goal" maxlength="8000"></textarea></label>
+            <label>{{t:launch.goal}}<textarea id="launch-goal" maxlength="8000" required aria-required="true"></textarea></label>
             <div class="launch-grid">
             <label>{{t:launch.task_id}}<input id="launch-task-id" autocomplete="off" placeholder="{{t:launch.auto}}"></label>
             <label>{{t:launch.scope}}<input id="launch-scope" autocomplete="off" placeholder="{{t:launch.from_project}}"></label>
@@ -70,6 +70,7 @@ final class RunLauncherUi {
             <div id="launch-stages"></div>
             <label class="check"><input type="checkbox" id="launch-no-orca"> {{t:launch.no_orca_gate}}</label>
             </fieldset>
+            <p class="muted" id="launch-steps-hint">{{t:launch.steps_hint}}</p>
             <button type="button" id="launch-preview">{{t:launch.preview}}</button>
             <p id="launch-status" role="status" aria-live="polite"></p>
             </form>
@@ -140,7 +141,11 @@ final class RunLauncherUi {
             let target=null,inspection=0,stages=[],plan=null,planGeneration=0,starting=false;
             let job=null,jobTimer=null,jobView=null,jobGeneration=0,jobAction=null,decisionKey=null,expiryTimer=null;
             const kind=()=>document.querySelector('input[name=launch-kind]:checked').value;
-            for(const r of document.querySelectorAll('input[name=launch-kind]'))r.addEventListener('change',()=>{g('launch-do').hidden=kind()!=='do';g('launch-run').hidden=kind()!=='run'});
+            // The goal belongs to a new goal (do) only. A browser that restores the radio after a reload
+            // fires no change event, so the panels are synced on load as well as on change.
+            function syncKind(){const k=kind();g('launch-do').hidden=k!=='do';g('launch-run').hidden=k!=='run';g('launch-goal').disabled=k!=='do';g('launch-goal').required=k==='do'}
+            for(const r of document.querySelectorAll('input[name=launch-kind]'))r.addEventListener('change',()=>{syncKind();discard()});
+            syncKind();if(typeof addEventListener==='function')addEventListener('pageshow',syncKind);
             function formChanged(e){discard();if(e.target===g('launch-project')){
             target=null;inspection++;g('launch-target').textContent='';g('launch-task').replaceChildren(new Option('{{t:launch.inspect_first}}',''))}}
             for(const type of ['input','change'])g('launch-form').addEventListener(type,formChanged);
@@ -186,8 +191,8 @@ final class RunLauncherUi {
             g('launch-confirm').disabled=!ready;
             const status=g('launch-plan-status');status.className=ready?'':'bad';
             const diagnostics=[plan.dry_run_code,plan.dry_run_reason,plan.dry_run_message].filter(Boolean);
-            status.textContent=ready?'{{t:launch.expires}} '+new Date(plan.expires_at).toLocaleTimeString():['{{t:launch.preview_failed}}',...diagnostics].join(' · ');
-            g('launch-plan').scrollIntoView({block:'start'})}
+            status.textContent=ready?'{{t:launch.next_confirm}} {{t:launch.expires}} '+new Date(plan.expires_at).toLocaleTimeString():['{{t:launch.preview_failed}}',...diagnostics].join(' · ');
+            g('launch-plan').scrollIntoView({block:'start'});if(ready&&g('launch-confirm').focus)g('launch-confirm').focus({preventScroll:true})}
             catch(e){if(generation===planGeneration){s.className='bad';s.textContent=e.message}}finally{g('launch-preview').disabled=false}});
             function canStart(){return plan?.preview_id&&plan.dry_run_exit===0&&g('launch-confirm').checked&&!starting}
             g('launch-confirm').addEventListener('change',()=>{g('launch-start').disabled=!canStart()});
@@ -196,10 +201,12 @@ final class RunLauncherUi {
             try{const started=await api('start',{preview_id:approved.preview_id,confirm:true});if(plan===approved)discard();openJob(started.id)}
             catch(e){if(plan===approved){s.className='bad';s.textContent=e.message;if(e.code==='preview_stale'||e.code==='preview_unknown'){plan=null;g('launch-confirm').disabled=true}}}
             finally{starting=false;g('launch-start').disabled=!canStart()}});
-            async function jobs(){try{const r=await fetch('/api/launch/jobs',{cache:'no-store'});const d=await r.json();g('launch-disabled').hidden=d.enabled!==false;g('launch-form').hidden=d.enabled===false;
+            async function jobs(pushed){try{const d=pushed||await (await fetch('/api/launch/jobs',{cache:'no-store'})).json();g('launch-disabled').hidden=d.enabled!==false;g('launch-form').hidden=d.enabled===false;
             const body=g('launch-jobs');body.replaceChildren();for(const j of d.jobs||[]){const tr=mk('tr');for(const v of [j.label,stateText[j.state]??j.state,j.run_id??'—',dur(j.elapsed_ms)])tr.append(mk('td',v));
             const td=mk('td');const b=mk('button','{{t:launch.open}}');b.type='button';b.addEventListener('click',()=>openJob(j.id));td.append(b);tr.append(td);body.append(tr)}
-            g('launch-jobs-empty').hidden=(d.jobs||[]).length>0||!!job;announce(d.jobs||[])}catch(e){}finally{setTimeout(jobs,3000)}}
+            g('launch-jobs-empty').hidden=(d.jobs||[]).length>0||!!job;announce(d.jobs||[])}catch(e){}finally{waitFor('jobs',3000,30000).then(jobs)}}
+            const whenVisible=()=>typeof oseerWhenVisible==='function'?oseerWhenVisible():Promise.resolve();
+            const waitFor=(kind,pollMs,liveMs)=>typeof oseerEvents==='object'?oseerEvents.wait(kind,pollMs,liveMs):whenVisible().then(()=>new Promise(r=>setTimeout(r,pollMs)));
             const baseTitle=document.title,announced=new Set();let primed=false;
             function announce(list){const waiting=list.filter(j=>j.waiting);document.title=(waiting.length?'('+waiting.length+') {{t:launch.waiting_for_you}} · ':'')+baseTitle;
             for(const j of waiting){if(announced.has(j.id))continue;announced.add(j.id);if(primed&&'Notification'in window&&Notification.permission==='granted'){const n=new Notification('{{t:launch.waiting_for_you}}',{body:j.label+(j.run_id?' · '+j.run_id:''),tag:j.id});n.onclick=()=>{focus();openJob(j.id)}}}
@@ -231,11 +238,11 @@ final class RunLauncherUi {
             g('launch-job').hidden=false;waitingLink();pollJob();g('launch-job').scrollIntoView({block:'start'})}
             async function pollJob(){clearTimeout(jobTimer);const id=job,generation=++jobGeneration;if(!id)return;
             let v;try{const r=await fetch('/api/launch/jobs/'+encodeURIComponent(id),{cache:'no-store'});if(!r.ok)throw Error();v=await r.json()}
-            catch(e){if(generation===jobGeneration){g('launch-job-status').textContent='{{t:launch.unreachable}}';jobTimer=setTimeout(pollJob,4000)}return}
+            catch(e){if(generation===jobGeneration){g('launch-job-status').textContent='{{t:launch.unreachable}}';jobTimer=setTimeout(()=>whenVisible().then(pollJob),4000)}return}
             if(generation!==jobGeneration)return;
             let timeline=null;if(v.run_id){try{const r=await fetch('/api/runs/'+encodeURIComponent(v.run_id)+'?job='+encodeURIComponent(id),{cache:'no-store'});if(r.ok)timeline=await r.json()}catch(e){}}
             if(generation!==jobGeneration)return;jobView=v;
-            drawJob(v,timeline);if(v.state==='running'||timeline?.state==='running')jobTimer=setTimeout(pollJob,2000)}
+            drawJob(v,timeline);if(v.state==='running'||timeline?.state==='running'){const mine=jobGeneration;waitFor('changed',2000,5000).then(()=>{if(mine===jobGeneration)pollJob()})}}
             function drawJob(v,t){g('launch-job-title').textContent=v.label+' · '+v.id;const now=g('launch-now');now.replaceChildren();
             const steps=(t&&t.steps)||[];const current=steps.find(s=>s.status==='running')??steps[steps.length-1];
             const fact=(k,val)=>{const s=mk('span',k);s.append(mk('b',val));now.append(s)};
