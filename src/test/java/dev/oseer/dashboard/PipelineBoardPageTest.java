@@ -97,7 +97,7 @@ public final class PipelineBoardPageTest implements Suite {
                     "state.chosen={};for(const s of state.stages)if(s.kind==='role')state.chosen[s.stage]=fresh(s);");
             check.that("the board script contains no innerHTML", !PipelineBoardUi.SCRIPT.contains("innerHTML"));
             check.contains("an added reviewer takes a vendor no active reviewer has", PipelineBoardUi.SCRIPT,
-                    "!used.has(sl.vendor_id)");
+                    "!used.has(dev(sl))");
             check.contains("reload compares the previous stage with the choice then in force",
                     PipelineBoardUi.SCRIPT, "effectLine(previousStage,prior)");
             check.that("reset does not depend on a cached lineup",

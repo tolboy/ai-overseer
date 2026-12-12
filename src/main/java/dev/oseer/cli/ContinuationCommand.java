@@ -103,6 +103,21 @@ public final class ContinuationCommand {
         }
     }
 
+    /** The goal the stopped run recorded as handed to its planner, else {@code fallback}. */
+    static String handedGoal(Path root, String runId, String fallback) {
+        Path summary = root.resolve(".oseer/runs").resolve(runId).resolve("task-run.json");
+        try {
+            if (java.nio.file.Files.isRegularFile(summary)
+                    && dev.oseer.json.Json.parseObject(java.nio.file.Files.readString(summary))
+                            .get("goal") instanceof String goal && !goal.isBlank()) {
+                return goal;
+            }
+        } catch (Exception unreadable) {
+            // The contract's goal is the next best answer.
+        }
+        return fallback;
+    }
+
     static Map<String, Object> startAdvance(Path root, HumanDecision resolved, String[] args,
                                             ApproveEnv env, boolean waiterObserved) {
         String nextId = nextRunId(root, resolved.runId());
@@ -218,19 +233,23 @@ public final class ContinuationCommand {
                 new EvidenceLedger(root, nextId, user.home())
                         .reserveWorkflowRun(resolved.taskId(), reservation);
                 if (!hasFlag(args, "--no-workspace-status")) card.watch(narration, nextId);
+                // The goal the person typed, not the contract's: a compiled contract appends the
+                // planner's "Deliverable:", so handing that back made the planner's echo of the
+                // goal differ and every replan grew the goal again.
+                String goal = handedGoal(root, resolved.runId(), loaded.task().goal());
                 Preparation.Outcome prepared = new Preparation(new ProcessRunner(),
                         narration(args)).withWorkspace(card)
                         .withOverride(chosen)
                         .withDraftOptions(intent == null ? null : intent.mode(),
                                 intent == null ? null : intent.maxRoleRuns(), intent == null ? null : intent.maxCostUsd())
                         .within(chainGate).run(root, loaded.project(), user, resolved.taskId(),
-                        nextId, loaded.task().goal(), scope, loaded.task().risk(),
+                        nextId, goal, scope, loaded.task().risk(),
                         PlannerDraft.Access.DO_DEFAULT, false);
                 if (!prepared.ok()) {
                     Map<String, Object> prepReport = new LinkedHashMap<>();
                     prepReport.put("prepare", "always");
                     prepReport.put("continued_from", resolved.runId());
-                    prepReport.put("goal", loaded.task().goal());
+                    prepReport.put("goal", goal);
                     if (scope != null) prepReport.put("scope", scope);
                     prepReport.put("risk", loaded.task().risk());
                     // Kept across every stop, so the next replan is still on the same terms.

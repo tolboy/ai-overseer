@@ -25,7 +25,7 @@ public final class PlannerDrafts {
     private PlannerDrafts() {}
 
     /** Notes, in run {@code runId}'s evidence, the exact bytes the planner left in {@code taskFile}. */
-    static void record(Path root, String runId, String taskId, Path taskFile) {
+    public static void record(Path root, String runId, String taskId, Path taskFile) {
         try {
             Path directory = root.resolve(".oseer/runs").resolve(runId);
             Files.createDirectories(directory);

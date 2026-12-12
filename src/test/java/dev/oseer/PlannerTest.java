@@ -1789,6 +1789,8 @@ public final class PlannerTest implements Suite {
                   scenarios:
                     - "1280x720: testid=auto aria-pressed=false"
                 """);
+        // Left by a planner run, untouched since: only such a draft may be planned over.
+        dev.oseer.run.PlannerDrafts.record(project, "do-leftover-earlier", "hello", task);
         DoCommand.Outcome preview = new DoCommand(new ProcessRunner()).run(
                 new DoCommand.Options(project, GOAL, "app", "low", "hello", "do-leftover-preview",
                         "HEAD", true, true, false, false, false, false, null, "auto"),
