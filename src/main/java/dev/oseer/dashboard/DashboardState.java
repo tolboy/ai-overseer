@@ -82,9 +82,13 @@ final class DashboardState {
             if (run.get("run_id") instanceof String id) {
                 // The coordinator's recommendation, shown beside the options; the person decides.
                 Path root = locateRunRoot(project, id);
-                DecisionAdvice advice = DecisionAdvice.recommend(LaunchJobStore.pending(root, id),
-                        LaunchJobStore.runSummary(root, id));
+                Map<String, Object> summary = LaunchJobStore.runSummary(root, id);
+                DecisionAdvice advice = DecisionAdvice.recommend(LaunchJobStore.pending(root, id), summary);
                 if (advice != null) row.put("advice", advice.toMap());
+                // "Accept gap" clears only an open contract_gap; offered with none, it could only fail.
+                if (row.get("options") instanceof List<?> options) {
+                    row.put("options", DecisionPageRenderer.offeredOptions(options, summary));
+                }
             }
             pendingDecisions.add(row);
         }
@@ -227,6 +231,7 @@ final class DashboardState {
                                 copyScalar(open, reserved, "task_id");
                                 copyScalar(open, reserved, "reserved_at");
                                 if (controllerAlive(reserved)) open.put("controller_alive", true);
+                                else open.put("ended_reading", RunTimeline.endedReading(runsRoot, directoryName, reserved));
                                 // Prepared with no workflow step folder: the run stopped after its plan.
                                 if (Boolean.TRUE.equals(reserved.get("prepared"))) {
                                     try (var siblings = Files.list(runsRoot)) {
@@ -583,12 +588,19 @@ final class DashboardState {
             // No vendor yet, and the process that reserved the run is alive: model checks,
             // baseline or reproduction gates. Not "no results" (L7).
             else if (Boolean.TRUE.equals(open.get("controller_alive"))) row.put("state", "starting");
-            // Prepared, ended and never summarised: a plan-only run whose result is its plan.
-            else if (Boolean.TRUE.equals(open.get("prepared"))) {
+            // Ended and never summarised: the same reading as the run panel (RunTimeline.endedReading).
+            else if ("plan_ready".equals(open.get("ended_reading"))) {
                 row.put("state", "plan_ready");
                 row.put("ok", true);
             }
-            else row.put("state", "no_summary");
+            else if ("controller_stopped".equals(open.get("ended_reading"))) {
+                row.put("state", "controller_stopped");
+            }
+            else {
+                row.put("state", "finished");
+                row.put("ok", false);
+                row.putIfAbsent("reason", "stopped_before_first_step");
+            }
             runs.add(row);
         }
     }

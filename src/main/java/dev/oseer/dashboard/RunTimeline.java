@@ -130,16 +130,22 @@ public final class RunTimeline {
                     : summary != null ? "stopped"
                     : alive && !steps.isEmpty() ? "running"
                     : alive ? "starting" : "no_summary";
-            // A plan-only run (`do --draft-only`) ends after preparation and writes no summary:
-            // its result is the reviewed task contract, which the person reads before building it.
-            if ("no_summary".equals(state) && reserved != null && Boolean.TRUE.equals(reserved.get("prepared"))
-                    && stepDirectories(runsRoot, runId).isEmpty()
-                    && !steps.isEmpty() && steps.stream().allMatch(step -> "passed".equals(step.get("status")))) {
-                Map<String, Object> plan = plan(runsRoot, runId, result.get("task_id"));
-                if (plan != null) {
-                    state = "plan_ready";
-                    result.put("ok", true);
-                    result.put("plan", plan);
+            // Ended with no summary: read the same way as the Runs list (endedReading). A plan-only
+            // run's result is its reviewed contract; one that ran steps stopped mid-run; one that
+            // never started a step says so, instead of a "no results" that offers Stop forever.
+            if ("no_summary".equals(state)) {
+                switch (endedReading(runsRoot, runId, reserved)) {
+                    case "plan_ready" -> {
+                        state = "plan_ready";
+                        result.put("ok", true);
+                        result.put("plan", plan(runsRoot, runId, result.get("task_id")));
+                    }
+                    case "controller_stopped" -> state = "controller_stopped";
+                    default -> {
+                        state = "finished";
+                        result.put("ok", false);
+                        result.put("reason", "stopped_before_first_step");
+                    }
                 }
             }
             result.put("state", state);
@@ -208,7 +214,7 @@ public final class RunTimeline {
             // A stage with no model left stops before any step fails: name the stage and the
             // profiles it refused, with what each check said (live: agy out of quota read only
             // as model_selection_unavailable).
-            if (causes.isEmpty()) causes = unavailableRoleCauses(summary.get("unavailable_role"));
+            if (causes.isEmpty() && summary != null) causes = unavailableRoleCauses(summary.get("unavailable_role"));
             if (!causes.isEmpty()) result.put("stop_causes", causes);
         }
 
@@ -724,6 +730,47 @@ public final class RunTimeline {
      * working read "starting · 0 ms · No steps yet" for minutes.
      */
     /** The drafted contract of a plan-only run: goal, ordered subtasks, non-goals, and where it lives. */
+    /**
+     * How a reservation that ended without a summary reads, in the run panel and the Runs list
+     * alike (PR #71 review: they disagreed on gate-only and prepared runs). A prepared run with
+     * no workflow step and a plan on disk is plan_ready; one with any step or preparation record
+     * stopped mid-run; one with neither stopped before its first step.
+     */
+    public static String endedReading(Path runsRoot, String runId, Map<String, Object> reserved) {
+        try {
+            // Step folders are matched against their real path; a short (8.3) or relative root
+            // would match none of them on Windows. A symlinked root is refused, as every reader
+            // of the runs directory refuses it: matching under the link's target is not allowed.
+            if (Files.isSymbolicLink(runsRoot)) return "stopped_before_first_step";
+            runsRoot = runsRoot.toRealPath();
+            boolean workflowSteps = !stepDirectories(runsRoot, runId).isEmpty();
+            boolean prepared = reserved != null && Boolean.TRUE.equals(reserved.get("prepared"));
+            if (prepared && !workflowSteps
+                    && plan(runsRoot, runId, reserved.get("task_id")) != null) return "plan_ready";
+            if (workflowSteps || !preparationSteps(runsRoot.resolve(runId), runsRoot).isEmpty()
+                    || hasRoleView(runsRoot.resolve(runId))) {
+                return "controller_stopped";
+            }
+        } catch (IOException | RuntimeException unreadable) {
+            // Nothing readable on disk is nothing started.
+        }
+        return "stopped_before_first_step";
+    }
+
+    /** Any role view (view-*.json) in the run's own folder: a role was dispatched for it. */
+    private static boolean hasRoleView(Path directory) {
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) return false;
+        try (var entries = Files.list(directory)) {
+            return entries.anyMatch(p -> {
+                String name = p.getFileName().toString();
+                return name.startsWith("view-") && name.endsWith(".json")
+                        && Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS);
+            });
+        } catch (IOException unreadable) {
+            return false;
+        }
+    }
+
     private static Map<String, Object> plan(Path runsRoot, String runId, Object taskId) {
         if (!(taskId instanceof String id) || !id.matches("[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}")) return null;
         Path checkout = runsRoot.getParent().getParent();

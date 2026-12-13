@@ -64,6 +64,12 @@ public final class DecisionAdviceTest implements Suite {
         DecisionAdvice protocol = DecisionAdvice.recommend(decision(HumanDecision.Kind.FAILURE, "vendor_protocol_failed"), Map.of());
         check.eq("an unusable vendor answer advises retry, like the run's next step", "retry", protocol.option());
         check.that("but not unattended", !protocol.sure());
+        // PR #71 review: one rule for "Accept gap" wherever a decision is shown.
+        check.eq("no open contract gap, no Accept gap", java.util.List.of("retry", "abort", "advance"),
+                DecisionPageRenderer.offeredOptions(java.util.List.of("retry", "abort", "advance", "waive"), Map.of()));
+        check.that("an open contract gap keeps it", DecisionPageRenderer.offeredOptions(java.util.List.of("retry", "waive"),
+                findings(Map.of("severity", "P1", "category", "contract_gap", "id", "g1", "message", "gap"))).contains("waive"));
+        endedRunsReadAlike(check);
         check.that("codes match on whole words", !DecisionAdvice.transientStop("antiquotation_failed")
                 && DecisionAdvice.transientStop("infrastructure_failure") && DecisionAdvice.transientStop("rate_limited"));
 
@@ -112,5 +118,39 @@ public final class DecisionAdviceTest implements Suite {
         check.that("a contract change is always the person's", !contract.sure());
         check.that("no decision, no advice", DecisionAdvice.recommend(null, Map.of()) == null);
         check.eq("the view the cards read", Map.of("option", "accept", "reason", clean.reason(), "sure", true), clean.toMap());
+    }
+
+    /** PR #71 review: the Runs list and the run panel read an ended, unsummarised run the same way. */
+    private static void endedRunsReadAlike(dev.oseer.testing.Check check) {
+        try {
+            java.nio.file.Path home = java.nio.file.Files.createTempDirectory("oseer-ended-home-");
+            new dev.oseer.config.UserSetup().run(home);
+            var user = dev.oseer.config.UserConfig.load(home);
+            java.nio.file.Path project = java.nio.file.Files.createTempDirectory("oseer-ended-").toRealPath();
+            java.nio.file.Path runs = java.nio.file.Files.createDirectories(project.resolve(".oseer/runs"));
+            String[][] shapes = {{"run-none", ""}, {"run-gate", "gate"}, {"run-view", "view"}};
+            for (String[] shape : shapes) {
+                java.nio.file.Path dir = java.nio.file.Files.createDirectories(runs.resolve(shape[0]));
+                java.nio.file.Files.writeString(dir.resolve("run.json"), dev.oseer.json.Json.write(
+                        Map.of("run_id", shape[0], "task_id", "demo", "controller_pid", -1L)));
+                if (shape[1].equals("gate")) java.nio.file.Files.createDirectories(runs.resolve(shape[0] + "--gates-0"));
+                if (shape[1].equals("view")) java.nio.file.Files.writeString(dir.resolve("view-reviewer.json"),
+                        dev.oseer.json.Json.write(Map.of("stage", "review", "workflow_run_id", shape[0], "view_state", "completed")));
+            }
+            Map<String, Object> state = DashboardState.snapshot(project, user);
+            for (String[] shape : shapes) {
+                Object listed = ((java.util.List<?>) state.get("runs")).stream()
+                        .map(r -> (Map<?, ?>) r).filter(r -> shape[0].equals(r.get("run_id")))
+                        .map(r -> r.get("state")).findFirst().orElse(null);
+                Object panel = RunTimeline.read(project, shape[0]).get("state");
+                check.eq("list and panel agree for " + shape[0], panel, listed);
+            }
+            check.eq("a run with nothing started reads as stopped before its first step", "finished",
+                    RunTimeline.read(project, "run-none").get("state"));
+            check.eq("a gate folder means it had started", "controller_stopped", RunTimeline.read(project, "run-gate").get("state"));
+            check.eq("so does a role view in its own folder", "controller_stopped", RunTimeline.read(project, "run-view").get("state"));
+        } catch (Exception failed) {
+            check.that("ended runs read alike: " + failed, false);
+        }
     }
 }

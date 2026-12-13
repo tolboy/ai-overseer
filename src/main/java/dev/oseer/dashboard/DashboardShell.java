@@ -138,7 +138,7 @@ final class DashboardShell {
             </section>
             """;
 
-    static final String SCRIPT = """
+    static final String SCRIPT = CodeTextUi.JS + """
             (function(){const sw=document.getElementById('lang-switch');if(!sw)return;sw.value=document.documentElement.lang||'en';sw.addEventListener('change',()=>{document.cookie='oseer_lang='+encodeURIComponent(sw.value)+';path=/;max-age=31536000;samesite=strict';location.reload()})})();
             (()=>{'use strict';document.documentElement.classList.add('js');
             const el=id=>document.getElementById(id),pageToken=document.querySelector('meta[name=oseer-token]').content;
@@ -176,7 +176,7 @@ final class DashboardShell {
             el('kpi-decisions-value').textContent=pending.length;el('kpi-decisions').classList.toggle('attention',pending.length>0);el('kpi-decisions-note').textContent=pending.length?'{{t:shell.list_and_buttons_further_down}}':'{{t:shell.no_open_questions}}';
             for(const badge of [el('tab-overview'),el('tab-runs')]){let count=badge.querySelector('.count');if(pending.length){if(!count){count=make('span',null,'count');badge.append(count)}count.textContent=pending.length}else if(count)count.remove()}
             const busy=activeKpi(active,runs);el('kpi-active-value').textContent=busy.value;el('kpi-active-note').textContent=busy.note;
-            const last=runs[0];el('kpi-last-value').textContent=last?runLabel(last):'—';el('kpi-last-note').textContent=last?(last.task_id??last.run_id)+(last.reason?' · '+last.reason:''):'{{t:shell.no_runs_yet}}';
+            const last=runs[0];el('kpi-last-value').textContent=last?runLabel(last):'—';el('kpi-last-note').textContent=last?(last.task_id??last.run_id)+(last.reason?' · '+window.oseerCodeText(last.reason):''):'{{t:shell.no_runs_yet}}';
             const spend=costKpi(runs,active);el('kpi-cost-value').textContent=spend.value;el('kpi-cost-note').textContent=spend.note}
             /*kpi:start*/
             // L17: "$0.0000 · all calls priced" while a subscription call was still
@@ -204,18 +204,22 @@ final class DashboardShell {
             function drawRecent(){const list=el('overview-recent');list.replaceChildren();const runs=(data.runs||[]).slice(0,8);el('overview-recent-empty').hidden=runs.length>0;list.hidden=!runs.length;
             for(const r of runs){const li=make('li');const id=make('div');id.append(make('div',r.task_id??'—','id'),make('div',r.run_id,'sub'));
             const label=runLabel(r);const cls=r.state==='running'||r.state==='starting'?'chip running':r.ok===true?'chip passed':r.ok===false?'chip failed':'chip unknown';
-            const verdict=make('div');verdict.append(make('span',label,cls),make('div',r.state==='running'?'{{t:shell.agent_running}}':r.state==='starting'?'{{t:shell.no_agent_dispatched_yet}}':(r.reason??''),'sub'));
-            const open=make('button','{{t:dash.timeline}}');open.type='button';open.addEventListener('click',()=>{location.hash='run/'+encodeURIComponent(r.run_id)});
+            const verdict=make('div');verdict.append(make('span',label,cls),make('div',r.state==='running'?'{{t:shell.agent_running}}':r.state==='starting'?'{{t:shell.no_agent_dispatched_yet}}':window.oseerCodeText(r.reason??''),'sub'));
+            const open=make('button','{{t:dash.timeline}}');open.type='button';open.addEventListener('click',()=>{if(r.job&&window.overseerOpenRun)window.overseerOpenRun(r.run_id,r.job);else location.hash='run/'+encodeURIComponent(r.run_id)});
             li.append(id,verdict,strip(r.steps),open);list.append(li)}}
             // The Runs tab: one card per run, newest first, and a bar per run for cost and outcome.
-            function outcomeOf(r){if(r.state==='running'||r.state==='starting')return 'running';if(r.state==='plan_ready')return 'plan';const pending=(data.pending_decisions||[]).some(p=>p.run_id===r.run_id);if(pending)return 'waiting';return r.ok===true?'passed':r.ok===false?'failed':'unknown'}
-            const outcomeText={plan:'Plan ready',running:'{{t:shell.in_progress}}',waiting:'{{t:dash.awaiting_your_decision}}',passed:'{{t:shell.ready_for_decision}}',failed:'{{t:shell.stopped}}',unknown:'—'};
-            const outcomeColor={plan:'#7fb8d8',running:'var(--warn)',waiting:'#e0a040',passed:'var(--ok)',failed:'var(--bad)',unknown:'var(--idle)'};
+            function outcomeOf(r){if(r.state==='running'||r.state==='starting')return 'running';if(r.state==='plan_ready')return 'plan';if(r.state==='controller_stopped')return 'stopped';const pending=(data.pending_decisions||[]).some(p=>p.run_id===r.run_id);if(pending)return 'waiting';return r.ok===true?'passed':r.ok===false?'failed':'unknown'}
+            const outcomeText={stopped:'{{t:dash.controller_stopped_agent_unchecked}}',plan:'Plan ready',running:'{{t:shell.in_progress}}',waiting:'{{t:dash.awaiting_your_decision}}',passed:'{{t:shell.ready_for_decision}}',failed:'{{t:shell.stopped}}',unknown:'—'};
+            const outcomeColor={stopped:'var(--bad)',plan:'#7fb8d8',running:'var(--warn)',waiting:'#e0a040',passed:'var(--ok)',failed:'var(--bad)',unknown:'var(--idle)'};
             function runCost(r){const c=r.chain||{};return {usd:c.cost_usd??r.total_cost_usd,unpriced:c.unpriced_calls??r.unpriced_calls}}
-            function drawRunCards(){const list=el('run-cards');if(!list)return;list.replaceChildren();const runs=(data.runs||[]).slice(0,30);el('run-cards-empty').hidden=runs.length>0;list.hidden=!runs.length;
-            for(const r of runs){const li=make('li');const id=make('div');const open=make('button',r.task_id??r.run_id,'linkish id');open.type='button';open.addEventListener('click',()=>{location.hash='run/'+encodeURIComponent(r.run_id)});
+            function drawRunCards(){const list=el('run-cards');if(!list)return;list.replaceChildren();
+            // A run just started from the board has no record yet while its pre-run checks run;
+            // show it as starting instead of "No runs yet" (PR #70 live review L6).
+            const known=new Set((data.runs||[]).map(r=>r.run_id));const starting=Object.values(window.oseerStartingRuns||{}).filter(r=>!known.has(r.run_id)&&Date.now()-Date.parse(r.started_at)<600000);
+            const runs=starting.concat(data.runs||[]).slice(0,30);el('run-cards-empty').hidden=runs.length>0;list.hidden=!runs.length;
+            for(const r of runs){const li=make('li');const id=make('div');const open=make('button',r.task_id??r.run_id,'linkish id');open.type='button';open.addEventListener('click',()=>{if(r.job&&window.overseerOpenRun)window.overseerOpenRun(r.run_id,r.job);else location.hash='run/'+encodeURIComponent(r.run_id)});
             id.append(open,make('div',r.run_id+(r.started_at?' · '+new Date(r.started_at).toLocaleString():''),'sub'));
-            const o=outcomeOf(r);const verdict=make('div');verdict.append(make('span',outcomeText[o],'chip '+(o==='waiting'?'pending':o==='plan'?'passed':o)),make('div',r.state==='running'?'{{t:shell.agent_running}}':r.state==='starting'?'{{t:shell.no_agent_dispatched_yet}}':String(r.reason??'').replaceAll('_',' '),'sub'));
+            const o=outcomeOf(r);const verdict=make('div');verdict.append(make('span',outcomeText[o],'chip '+(o==='waiting'?'pending':o==='plan'?'passed':o==='stopped'?'failed':o)),make('div',r.state==='running'?'{{t:shell.agent_running}}':r.state==='starting'?'{{t:shell.no_agent_dispatched_yet}}':window.oseerCodeText(r.reason??''),'sub'));
             const c=runCost(r);const nums=make('div',[costText(c.usd,c.unpriced),(r.chain?.role_runs??r.role_runs)!=null?(r.chain?.role_runs??r.role_runs)+' {{t:shell.role_calls}}':null,r.open_blocking_findings?r.open_blocking_findings+' {{t:dash.blockers}}':null].filter(Boolean).join(' · '),'sub');
             const mid=make('div');mid.append(strip(r.steps),nums);li.append(id,verdict,mid);
             const act=make('div');if(o==='waiting'&&window.overseerDecideForm){const f=overseerDecideForm(r.run_id);if(f)act.append(f)}li.append(act);list.append(li)}}
@@ -232,7 +236,7 @@ final class DashboardShell {
             if(!v&&c.unpriced)bar.setAttribute('fill-opacity','.35');g.append(hit,bar)});plot.append(g);
             const total=costs.reduce((a,b)=>a+b,0),unpriced=runs.reduce((a,r)=>a+Number(runCost(r).unpriced||0),0),passed=runs.filter(r=>r.ok===true).length,done=runs.filter(r=>r.ok===true||r.ok===false).length;
             el('run-chart-caption').textContent=runs.length+' {{t:shell.run_s}} · '+costText(total,unpriced)+(done?' · '+passed+' of '+done+' finished runs passed review':'')+' · bar height is cost';
-            const legend=el('run-chart-legend');legend.replaceChildren();for(const o of ['passed','plan','failed','waiting','running']){if(!runs.some(r=>outcomeOf(r)===o))continue;const s=make('span',outcomeText[o]);const i=make('i');i.style.background=outcomeColor[o];s.prepend(i);legend.append(s)}}
+            const legend=el('run-chart-legend');legend.replaceChildren();for(const o of ['passed','plan','failed','stopped','waiting','running']){if(!runs.some(r=>outcomeOf(r)===o))continue;const s=make('span',outcomeText[o]);const i=make('i');i.style.background=outcomeColor[o];s.prepend(i);legend.append(s)}}
             let detailRun=null,detailJob=null,detailTimer=null,detailGeneration=0;
             function evidenceLink(dir,file){return '/evidence/'+encodeURIComponent(detailRun)+'/'+encodeURIComponent(dir)+'/'+file.path.split('/').map(encodeURIComponent).join('/')+'?t='+encodeURIComponent(pageToken)+(detailJob?'&job='+encodeURIComponent(detailJob):'')}
             const evidenceText={prompt:'{{t:shell.prompt}}',stdout:'{{t:shell.agent_output}}',stderr:'stderr',artifact:'{{t:shell.artifact}}',report:'{{t:shell.report}}',log:'{{t:shell.log}}',screenshot:'{{t:shell.screenshot}}'};
@@ -248,9 +252,9 @@ final class DashboardShell {
             if(c.new_failed_tests?.length)td.append(make('div','{{t:shell.new_failed_test_ids}} '+c.new_failed_tests.join(', '),'muted'));
             tr.append(td);t.append(tr)}parent.append(t)}
             function drawDetail(d){el('run-detail-title').textContent=(d.task_id??'—')+' · '+d.run_id;const state=el('run-detail-state');
-            const causes=(d.stop_causes||[]).map(c=>[c.stage,c.profile,c.http_status?'HTTP '+c.http_status:null,c.code].filter(Boolean).join(' · ')).join(' → ');
+            const causes=(d.stop_causes||[]).map(c=>[c.stage,c.profile,c.http_status?'HTTP '+c.http_status:null,c.code?window.oseerCodeText(c.code):null,c.detail].filter(Boolean).join(' · ')).join(' → ');
             const nFindings=(d.findings||[]).length;const reviewDone=d.mode==='review'&&(d.state==='finished'||d.state==='awaiting_decision')&&(d.ok===true||nFindings>0);
-            const verdict=reviewDone?('Review done · '+(nFindings?nFindings+(nFindings===1?' finding':' findings'):'no findings')):(d.state==='finished'||d.state==='awaiting_decision')?(d.ok===true?'{{t:shell.ready_for_decision}}':'{{t:shell.stopped}}: '+(causes||d.reason||'—')):statusText[d.state]??d.state;state.textContent=verdict;state.className='chip '+(d.state==='running'||d.state==='starting'?'running':d.ok===true?'passed':d.ok===false?'failed':'unknown');
+            const verdict=reviewDone?('Review done · '+(nFindings?nFindings+(nFindings===1?' finding':' findings'):'no findings')):(d.state==='finished'||d.state==='awaiting_decision')?(d.ok===true?'{{t:shell.ready_for_decision}}':'{{t:shell.stopped}}: '+(causes||(d.reason?window.oseerCodeText(d.reason):'—'))):statusText[d.state]??d.state;state.textContent=verdict;state.className='chip '+(d.state==='running'||d.state==='starting'?'running':d.ok===true?'passed':d.ok===false?'failed':'unknown');
             const facts=el('run-detail-facts');facts.replaceChildren();const fact=(k,v)=>{const s=make('span',k+' ');s.append(make('b',v));facts.append(s)};const t=d.totals||{};
             // A live run's steps have no duration until they end; show the wall clock since it started.
             const seen=Date.parse(d.observed_at),since=v=>{const x=Date.parse(v);return isNaN(x)||isNaN(seen)?null:Math.max(0,seen-x)};
@@ -281,8 +285,16 @@ final class DashboardShell {
             let lastDetail=null;
             function drawDetailActions(){const d=lastDetail,acts=el('run-detail-actions');if(!d||d.run_id!==detailRun){acts.hidden=true;return}
             const waiting=typeof data==='object'&&data&&(data.pending_decisions||[]).some(p=>p.run_id===d.run_id);
-            const shown=acts.firstChild&&acts.firstChild.dataset.run;if(waiting&&shown===d.run_id)return;acts.replaceChildren();
-            if(waiting&&window.overseerDecideForm){const f=overseerDecideForm(d.run_id);if(f){f.dataset.run=d.run_id;acts.append(f)}}acts.hidden=!acts.childNodes.length}
+            const shown=acts.firstChild&&acts.firstChild.dataset.run;if(shown===d.run_id&&(waiting||(unsettled(d)&&acts.firstChild.dataset.kind==='stop')))return;acts.replaceChildren();
+            if(waiting&&window.overseerDecideForm){const f=overseerDecideForm(d.run_id);if(f){f.dataset.run=d.run_id;acts.append(f)}}
+            // A run still working can be stopped from its own panel, with the same Stop as the board's list.
+            const job=unsettled(d)&&(detailJob||(window.oseerJobForRun&&window.oseerJobForRun(d.run_id)));
+            if(job&&window.oseerStopJob){const wrap=make('span');wrap.dataset.run=d.run_id;wrap.dataset.kind='stop';const b=make('button','{{t:shell.stop_run}}');b.type='button';wrap.append(b);
+            b.addEventListener('click',()=>{b.hidden=true;const yes=make('button','{{t:shell.stop_it}}','primary');yes.type='button';const no=make('button','{{t:shell.keep_running}}');no.type='button';wrap.append(yes,' ',no);
+            no.addEventListener('click',()=>{yes.remove();no.remove();b.hidden=false});
+            yes.addEventListener('click',async()=>{if(detailRun!==d.run_id){wrap.remove();return}yes.disabled=true;no.disabled=true;try{detailJob=job;await window.oseerStopJob(job,d.run_id)}catch(e){wrap.append(make('span',e.message,'bad'));b.hidden=false;yes.remove();no.remove()}})});acts.append(wrap)}
+            acts.hidden=!acts.childNodes.length}
+            window.overseerShellRefreshRun=()=>{if(detailRun)setTimeout(loadRun,500)};
             const categoryText={contract_gap:'gap in the task checks',product_defect:'defect',security:'security',regression:'regression',scope:'scope',test_gap:'missing test'};
             function drawFindings(d){const box=el('run-detail-findings');box.replaceChildren();const rows=d.findings||[];box.hidden=!rows.length;if(!rows.length)return;
             box.append(make('h4','Findings · '+rows.length));
@@ -306,13 +318,30 @@ final class DashboardShell {
             const trustLabel=make('label',null,'muted');trustLabel.style.cssText='display:inline-flex;gap:6px;align-items:center';const trust=document.createElement('input');trust.type='checkbox';
             trustLabel.title='At your own risk: the coordinator answers the decisions of this build itself (accepts what the reviewers passed, sends must-fix findings back, retries, switches vendors). Accepting a gap in the agreed checks stays your decision. It never lands or pushes.';
             trustLabel.append(trust,document.createTextNode('Trust the coordinator'));
-            build.addEventListener('click',async()=>{if(p.changed_since_review&&!confirm('The task file is no longer the plan that was reviewed. Build it anyway?'))return;build.disabled=true;note.textContent='Checking who would build it… nothing is paid for yet.';
+            build.addEventListener('click',async()=>{if(detailRun!==d.run_id)return;const forRun=detailRun,generation=detailGeneration;build.disabled=true;trust.disabled=true;note.textContent='{{t:shell.plan_checking_cast}}';
+            const done=()=>{build.disabled=false;trust.disabled=false};
             try{const pv=await launch('/api/launch/preview',{kind:'run',params:{task:p.task_id,project:p.project,in_place:true}});
-            if(!pv.preview_id||pv.dry_run_exit!==0)throw Error('the dry run refused: '+[pv.dry_run_code,pv.dry_run_message].filter(Boolean).join(' · '));
-            const cast=(pv.cast||[]).filter(r=>r.profile&&!r.skipped).map(r=>r.stage+': '+r.profile+(r.model?' ('+r.model+')':'')).join('\\n');
-            if(!window.confirm('Build '+p.task_id+' in its worktree with:\\n'+cast+'\\n\\nThese calls can pay vendors.')){note.textContent='';return}
-            const j=await launch('/api/launch/start',{preview_id:pv.preview_id,confirm:true,trust_coordinator:trust.checked});note.textContent='Started.';if(j.run_id)window.overseerOpenRun(j.run_id,j.id)}
-            catch(e){note.textContent='Could not start: '+e.message}finally{build.disabled=false}});
+            // The answer belongs to the panel that asked: a slow preview must not draw into another plan.
+            if(generation!==detailGeneration||forRun!==detailRun)return;
+            if(!pv.preview_id||pv.dry_run_exit!==0)throw Error('{{t:shell.plan_dry_run_refused}} '+[pv.dry_run_code,pv.dry_run_message].filter(Boolean).join(' · '));
+            // Asked on the page, not in a browser dialog. Trust is read once and the checkbox is held
+            // while the question is open, so what is shown is what is sent (PR #71 review).
+            const trusted=trust.checked;const confirmBox=make('div',null,'plan-confirm');confirmBox.id='run-detail-plan-confirm';
+            if(p.changed_since_review)confirmBox.append(make('p','{{t:shell.plan_changed_since_review}}','warn'));
+            confirmBox.append(make('p','{{t:shell.plan_build_with}} '+p.task_id));
+            const ul=make('ul');for(const r of (pv.cast||[]).filter(r=>r.profile&&!r.skipped))ul.append(make('li',r.stage+': '+r.profile+(r.model?' ('+r.model+')':'')+(r.effort?' · '+r.effort:'')));confirmBox.append(ul);
+            for(const w of pv.check_warnings||[])confirmBox.append(make('p',w.stage+': '+(w.fallback?'{{t:shell.fallback}} ':'')+w.profile+' — {{t:shell.last_check_failed}} '+window.oseerCodeText(w.code),'warn'));
+            if(trusted)confirmBox.append(make('p','{{t:shell.plan_trust_on}}','warn'));
+            const go=make('button','{{t:shell.plan_start_build}}','primary');go.type='button';const cancel=make('button','{{t:shell.cancel}}');cancel.type='button';
+            const acts=make('div',null,'acts');acts.style.cssText='display:flex;gap:10px;margin-top:8px';acts.append(go,cancel);confirmBox.append(acts);
+            const prior=el('run-detail-plan-confirm');if(prior)prior.remove();box.append(confirmBox);note.textContent='';
+            cancel.addEventListener('click',()=>{confirmBox.remove();done()});
+            go.addEventListener('click',async()=>{if(generation!==detailGeneration||forRun!==detailRun){confirmBox.remove();return}go.disabled=true;cancel.disabled=true;try{const j=await launch('/api/launch/start',{preview_id:pv.preview_id,confirm:true,trust_coordinator:trusted});
+            confirmBox.remove();note.textContent='{{t:shell.started}}';if(j.run_id)window.overseerOpenRun(j.run_id,j.id)}
+            // A refused start used up its preview: ask for a fresh one instead of offering the same button again.
+            catch(e){confirmBox.remove();note.textContent='{{t:shell.could_not_start}} '+e.message+' {{t:shell.plan_preview_again}}'}finally{done()}});
+            return}
+            catch(e){note.textContent='{{t:shell.could_not_start}} '+e.message;done()}});
             const row=make('div',null,'acts');row.style.cssText='display:flex;gap:14px;align-items:center;margin-top:12px';row.append(build,trustLabel,note);box.append(row,make('div',p.file,'plan-file'))}
             const unsettled=d=>d.state==='running'||d.state==='starting'||d.state==='no_summary';
             async function loadRun(){const generation=detailGeneration,id=detailRun;if(!id)return;
@@ -321,7 +350,11 @@ final class DashboardShell {
             catch(e){if(generation===detailGeneration){el('run-detail-status').textContent='{{t:shell.cannot_reach_the_dashboard}}';detailTimer=setTimeout(()=>whenVisible().then(loadRun),4000)}}}
             const whenVisible=()=>typeof oseerWhenVisible==='function'?oseerWhenVisible():Promise.resolve();
             const waitFor=(kind,pollMs,liveMs)=>typeof oseerEvents==='object'?oseerEvents.wait(kind,pollMs,liveMs):whenVisible().then(()=>new Promise(r=>setTimeout(r,pollMs)));
-            function openRun(id,job){if(!id)return;clearTimeout(detailTimer);detailGeneration++;detailRun=id;detailJob=job||null;const box=el('run-detail');box.hidden=false;el('run-detail-steps').replaceChildren();el('run-detail-status').textContent='{{t:shell.loading}}';loadRun();box.focus({preventScroll:true});box.scrollIntoView({block:'start'})}
+            function openRun(id,job){if(!id)return;clearTimeout(detailTimer);detailGeneration++;detailRun=id;detailJob=job||null;const box=el('run-detail');box.hidden=false;el('run-detail-steps').replaceChildren();
+            // The previous run's controls go with it: a Build or Stop left on screen must not act on the next run.
+            el('run-detail-actions').replaceChildren();el('run-detail-actions').hidden=true;lastDetail=null;const planBox=el('run-detail-plan');if(planBox){planBox.replaceChildren();planBox.hidden=true}
+            // Nor do its title, state, facts and findings stay up while the next run loads.
+            el('run-detail-title').textContent=id;el('run-detail-state').textContent='';el('run-detail-facts').replaceChildren();el('run-detail-findings').replaceChildren();el('run-detail-findings').hidden=true;el('run-detail-stages').replaceChildren();el('run-detail-next').textContent='';el('run-detail-status').textContent='{{t:shell.loading}}';loadRun();box.focus({preventScroll:true});box.scrollIntoView({block:'start'})}
             el('run-detail-close').addEventListener('click',()=>{clearTimeout(detailTimer);detailGeneration++;detailRun=null;el('run-detail').hidden=true;history.replaceState(null,'','#tab-runs')});
             window.overseerOpenRun=(id,job)=>{location.hash='run/'+encodeURIComponent(id)+(job?'@'+encodeURIComponent(job):'')};
             function drawCredentialWarning(){const box=document.getElementById('credential-warning');const rows=data.credential_warnings||[];box.hidden=!rows.length;document.getElementById('credential-warning-list').textContent=rows.map(r=>r.credential_ref+' ('+r.connection+' · '+r.state+' · '+(r.profiles||[]).join(', ')+')').join('; ')}
