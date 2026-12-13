@@ -38,7 +38,17 @@
  *              (`testid=dialog press=Escape`). A press does not have to change
  *              the DOM; say what should be true afterwards in the next step.
  *              An unknown key name is refused, not guessed.
- *   wait N     a step of its own: hold for N seconds, then photograph the page.
+ *   style=PROPERTY:VALUE
+ *              the last word of a matcher step: the matched element's computed
+ *              PROPERTY equals VALUE (`css=.lamp.red.on style=background-color:#e53935`).
+ *              VALUE is resolved by the page itself, on a probe element under the
+ *              same parent, so `#e53935`, `rgb(229,57,53)` and a named colour all
+ *              compare as the browser draws them. A value with spaces is quoted:
+ *              `style="font-family:Arial Black"`. It does not require the element to
+ *              be visible, so `style=opacity:0.3` can judge an unlit lamp. This is
+ *              what a selector cannot say: which colour a thing is painted, not
+ *              only which class it carries.
+ *   wait N    a step of its own: hold for N seconds, then photograph the page.
  *              Everything else here judges a page 1.2 s after a click, which is
  *              blind to any UI that runs on its own clock — an animation, a
  *              staged scene, a countdown. A wait cannot fail and cannot be a
@@ -184,7 +194,35 @@ const NAMED_KEYS = new Map([
   ["arrowleft", { key: "ArrowLeft", code: "ArrowLeft", label: "ArrowLeft", vk: 37 }],
   ["arrowright", { key: "ArrowRight", code: "ArrowRight", label: "ArrowRight", vk: 39 }],
 ]);
-const KNOWN_VERBS = new Set(["text", "css", "testid", "role", "press"]);
+const KNOWN_VERBS = new Set(["text", "css", "testid", "role", "press", "style"]);
+/**
+ * A CSS property name a `style=` step may compare: a standard (or vendor-prefixed) name, or a
+ * custom property. Anything else is a typo the page would silently read as an empty string.
+ */
+const STYLE_PROPERTY = /^(--[a-z0-9_-]+|-?[a-z][a-z0-9-]*)$/i;
+/** Properties whose expected value may mean the element is not on screen at all. */
+const STYLE_MAY_HIDE = new Set(["display", "visibility", "opacity"]);
+
+/** `style=background-color:#e53935` or `style="font-family:Arial Black"` → {property, expected}. */
+function parseStyle(stepText, word) {
+  let body = word.replace(/^style\s*=\s*/i, "");
+  const unquote = (s) => {
+    const t = s.trim();
+    return t.length >= 2 && (t[0] === '"' || t[0] === "'") && t[t.length - 1] === t[0] ? t.slice(1, -1) : t;
+  };
+  body = unquote(body);
+  const colon = body.indexOf(":");
+  const property = colon > 0 ? body.slice(0, colon).trim() : "";
+  const expected = colon > 0 ? unquote(body.slice(colon + 1)) : "";
+  if (!property || !expected) {
+    throw new Error(`scenario "${stepText}": style= takes PROPERTY:VALUE, for example `
+      + `"css=.lamp.red.on style=background-color:#e53935"`);
+  }
+  if (!STYLE_PROPERTY.test(property)) {
+    throw new Error(`scenario "${stepText}": style= does not know the CSS property "${property}"`);
+  }
+  return { property: property.toLowerCase().startsWith("--") ? property : property.toLowerCase(), expected };
+}
 
 function canonicalKey(raw) {
   const name = String(raw ?? "").trim();
@@ -327,8 +365,8 @@ function rejectUnknownVerbs(text) {
     const shown = leadingVerb(word) || word;
     throw new Error(`scenario "${text}": unknown step "${shown}". `
       + `A step is a matcher (text=, css=, testid=, role=) with visible, hidden, click, `
-      + `click@x,y or focused, or press=KEY (Escape, Enter, Tab, Space, an arrow, or one `
-      + `character), or wait N, or wait-for=MATCHER.`);
+      + `click@x,y, focused or style=PROPERTY:VALUE, or press=KEY (Escape, Enter, Tab, Space, `
+      + `an arrow, or one character), or wait N, or wait-for=MATCHER.`);
   }
 }
 
@@ -433,6 +471,36 @@ function parseStep(raw, fallbackAssertion = "visible") {
   const lastSpan = stepSpans.length ? stepSpans[stepSpans.length - 1] : null;
   const pressSpan = [...stepSpans].reverse().find((span) =>
     !span.escaped && /^press\s*=/i.test(spanText(text, span)));
+  const styleSpan = [...stepSpans].reverse().find((span) =>
+    !span.escaped && /^style\s*=/i.test(spanText(text, span)));
+  if (styleSpan) {
+    if (styleSpan !== lastSpan || pressSpan) {
+      throw new Error(`scenario "${text}": style=PROPERTY:VALUE is the last word of a matcher step, `
+        + `and a step either presses a key or compares a style, not both. Write `
+        + `"css=.lamp.red.on style=background-color:#e53935" and put a press in its own step.`);
+    }
+    const style = parseStyle(text, spanText(text, styleSpan));
+    const target = text.slice(0, styleSpan.start).trim();
+    if (!target) {
+      throw new Error(`scenario "${text}": style= needs a matcher, for example `
+        + `"css=.lamp.red.on style=background-color:#e53935"`);
+    }
+    const targetWords = target.split(/\s+/);
+    const targetLast = targetWords[targetWords.length - 1];
+    if (ASSERTIONS.has(targetLast.toLowerCase()) || CLICK_AT.test(targetLast)) {
+      throw new Error(`scenario "${text}": style= is the step's assertion, so "${targetLast}" `
+        + `before it cannot be one too. Put "${targetLast}" in its own step after ->.`);
+    }
+    const typedTarget = target.match(/^(text|css|testid|role)\s*=\s*(.+)$/i);
+    return {
+      kind: typedTarget ? typedTarget[1].toLowerCase() : "text",
+      value: typedTarget ? typedTarget[2].trim() : target,
+      style,
+      assertion: "style",
+      at: null,
+      raw: text,
+    };
+  }
   if (pressSpan) {
     const pressText = spanText(text, pressSpan);
     const trailingPress = pressSpan === lastSpan ? pressText.match(/^press\s*=\s*(\S+)$/i) : null;
@@ -781,7 +849,35 @@ const PROBE = `(matcher) => {
       .filter(Boolean).slice(0, 40);
   }
   if (element && matcher.focus && typeof element.focus === "function") element.focus();
+  // What the element is painted with, and what the scenario's value means when the same
+  // page paints it. The expected value is resolved on a probe element under the same
+  // parent, so "#e53935", "rgb(229,57,53)" and "red" each become the string the browser
+  // reports, and em or % lengths resolve against the same context as the element's own.
+  let style = null;
+  if (element && matcher.style) {
+    const property = matcher.style.property;
+    const actual = getComputedStyle(element).getPropertyValue(property).trim();
+    let resolved = null;
+    let accepted = true;
+    const host = element.parentElement || document.body || document.documentElement;
+    const ref = document.createElement("div");
+    try {
+      ref.style.cssText = "position:absolute;left:-10000px;top:0;visibility:hidden;pointer-events:none";
+      ref.style.setProperty(property, matcher.style.expected);
+      accepted = ref.style.getPropertyValue(property) !== "";
+      if (accepted) {
+        host.appendChild(ref);
+        resolved = getComputedStyle(ref).getPropertyValue(property).trim();
+      }
+    } catch (e) {
+      accepted = false;
+    } finally {
+      if (ref.parentNode) ref.parentNode.removeChild(ref);
+    }
+    style = { property, expected: matcher.style.expected, resolved, accepted, actual };
+  }
   return {
+    style,
     title: document.title,
     innerWidth: window.innerWidth,
     innerHeight: window.innerHeight,
@@ -864,6 +960,8 @@ function firstTarget(step) {
   if (!step) return null;
   if (step.kind === "wait" || step.kind === "wait-for" || step.kind === "press") return null;
   if (step.assertion === "hidden") return null; // absence is the expected state
+  // `style=opacity:0` or `style=display:none` may describe an element that is rightly off screen.
+  if (step.assertion === "style" && STYLE_MAY_HIDE.has(step.style.property)) return null;
   return { kind: step.kind, value: step.value };
 }
 
@@ -1309,6 +1407,27 @@ async function runStep(cdp, step, outDir, label) {
     if (!result.ok) result.why = `${step.kind}=${step.value} was expected to be hidden but is visible`;
     return { result, info };
   }
+  if (step.assertion === "style") {
+    // A fresh probe that also reads the style; the plain one above only located the element.
+    const styled = await probe(cdp, { kind: step.kind, value: step.value, style: step.style });
+    const read = styled.style;
+    result.style = read || { property: step.style.property, expected: step.style.expected };
+    if (!styled.found) {
+      result.why = describeMiss(step, styled);
+    } else if (!read || !read.accepted) {
+      result.why = `the page does not accept "${step.style.expected}" as a value of ${step.style.property}, `
+        + `so there is nothing to compare it with. Write it the way CSS would.`;
+    } else {
+      const squash = (s) => String(s ?? "").replace(/\s+/g, " ").replace(/\s*,\s*/g, ",").trim().toLowerCase();
+      result.ok = squash(read.actual) === squash(read.resolved);
+      if (!result.ok) {
+        result.why = `${step.kind}=${step.value} has ${step.style.property} ${read.actual || "(empty)"}, `
+          + `expected ${step.style.expected}`
+          + (squash(read.resolved) !== squash(step.style.expected) ? ` (${read.resolved} on this page)` : "");
+      }
+    }
+    return { result, info: styled };
+  }
   if (step.assertion === "focused") {
     result.focused = !!info.focused;
     result.ok = !!info.focused;
@@ -1496,7 +1615,8 @@ function contractProblem(list) {
   if (empty) {
     return `scenario "${empty.raw}" states no assertion. Use "WxH: text=Label visible", `
       + `"WxH: css=SELECTOR visible", "WxH: testid=ID click", "WxH: testid=field focused", `
-      + `"WxH: press=Escape" or "WxH: no-console-errors".`;
+      + `"WxH: css=.lamp style=background-color:#e53935", "WxH: press=Escape" or `
+      + `"WxH: no-console-errors".`;
   }
   const onlyWaiting = parsed.find((s) => !asserts(s) && s.steps.length > 0
     && s.steps.every((step) => step.kind === "wait"));
@@ -1709,6 +1829,7 @@ function describeParsed(scenario) {
       if (step.value != null) view.value = step.value;
       if (step.matcherKind) view.matcher = step.matcherKind;
       if (step.key) view.key = step.key.label;
+      if (step.style) view.style = { property: step.style.property, expected: step.style.expected };
       return view;
     }),
   };

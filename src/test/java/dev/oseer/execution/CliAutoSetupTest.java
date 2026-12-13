@@ -348,6 +348,19 @@ public final class CliAutoSetupTest implements Suite {
         check.that("and the current one is not listed as old", !UserSetup.shippedBefore("prompts/planner.md",
                 java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
                         .digest(shipped.getBytes(java.nio.charset.StandardCharsets.UTF_8)))));
+        // The `style=` grammar changed three shared prompts at once; each earlier text must refresh.
+        for (String[] earlier : new String[][] {
+                {"prompts/planner.md", "28339cf84445191716e8f7dccf454eb61d58caff6fa0bd7144f3c8e5265ee704"},
+                {"prompts/plan-reviewer.md", "9a68e95dc881063f1c619cbdab45839a167777a05041491af3abf8228e17fa11"},
+                {"prompts/reviewer.md", "ee15b28d361ca27d16360676d7e0cdf0553b156d1683bba2fda9c076436a5e27"}}) {
+            check.that(earlier[0] + " from before style= is known as shipped",
+                    UserSetup.shippedBefore(earlier[0], earlier[1]));
+            String current = Files.readString(home.resolve(earlier[0]));
+            check.that("and its current text is not listed as old", !UserSetup.shippedBefore(earlier[0],
+                    java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                            .digest(current.getBytes(java.nio.charset.StandardCharsets.UTF_8)))));
+            check.contains(earlier[0] + " now names the style step", current, "style=PROPERTY:VALUE");
+        }
         check.that("an edit is not mistaken for a shipped text", !UserSetup.shippedBefore("prompts/planner.md",
                 java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
                         .digest((shipped + "\nMy own rule.\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)))));

@@ -41,12 +41,17 @@ contract. Overseer compiles that draft; Overseer does not trust it.
    `800x600: no-console-errors`. A step is a matcher (`testid=ID`, `css=SELECTOR`,
    `role=ROLE`, `text=Label`) followed by `visible`, `hidden`, `click`,
    `click@FX,FY` (fractions of the element's box, e.g. `css=canvas click@0.5,0.86`)
-   or `focused`;
+   or `focused`; or a matcher followed by `style=PROPERTY:VALUE`, which compares the
+   element's computed CSS (`css=#lamp-red.on style=background-color:#e53935`;
+   quote a value with spaces: `style="font-family:Arial Black"`);
    or `press=KEY` (Escape, Enter, Tab, Space, an arrow or one character); or
    `wait N` (seconds; it photographs the page for the look stage and asserts
    nothing); or `wait-for=MATCHER`. A `click` alone asserts the page changed.
-   There is no step that compares text, counts elements or checks a class: a
-   selector does that work (`css=#lamp-yellow.on visible`). Every scenario needs at
+   There is no step that compares text or counts elements, and a class is checked
+   through a selector (`css=#lamp-yellow.on visible`). When the colour, opacity or
+   size a person would see is part of the goal, say it with `style=`, using the
+   exact value the deliverable will set; do not guess a colour the code does not
+   name. Every scenario needs at
    least one `testid=`, `css=` or `role=` step. Do not demand a scenario the grammar
    cannot run — a key chord, a hover, a drag — and do not invent a data-testid the
    deliverable does not create. Say that such a check needs manual verification or

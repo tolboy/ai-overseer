@@ -58,6 +58,7 @@ public final class VisualQaTest implements Suite {
             occupiedPortChecks(check, project);
             coldServerChecks(check, project);
             busyNetworkChecks(check, project);
+            styleStepInBrowser(check, project);
             contractPreflightChecks(check, project);
             a11yRankingChecks(check, sandbox);
         } finally {
@@ -216,6 +217,7 @@ public final class VisualQaTest implements Suite {
         scenariosSurviveAWindowsCommandLine(check);
         escapingFollowsJavasMode(check);
         inheritedKeyNamesAreRejected(check, project, adapter);
+        styleStepGrammar(check, project, adapter);
 
         java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
         java.io.PrintStream previousOut = System.out;
@@ -420,6 +422,119 @@ public final class VisualQaTest implements Suite {
         check.eq("a named key is still accepted", null,
                 new VisualQaRunner(new ProcessRunner(), adapter).contractProblem(
                         taskWith(project, "goodkey", "1280x720: press=Escape")));
+    }
+
+    /**
+     * `style=PROPERTY:VALUE`: which colour a lamp is painted, which a selector cannot say.
+     * The grammar half, asked with no browser.
+     */
+    private void styleStepGrammar(Check check, Path project, Path adapter) throws Exception {
+        ProcessRunner.Result parsed = new ProcessRunner().run(
+                List.of(nodeExecutable(), adapter.toString(), "--validate-only",
+                        "--scenario", ProcessRunner.argument(
+                                "800x600: testid=next click -> css=.lamp.yellow.on style=background-color:#ffc107"),
+                        "--scenario", ProcessRunner.argument(
+                                "800x600: css=.lamp.red style=\"font-family:Arial Black\"")),
+                project, Duration.ofSeconds(20));
+        check.that("style scenarios validate", parsed.ok());
+        Map<String, Object> body = Json.findLastObject(parsed.stdout());
+        List<Map<String, Object>> scenarios = listOfMaps(body == null ? null : body.get("parsed"));
+        check.eq("two style scenarios were parsed", 2, scenarios.size());
+        List<Map<String, Object>> lamp = stepsOf(scenarios, 0);
+        check.eq("the click before it is unchanged", "click", lamp.isEmpty() ? null : lamp.get(0).get("assertion"));
+        Map<String, Object> styled = lamp.size() > 1 ? lamp.get(1) : Map.of();
+        check.eq("style is the step's assertion", "style", styled.get("assertion"));
+        check.eq("on the selector before it", ".lamp.yellow.on", styled.get("value"));
+        check.eq("comparing that property and value",
+                Map.of("property", "background-color", "expected", "#ffc107"), styled.get("style"));
+        List<Map<String, Object>> quoted = stepsOf(scenarios, 1);
+        check.eq("a quoted value keeps its space",
+                Map.of("property", "font-family", "expected", "Arial Black"),
+                quoted.isEmpty() ? null : quoted.get(0).get("style"));
+
+        VisualQaRunner runner = new VisualQaRunner(new ProcessRunner(), adapter);
+        check.eq("a style step on a css matcher is a sayable contract", null,
+                runner.contractProblem(taskWith(project, "style-ok", "800x600: css=.lamp.red.on style=background-color:red")));
+        check.contains("style needs a matcher", String.valueOf(runner.contractProblem(
+                taskWith(project, "style-bare", "800x600: style=color:red"))), "needs a matcher");
+        check.contains("style takes PROPERTY:VALUE", String.valueOf(runner.contractProblem(
+                taskWith(project, "style-novalue", "800x600: css=.lamp style=color"))), "PROPERTY:VALUE");
+        check.contains("an impossible property name is refused", String.valueOf(runner.contractProblem(
+                taskWith(project, "style-badprop", "800x600: css=.lamp style=1color:red"))), "1color");
+        check.contains("a second assertion before style is refused", String.valueOf(runner.contractProblem(
+                taskWith(project, "style-twice", "800x600: css=.lamp visible style=color:red"))), "its own step");
+        check.contains("style is the last word, not followed by another", String.valueOf(runner.contractProblem(
+                taskWith(project, "style-notlast", "800x600: css=.lamp style=color:red visible"))), "last word");
+        check.contains("style and press are not one step", String.valueOf(runner.contractProblem(
+                taskWith(project, "style-press", "800x600: testid=x style=color:red press=Escape"))), "not both");
+        check.contains("a style step by copy alone is still a copy-only contract", String.valueOf(runner.contractProblem(
+                taskWith(project, "style-copy", "800x600: text=Red style=color:red"))), "copy");
+    }
+
+    /** The browser half: the page resolves the expected value, so hex, rgb and names agree. */
+    private void styleStepInBrowser(Check check, Path project) throws Exception {
+        Path adapter = Path.of("scripts", "visual-qa.mjs").toAbsolutePath();
+        if (!Files.isRegularFile(adapter) || !nodeAvailable() || browser() == null) return;
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            byte[] body = """
+                    <html><head><style>
+                    .lamp{width:60px;height:60px;border-radius:50%;opacity:.3}
+                    .lamp.on{opacity:1}
+                    .red{background:#e53935}.yellow{background:#ffc107}.green{background:#43a047}
+                    </style></head><body>
+                    <div class="lamp red on"></div><div class="lamp yellow"></div><div class="lamp green"></div>
+                    <button data-testid="next" onclick="var l=[...document.querySelectorAll('.lamp')];var i=l.findIndex(x=>x.classList.contains('on'));l[i].classList.remove('on');l[(i+1)%3].classList.add('on')">Next</button>
+                    </body></html>
+                    """.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "text/html; charset=utf-8");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            Files.writeString(project.resolve(".oseer/tasks/lamps.yaml"), """
+                    version: 1
+                    id: lamps
+                    goal: The lit lamp is painted in its own colour
+                    scope: code
+                    visual_qa:
+                      required: true
+                      url: "http://127.0.0.1:%d/"
+                      scenarios:
+                        - "800x600: css=.lamp.red.on style=background-color:#e53935"
+                        - "800x600: css=.lamp.red.on style=background-color:rgb(229,57,53) -> css=.lamp.yellow style=opacity:0.3"
+                        - "800x600: testid=next click -> css=.lamp.yellow.on style=background-color:#ffc107 -> css=.lamp.red style=opacity:0.3"
+                    """.formatted(port));
+            VisualQaRunner.Outcome lit = new VisualQaRunner(new ProcessRunner())
+                    .run(new ConfigLoader().load(project, "lamps"), "vq-lamps");
+            check.eq("a lamp painted the colour the scenario names passes", "passed",
+                    lit.code() + ("passed".equals(lit.code()) ? "" : " " + lit.data().get("message")));
+
+            Files.writeString(project.resolve(".oseer/tasks/wrong-lamp.yaml"), """
+                    version: 1
+                    id: wrong-lamp
+                    goal: The lit lamp is painted in its own colour
+                    scope: code
+                    visual_qa:
+                      required: true
+                      url: "http://127.0.0.1:%d/"
+                      scenarios: ["800x600: css=.lamp.red.on style=background-color:green"]
+                    """.formatted(port));
+            VisualQaRunner.Outcome wrong = new VisualQaRunner(new ProcessRunner())
+                    .run(new ConfigLoader().load(project, "wrong-lamp"), "vq-wrong-lamp");
+            check.eq("a lamp painted another colour fails the scenario", "visual_qa_failed", wrong.code());
+            Map<?, ?> body = (Map<?, ?>) wrong.data().get("adapter");
+            Map<?, ?> scenario = body == null ? Map.of() : (Map<?, ?>) ((List<?>) body.get("scenarios")).get(0);
+            String why = String.valueOf(scenario.get("why"));
+            check.contains("naming the colour it is painted", why, "rgb(229, 57, 53)");
+            check.contains("and the colour that was asked for", why, "expected green");
+        } finally {
+            server.stop(0);
+        }
     }
 
     @SuppressWarnings("unchecked")
