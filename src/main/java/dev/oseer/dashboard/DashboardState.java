@@ -593,7 +593,7 @@ final class DashboardState {
                 row.put("state", "plan_ready");
                 row.put("ok", true);
             }
-            else if ("controller_stopped".equals(open.get("ended_reading")) || dispatched.contains(id)) {
+            else if ("controller_stopped".equals(open.get("ended_reading"))) {
                 row.put("state", "controller_stopped");
             }
             else {

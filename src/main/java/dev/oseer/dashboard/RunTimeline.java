@@ -739,19 +739,36 @@ public final class RunTimeline {
     public static String endedReading(Path runsRoot, String runId, Map<String, Object> reserved) {
         try {
             // Step folders are matched against their real path; a short (8.3) or relative root
-            // would match none of them on Windows.
+            // would match none of them on Windows. A symlinked root is refused, as every reader
+            // of the runs directory refuses it: matching under the link's target is not allowed.
+            if (Files.isSymbolicLink(runsRoot)) return "stopped_before_first_step";
             runsRoot = runsRoot.toRealPath();
             boolean workflowSteps = !stepDirectories(runsRoot, runId).isEmpty();
             boolean prepared = reserved != null && Boolean.TRUE.equals(reserved.get("prepared"));
             if (prepared && !workflowSteps
                     && plan(runsRoot, runId, reserved.get("task_id")) != null) return "plan_ready";
-            if (workflowSteps || !preparationSteps(runsRoot.resolve(runId), runsRoot).isEmpty()) {
+            if (workflowSteps || !preparationSteps(runsRoot.resolve(runId), runsRoot).isEmpty()
+                    || hasRoleView(runsRoot.resolve(runId))) {
                 return "controller_stopped";
             }
         } catch (IOException | RuntimeException unreadable) {
             // Nothing readable on disk is nothing started.
         }
         return "stopped_before_first_step";
+    }
+
+    /** Any role view (view-*.json) in the run's own folder: a role was dispatched for it. */
+    private static boolean hasRoleView(Path directory) {
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) return false;
+        try (var entries = Files.list(directory)) {
+            return entries.anyMatch(p -> {
+                String name = p.getFileName().toString();
+                return name.startsWith("view-") && name.endsWith(".json")
+                        && Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS);
+            });
+        } catch (IOException unreadable) {
+            return false;
+        }
     }
 
     private static Map<String, Object> plan(Path runsRoot, String runId, Object taskId) {

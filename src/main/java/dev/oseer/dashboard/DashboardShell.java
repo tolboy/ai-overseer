@@ -208,9 +208,9 @@ final class DashboardShell {
             const open=make('button','{{t:dash.timeline}}');open.type='button';open.addEventListener('click',()=>{if(r.job&&window.overseerOpenRun)window.overseerOpenRun(r.run_id,r.job);else location.hash='run/'+encodeURIComponent(r.run_id)});
             li.append(id,verdict,strip(r.steps),open);list.append(li)}}
             // The Runs tab: one card per run, newest first, and a bar per run for cost and outcome.
-            function outcomeOf(r){if(r.state==='running'||r.state==='starting')return 'running';if(r.state==='plan_ready')return 'plan';const pending=(data.pending_decisions||[]).some(p=>p.run_id===r.run_id);if(pending)return 'waiting';return r.ok===true?'passed':r.ok===false?'failed':'unknown'}
-            const outcomeText={plan:'Plan ready',running:'{{t:shell.in_progress}}',waiting:'{{t:dash.awaiting_your_decision}}',passed:'{{t:shell.ready_for_decision}}',failed:'{{t:shell.stopped}}',unknown:'—'};
-            const outcomeColor={plan:'#7fb8d8',running:'var(--warn)',waiting:'#e0a040',passed:'var(--ok)',failed:'var(--bad)',unknown:'var(--idle)'};
+            function outcomeOf(r){if(r.state==='running'||r.state==='starting')return 'running';if(r.state==='plan_ready')return 'plan';if(r.state==='controller_stopped')return 'stopped';const pending=(data.pending_decisions||[]).some(p=>p.run_id===r.run_id);if(pending)return 'waiting';return r.ok===true?'passed':r.ok===false?'failed':'unknown'}
+            const outcomeText={stopped:'{{t:dash.controller_stopped_agent_unchecked}}',plan:'Plan ready',running:'{{t:shell.in_progress}}',waiting:'{{t:dash.awaiting_your_decision}}',passed:'{{t:shell.ready_for_decision}}',failed:'{{t:shell.stopped}}',unknown:'—'};
+            const outcomeColor={stopped:'var(--bad)',plan:'#7fb8d8',running:'var(--warn)',waiting:'#e0a040',passed:'var(--ok)',failed:'var(--bad)',unknown:'var(--idle)'};
             function runCost(r){const c=r.chain||{};return {usd:c.cost_usd??r.total_cost_usd,unpriced:c.unpriced_calls??r.unpriced_calls}}
             function drawRunCards(){const list=el('run-cards');if(!list)return;list.replaceChildren();
             // A run just started from the board has no record yet while its pre-run checks run;
@@ -219,7 +219,7 @@ final class DashboardShell {
             const runs=starting.concat(data.runs||[]).slice(0,30);el('run-cards-empty').hidden=runs.length>0;list.hidden=!runs.length;
             for(const r of runs){const li=make('li');const id=make('div');const open=make('button',r.task_id??r.run_id,'linkish id');open.type='button';open.addEventListener('click',()=>{if(r.job&&window.overseerOpenRun)window.overseerOpenRun(r.run_id,r.job);else location.hash='run/'+encodeURIComponent(r.run_id)});
             id.append(open,make('div',r.run_id+(r.started_at?' · '+new Date(r.started_at).toLocaleString():''),'sub'));
-            const o=outcomeOf(r);const verdict=make('div');verdict.append(make('span',outcomeText[o],'chip '+(o==='waiting'?'pending':o==='plan'?'passed':o)),make('div',r.state==='running'?'{{t:shell.agent_running}}':r.state==='starting'?'{{t:shell.no_agent_dispatched_yet}}':window.oseerCodeText(r.reason??''),'sub'));
+            const o=outcomeOf(r);const verdict=make('div');verdict.append(make('span',outcomeText[o],'chip '+(o==='waiting'?'pending':o==='plan'?'passed':o==='stopped'?'failed':o)),make('div',r.state==='running'?'{{t:shell.agent_running}}':r.state==='starting'?'{{t:shell.no_agent_dispatched_yet}}':window.oseerCodeText(r.reason??''),'sub'));
             const c=runCost(r);const nums=make('div',[costText(c.usd,c.unpriced),(r.chain?.role_runs??r.role_runs)!=null?(r.chain?.role_runs??r.role_runs)+' {{t:shell.role_calls}}':null,r.open_blocking_findings?r.open_blocking_findings+' {{t:dash.blockers}}':null].filter(Boolean).join(' · '),'sub');
             const mid=make('div');mid.append(strip(r.steps),nums);li.append(id,verdict,mid);
             const act=make('div');if(o==='waiting'&&window.overseerDecideForm){const f=overseerDecideForm(r.run_id);if(f)act.append(f)}li.append(act);list.append(li)}}
@@ -236,7 +236,7 @@ final class DashboardShell {
             if(!v&&c.unpriced)bar.setAttribute('fill-opacity','.35');g.append(hit,bar)});plot.append(g);
             const total=costs.reduce((a,b)=>a+b,0),unpriced=runs.reduce((a,r)=>a+Number(runCost(r).unpriced||0),0),passed=runs.filter(r=>r.ok===true).length,done=runs.filter(r=>r.ok===true||r.ok===false).length;
             el('run-chart-caption').textContent=runs.length+' {{t:shell.run_s}} · '+costText(total,unpriced)+(done?' · '+passed+' of '+done+' finished runs passed review':'')+' · bar height is cost';
-            const legend=el('run-chart-legend');legend.replaceChildren();for(const o of ['passed','plan','failed','waiting','running']){if(!runs.some(r=>outcomeOf(r)===o))continue;const s=make('span',outcomeText[o]);const i=make('i');i.style.background=outcomeColor[o];s.prepend(i);legend.append(s)}}
+            const legend=el('run-chart-legend');legend.replaceChildren();for(const o of ['passed','plan','failed','stopped','waiting','running']){if(!runs.some(r=>outcomeOf(r)===o))continue;const s=make('span',outcomeText[o]);const i=make('i');i.style.background=outcomeColor[o];s.prepend(i);legend.append(s)}}
             let detailRun=null,detailJob=null,detailTimer=null,detailGeneration=0;
             function evidenceLink(dir,file){return '/evidence/'+encodeURIComponent(detailRun)+'/'+encodeURIComponent(dir)+'/'+file.path.split('/').map(encodeURIComponent).join('/')+'?t='+encodeURIComponent(pageToken)+(detailJob?'&job='+encodeURIComponent(detailJob):'')}
             const evidenceText={prompt:'{{t:shell.prompt}}',stdout:'{{t:shell.agent_output}}',stderr:'stderr',artifact:'{{t:shell.artifact}}',report:'{{t:shell.report}}',log:'{{t:shell.log}}',screenshot:'{{t:shell.screenshot}}'};
