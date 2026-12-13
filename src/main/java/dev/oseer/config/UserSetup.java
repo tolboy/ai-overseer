@@ -15,6 +15,8 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
+import java.util.Map;
 import java.util.Properties;
 
 /** Installs starter profiles, prompts, schemas, and policy in the operator's home. */
@@ -46,6 +48,25 @@ public final class UserSetup {
 
     /** Where setup notes the digest of each prompt and schema it wrote, to know an untouched copy. */
     static final String SHIPPED = "prompts/.shipped.properties";
+
+    /**
+     * SHA-256 of every earlier shipped text of a shared prompt or schema, from the repository's
+     * history. A home set up before {@link #SHIPPED} existed has no record of what setup wrote,
+     * so without these an untouched old planner prompt (no browser scenario grammar, the cause
+     * of the live failure on 2026-12-12) read as a person's edit and was kept for good.
+     * Add the old digest here whenever a shared template changes.
+     */
+    private static final Map<String, Set<String>> SHIPPED_BEFORE = Map.of(
+            "prompts/planner.md", Set.of(
+                    "aa6421abd37936c6f48fc14746d01a154c7d78dbf6b1382fd205722e737f0979",
+                    "cee20268bb510defacb38ad23e5bd6cfa1282d7cb43bb2a0cb8b48811943cc18"),
+            "prompts/plan-reviewer.md", Set.of(
+                    "3169e5400c403765d605ec8558535427dacfd7c5f4d12d20edf2ce4e00b54afb"));
+
+    /** Whether {@code sha256} is a text an earlier release shipped as {@code filename}. */
+    public static boolean shippedBefore(String filename, String sha256) {
+        return SHIPPED_BEFORE.getOrDefault(filename, Set.of()).contains(sha256);
+    }
 
     public record Result(Path home, List<String> created, List<String> skipped) {}
 
@@ -87,7 +108,9 @@ public final class UserSetup {
                 shipped.setProperty(filename, digest(text));
                 continue;
             }
-            boolean untouched = digest(current).equals(shipped.getProperty(filename));
+            String currentDigest = digest(current);
+            boolean untouched = currentDigest.equals(shipped.getProperty(filename))
+                    || shippedBefore(filename, currentDigest);
             if (!untouched && !force) {
                 kept.add(filename);
                 continue;

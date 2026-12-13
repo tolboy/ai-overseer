@@ -154,7 +154,11 @@ public final class CliAutoSetupTest implements Suite {
         Files.writeString(home.resolve("policy.yaml"), currentPolicy.replace(revLine,
                 revLine.substring(0, revLine.indexOf("profiles:"))
                         + "profiles: [grok-review, claude-review, openrouter-opus, openrouter-deepseek]"));
-        new CliAutoSetup(home, environment, (p, w) -> { throw new AssertionError("no probe"); }).run(null);
+        Map<String, Object> lingering = new CliAutoSetup(home, environment,
+                (p, w) -> { throw new AssertionError("no probe"); }).run(null).get("claude");
+        // PR #70 review M2: the already-verified path reports what it replaced, not silently.
+        check.that("and the card names the replaced route: " + lingering.get("replaced_api_profiles"),
+                lingering.get("replaced_api_profiles") instanceof List<?> named && named.contains("openrouter-opus"));
         List<String> finalReviewers = UserConfig.load(home).policy().roles().get("reviewer").profiles();
         check.eq("verified CLI replaces lingering same-vendor OpenRouter profile without dropping non-CLI OpenRouter",
                 List.of("grok-review", "claude-review", "openrouter-deepseek"), finalReviewers);
@@ -287,6 +291,17 @@ public final class CliAutoSetupTest implements Suite {
         check.eq("and keeps one backup", 1, forced.backups().size());
         check.contains("which holds the edit", Files.readString(home.resolve(forced.backups().get(0))), "My own rule.");
         check.eq("the copy is the shipped text again", shipped, Files.readString(planner));
+
+        // PR #70 review M1: a home set up before digests were recorded has no record, so an
+        // untouched copy of an earlier release is known by that release's digest.
+        check.that("the planner prompt of 2026-12-01 is known as shipped", UserSetup.shippedBefore(
+                "prompts/planner.md", "cee20268bb510defacb38ad23e5bd6cfa1282d7cb43bb2a0cb8b48811943cc18"));
+        check.that("and the current one is not listed as old", !UserSetup.shippedBefore("prompts/planner.md",
+                java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(shipped.getBytes(java.nio.charset.StandardCharsets.UTF_8)))));
+        check.that("an edit is not mistaken for a shipped text", !UserSetup.shippedBefore("prompts/planner.md",
+                java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                        .digest((shipped + "\nMy own rule.\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)))));
 
         // A missing prompt comes back.
         Files.delete(home.resolve("prompts/plan-reviewer.md"));

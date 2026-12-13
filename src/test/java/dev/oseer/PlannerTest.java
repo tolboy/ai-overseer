@@ -99,6 +99,7 @@ public final class PlannerTest implements Suite {
             preparationHonorsCliCallLimit(check, sandbox, home);
             prewrittenContractStillRedrafts(check, sandbox, home);
             preparationStopReplans(check, sandbox, home);
+            replansStayInsideTheChainCeiling(check, sandbox, home);
             redraftDoesNotFreezeFirstDraftVisualQa(check, sandbox, home);
             unrunnableScenarioIsRedrafted(check, sandbox, home);
             scenarioBrokenByReviewRedraftIsRepaired(check, sandbox, home);
@@ -1743,6 +1744,64 @@ public final class PlannerTest implements Suite {
         check.eq("proceed names prepare off", "off", proceedCmd.get("prepare"));
         check.contains("and the command keeps prepare off",
                 String.valueOf(proceedCmd.get("command")), "--prepare off");
+        writePolicy(home, "stub-plan");
+    }
+
+    /**
+     * PR #70 review B1: replan and proceed reuse no verdicts, but they are the same work under
+     * the same ceilings. Each preparation stop records the chain's spend, so a second replan
+     * and a proceed into writers start from what every earlier stop already spent.
+     */
+    @SuppressWarnings("unchecked")
+    private void replansStayInsideTheChainCeiling(Check check, Path sandbox, Path home) throws Exception {
+        writePlannerProfile(home, "stub-plan", "plan", true);
+        writeReviewerProfile(home, "stub-plan-review", "plan-review-fail",
+                sandbox.resolve("chain-ceiling.count"), 1);
+        writeReviewingPolicy(home, "stub-plan", "stub-plan-review");
+        Path project = sandbox.resolve("chain-ceiling");
+        scaffoldProject(project);
+        DoCommand.Outcome first = new DoCommand(new ProcessRunner()).run(
+                new DoCommand.Options(project, GOAL, "app", "low", "hello", "chain-1",
+                        "HEAD", true, false, false, false, false, false, null, "always", null, 6L, null),
+                UserConfig.load(home));
+        check.eq("the first plan stops on the objection", "plan_review_findings_remain", first.code());
+        ApproveEnv env = new ApproveEnv(System::currentTimeMillis, millis -> { },
+                (root, gate) -> null, home);
+        HumanDecision stop1 = new ApprovalStore(project).read("chain-1");
+        Map<String, Object> second = ContinuationCommand.startAdvance(project,
+                new ApprovalStore(project).resolve("chain-1", stop1.updatedAt().toString(), "replan", "test", "again"),
+                new String[] {"--no-orca-gate", "--no-decision-page"}, env);
+        String secondId = String.valueOf(second.get("run_id"));
+        Map<String, Object> secondStop = Json.parseObject(Files.readString(
+                project.resolve(".oseer/runs/" + secondId + "/task-run.json")));
+        long ownCalls = ((Number) secondStop.get("role_runs")).longValue();
+        Map<String, Object> chain = (Map<String, Object>) secondStop.get("chain");
+        check.that("a replan stop records the chain, not only its own calls: " + secondStop.get("chain"),
+                chain != null && ((Number) chain.get("role_runs")).longValue() > ownCalls);
+        check.eq("which reached the ceiling", 6L, ((Number) chain.get("role_runs")).longValue());
+
+        HumanDecision stop2 = new ApprovalStore(project).read(secondId);
+        Map<String, Object> third = ContinuationCommand.startAdvance(project,
+                new ApprovalStore(project).resolve(secondId, stop2.updatedAt().toString(), "replan", "test", "again"),
+                new String[] {"--no-orca-gate", "--no-decision-page"}, env);
+        String thirdId = String.valueOf(third.get("run_id"));
+        Map<String, Object> thirdStop = Json.parseObject(Files.readString(
+                project.resolve(".oseer/runs/" + thirdId + "/task-run.json")));
+        check.eq("a second replan past the ceiling dispatches nothing", 0L,
+                ((Number) thirdStop.get("role_runs")).longValue());
+        check.eq("and stops on the budget", "budget_exhausted", thirdStop.get("reason"));
+
+        HumanDecision stop3 = new ApprovalStore(project).read(thirdId);
+        Map<String, Object> proceeded = ContinuationCommand.startAdvance(project,
+                new ApprovalStore(project).resolve(thirdId, stop3.updatedAt().toString(), "proceed", "test", "go"),
+                new String[] {"--no-orca-gate", "--no-decision-page"}, env);
+        String writerRun = String.valueOf(proceeded.get("run_id"));
+        Map<String, Object> written = Json.parseObject(Files.readString(
+                project.resolve(".oseer/runs/" + writerRun + "/task-run.json")));
+        Map<String, Object> writerChain = (Map<String, Object>) written.get("chain");
+        check.eq("proceed into writers starts from the chain's spend", 6L,
+                ((Number) writerChain.get("role_runs")).longValue());
+        check.eq("so no call is left for a writer", 0L, ((Number) writerChain.get("calls_remaining")).longValue());
         writePolicy(home, "stub-plan");
     }
 

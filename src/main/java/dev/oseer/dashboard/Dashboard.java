@@ -49,6 +49,7 @@ public final class Dashboard implements AutoCloseable {
     private volatile RunLauncher launcher;
     private final ExecutorService requests;
     private static final dev.oseer.core.OseerLog LOG = dev.oseer.core.OseerLog.of(Dashboard.class);
+    private final java.util.concurrent.atomic.AtomicBoolean keptPromptsReported = new java.util.concurrent.atomic.AtomicBoolean();
     private final DashboardWatch watch;
     private final ModelSettingsService models;
     private final Path home;
@@ -148,7 +149,12 @@ public final class Dashboard implements AutoCloseable {
                 if (provision) {
                     try {
                         // Prompts setup wrote and nobody edited follow the shipped text.
-                        dev.oseer.config.UserSetup.refreshShared(home, false);
+                        var refresh = dev.oseer.config.UserSetup.refreshShared(home, false);
+                        if (!refresh.kept().isEmpty() && keptPromptsReported.compareAndSet(false, true)) {
+                            LOG.warn("Kept edited prompts that differ from the shipped text: "
+                                    + String.join(", ", refresh.kept())
+                                    + ". Run `oseer setup --refresh-prompts` to replace them (a .bak copy of each is kept).");
+                        }
                     } catch (Exception failed) {
                         LOG.debug("Prompt refresh failed", failed);
                     }

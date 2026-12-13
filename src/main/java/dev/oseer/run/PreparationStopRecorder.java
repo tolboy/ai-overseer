@@ -73,6 +73,25 @@ final class PreparationStopRecorder {
         }
     }
 
+    static Map<String, Object> chainAfter(RunChain earlier, String runId, Preparation.Outcome prepared) {
+        Map<String, Object> chain = new LinkedHashMap<>();
+        List<String> runs = new ArrayList<>(earlier.runs());
+        runs.add(runId);
+        chain.put("runs", runs);
+        chain.put("role_runs", earlier.roleRuns() + prepared.roleRuns());
+        chain.put("cost_usd", earlier.costUsd() + prepared.costUsd());
+        chain.put("unpriced_calls", earlier.unpricedCalls() + prepared.unpriced());
+        chain.put("tokens", earlier.tokens() + prepared.tokens());
+        chain.put("unmetered_calls", earlier.unmeteredCalls() + prepared.unmetered());
+        if (earlier.unpricedChargeUsd() > 0) chain.put("cost_cap_unpriced_charge_usd", earlier.unpricedChargeUsd());
+        chain.put("fix_attempts", earlier.fixAttempts());
+        chain.put("elapsed_seconds", earlier.elapsedSeconds());
+        chain.put("elapsed_known", earlier.elapsedKnown());
+        chain.put("blocking_reviews_seen", earlier.blockingReviewsSeen());
+        chain.put("escalation_rung", earlier.escalationRung());
+        return chain;
+    }
+
     static void recordPreparationStop(
             ProcessRunner processes, Workspace.Source board, boolean orcaGate,
             Path root, UserConfig user, String taskId, String runId,
@@ -101,6 +120,11 @@ final class PreparationStopRecorder {
         summary.put("preparation_role_runs", (long) prepared.roleRuns());
         summary.put("preparation_cost_usd", prepared.costUsd());
         summary.put("preparation_unpriced", (long) prepared.unpriced());
+        // The chain this stop belongs to, so the next replan or proceed starts from what every
+        // earlier stop already spent, not from this preparation's calls alone.
+        RunChain earlier = summary.get("continued_from") instanceof String from
+                ? RunChain.after(root, from) : RunChain.NONE;
+        summary.put("chain", chainAfter(earlier, runId, prepared));
         summary.put("steps", prepared.calls());
         if (prepared.planReview() != null) {
             summary.put("plan_review", prepared.planReview());

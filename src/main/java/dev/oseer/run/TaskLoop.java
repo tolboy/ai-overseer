@@ -141,13 +141,13 @@ public final class TaskLoop {
      * What a previous run's recorded decision carries into this one.
      */
     public record Continuation(String fromRunId, String rejectionNote, boolean reuseJudgements,
-                               boolean rejection, boolean writerKept) {
+                               boolean rejection, boolean writerKept, boolean sameChain) {
         public static final Continuation NONE = new Continuation(null, null, false, false);
 
         /** Every continuation except {@code advance-to-gates}: the writer is dispatched as usual. */
         public Continuation(String fromRunId, String rejectionNote, boolean reuseJudgements,
                             boolean rejection) {
-            this(fromRunId, rejectionNote, reuseJudgements, rejection, false);
+            this(fromRunId, rejectionNote, reuseJudgements, rejection, false, false);
         }
 
         /**
@@ -155,7 +155,17 @@ public final class TaskLoop {
          * and the first pass goes straight to the machine gates and the readers.
          */
         public static Continuation keepingWriter(String fromRunId, String note) {
-            return new Continuation(fromRunId, note, false, false, true);
+            return new Continuation(fromRunId, note, false, false, true, false);
+        }
+
+        /**
+         * A preparation stop answered {@code replan} or {@code proceed}: no verdicts carry and
+         * the writer starts afresh, but it is the same work under the same ceilings. Without
+         * this, each answer opened a new allowance, and a coordinator answering unattended
+         * could spend past {@code max_role_runs} and the dollar cap.
+         */
+        public static Continuation afterPreparation(String fromRunId, String note) {
+            return new Continuation(fromRunId, note, false, false, false, true);
         }
 
         /** A continuation that is not a rejection. Advance carries a note this way. */
@@ -489,7 +499,7 @@ public final class TaskLoop {
         // advance-to-gates reuses no verdicts but continues the same work on the same tree: what
         // the chain already spent counts, or a writer that used the last call is followed by
         // reviewers on a fresh allowance.
-        if (carried.continuesRun() && (carried.reuseJudgements() || carried.writerKept())) {
+        if (carried.continuesRun() && (carried.reuseJudgements() || carried.writerKept() || carried.sameChain())) {
             budget.inherit(RunChain.after(root, carried.fromRunId()));
         }
 

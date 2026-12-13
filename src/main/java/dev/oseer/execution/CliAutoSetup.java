@@ -117,11 +117,27 @@ public final class CliAutoSetup {
         }
         if (only == null) {
             UserConfig latest = UserConfig.load(home);
-            List<String> existingVerified = new ArrayList<>();
             for (Profile profile : latest.profiles().values()) {
-                if (usableCli(profile, environment)) existingVerified.add(profile.name());
+                if (!usableCli(profile, environment)) continue;
+                List<String> replaced = preferCli(List.of(profile.name()), false);
+                if (replaced.isEmpty()) continue;
+                // Shown on the vendor card like a fresh setup's, not dropped: the person sees
+                // which OpenRouter routes the CLI took over.
+                LOG.warn("The verified CLI profile " + profile.name() + " replaced OpenRouter routes for the same vendor: "
+                        + String.join(", ", replaced));
+                String client = ServiceBinding.client(profile.command());
+                // A CLI a person set up by hand has no row here; the log line is its notice.
+                if (status.get(client) == null) continue;
+                Map<String, Object> row = new LinkedHashMap<>(status.get(client));
+                List<String> all = new ArrayList<>();
+                if (row.get("replaced_api_profiles") instanceof List<?> earlier) {
+                    for (Object name : earlier) all.add(String.valueOf(name));
+                }
+                for (String name : replaced) if (!all.contains(name)) all.add(name);
+                row.put("replaced_api_profiles", all);
+                status.put(client, row);
+                changed = true;
             }
-            if (!existingVerified.isEmpty()) preferCli(existingVerified, false);
         }
         if (changed) write(status);
         return status;
