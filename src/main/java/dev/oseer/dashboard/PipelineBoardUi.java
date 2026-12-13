@@ -326,7 +326,7 @@ final class PipelineBoardUi {
             // Trust covers one run: it is asked again for the next one, a new mode, or after Reset.
             function resetTrust(){$('board-trust').checked=false;$('board-trust-warn').hidden=true}
             $('board-start').addEventListener('click',async()=>{const p=state.preview;if(!p)return;$('board-start').disabled=true;status('Starting…');
-            try{const j=await api('/api/launch/start',{preview_id:p.preview_id,confirm:true,trust_coordinator:$('board-trust').checked});state.preview=null;resetTrust();status('Started.');if(j.run_id){window.oseerStartingRuns=window.oseerStartingRuns||{};window.oseerStartingRuns[j.run_id]={run_id:j.run_id,task_id:j.label||j.run_id,state:'starting',started_at:new Date().toISOString(),steps:[]};if(window.overseerShellDraw)window.overseerShellDraw()}if(window.overseerOpenRun&&j.run_id)window.overseerOpenRun(j.run_id,j.id)}
+            try{const j=await api('/api/launch/start',{preview_id:p.preview_id,confirm:true,trust_coordinator:$('board-trust').checked});state.preview=null;resetTrust();status('Started.');if(j.run_id){window.oseerStartingRuns=window.oseerStartingRuns||{};window.oseerStartingRuns[j.run_id]={run_id:j.run_id,job:j.id,task_id:j.label||j.run_id,state:'starting',started_at:new Date().toISOString(),steps:[]};if(window.overseerShellDraw)window.overseerShellDraw()}if(window.overseerOpenRun&&j.run_id)window.overseerOpenRun(j.run_id,j.id)}
             catch(e){status(e.message,true);$('board-start').disabled=false}});
             function setMode(mode,quiet){if(!MODES[mode])mode='build';if(mode!==state.mode)resetTrust();state.mode=mode;const m=MODES[mode];
             for(const b of root.querySelectorAll('.b-mode'))b.setAttribute('aria-checked',String(b.dataset.mode===mode));
@@ -408,10 +408,12 @@ final class PipelineBoardUi {
             const j=await r.json().catch(()=>({}));if(!r.ok||j.ok===false)throw new Error(p.name+' did not pass its check: '+(j.message||(window.oseerCodeText||String)(j.code)||r.status));
             status(p.name+' is ready.');load()}catch(e){status(e.message,true);ask.remove();b.disabled=false}})});return wrap}
             // A running job can be stopped from where it is listed, not only from More › Advanced.
+            // The open question lives in state.stopAsk, so the job list's redraw every few seconds keeps it.
             function stopButton(j){const wrap=el('span');const b=el('button','b-link','Stop');b.type='button';b.title='Stop this run. Work it already did stays in its worktree.';wrap.append(b);
-            b.addEventListener('click',()=>{b.hidden=true;const yes=el('button','b-link','Stop it');yes.type='button';const no=el('button','b-link','Keep running');no.type='button';wrap.append(yes,' ',no);
-            no.addEventListener('click',()=>{yes.remove();no.remove();b.hidden=false});
-            yes.addEventListener('click',async()=>{yes.disabled=true;no.disabled=true;try{await window.oseerStopJob(j.id,j.run_id);status('Stopping '+(j.label||j.id)+'.')}catch(e){status(e.message,true);yes.remove();no.remove();b.hidden=false}})});return wrap}
+            const ask=()=>{b.hidden=true;const yes=el('button','b-link','Stop it');yes.type='button';const no=el('button','b-link','Keep running');no.type='button';wrap.append(yes,' ',no);
+            no.addEventListener('click',()=>{state.stopAsk=null;yes.remove();no.remove();b.hidden=false});
+            yes.addEventListener('click',async()=>{state.stopAsk=null;yes.disabled=true;no.disabled=true;try{await window.oseerStopJob(j.id,j.run_id);status('Stopping '+(j.label||j.id)+'.')}catch(e){status(e.message,true);yes.remove();no.remove();b.hidden=false}})};
+            b.addEventListener('click',()=>{state.stopAsk=j.id;ask()});if(state.stopAsk===j.id)ask();return wrap}
             // One way to stop a job, shared with the run panel: it cancels, then refreshes the job list and the open run.
             window.oseerJobForRun=runId=>{const j=((state.jobs&&state.jobs.jobs)||[]).find(x=>x.run_id===runId&&x.state==='running');return j?j.id:null};
             window.oseerStopJob=async(job,runId)=>{const r=await api('/api/launch/cancel',{job});if(runId&&window.oseerStartingRuns)delete window.oseerStartingRuns[runId];fetchJobsOnce();if(window.overseerShellRefreshRun)window.overseerShellRefreshRun();return r};

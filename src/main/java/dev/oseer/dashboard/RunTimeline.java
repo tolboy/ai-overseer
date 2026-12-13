@@ -142,6 +142,13 @@ public final class RunTimeline {
                     result.put("plan", plan);
                 }
             }
+            // Its process is gone, nothing was summarised and no step started: a Stop (or a crash)
+            // before the first stage. Said so, instead of a "no results" that offers Stop forever.
+            if ("no_summary".equals(state) && steps.isEmpty()) {
+                state = "finished";
+                result.put("ok", false);
+                result.put("reason", "stopped_before_first_step");
+            }
             result.put("state", state);
             if (summary != null) {
                 copyScalar(result, summary, "ok");
@@ -208,7 +215,7 @@ public final class RunTimeline {
             // A stage with no model left stops before any step fails: name the stage and the
             // profiles it refused, with what each check said (live: agy out of quota read only
             // as model_selection_unavailable).
-            if (causes.isEmpty()) causes = unavailableRoleCauses(summary.get("unavailable_role"));
+            if (causes.isEmpty() && summary != null) causes = unavailableRoleCauses(summary.get("unavailable_role"));
             if (!causes.isEmpty()) result.put("stop_causes", causes);
         }
 

@@ -86,11 +86,8 @@ final class DashboardState {
                 DecisionAdvice advice = DecisionAdvice.recommend(LaunchJobStore.pending(root, id), summary);
                 if (advice != null) row.put("advice", advice.toMap());
                 // "Accept gap" clears only an open contract_gap; offered with none, it could only fail.
-                if (row.get("options") instanceof List<?> options && options.contains("waive")
-                        && DecisionPageRenderer.gapIds(summary == null ? Map.of() : summary).isEmpty()) {
-                    List<Object> kept = new ArrayList<>(options);
-                    kept.remove("waive");
-                    row.put("options", kept);
+                if (row.get("options") instanceof List<?> options) {
+                    row.put("options", DecisionPageRenderer.offeredOptions(options, summary));
                 }
             }
             pendingDecisions.add(row);
@@ -595,7 +592,12 @@ final class DashboardState {
                 row.put("state", "plan_ready");
                 row.put("ok", true);
             }
-            else row.put("state", "no_summary");
+            // Ended before any summary or plan: stopped before its first step, not "— · —".
+            else {
+                row.put("state", "finished");
+                row.put("ok", false);
+                row.putIfAbsent("reason", "stopped_before_first_step");
+            }
             runs.add(row);
         }
     }

@@ -64,6 +64,11 @@ public final class DecisionAdviceTest implements Suite {
         DecisionAdvice protocol = DecisionAdvice.recommend(decision(HumanDecision.Kind.FAILURE, "vendor_protocol_failed"), Map.of());
         check.eq("an unusable vendor answer advises retry, like the run's next step", "retry", protocol.option());
         check.that("but not unattended", !protocol.sure());
+        // PR #71 review: one rule for "Accept gap" wherever a decision is shown.
+        check.eq("no open contract gap, no Accept gap", java.util.List.of("retry", "abort", "advance"),
+                DecisionPageRenderer.offeredOptions(java.util.List.of("retry", "abort", "advance", "waive"), Map.of()));
+        check.that("an open contract gap keeps it", DecisionPageRenderer.offeredOptions(java.util.List.of("retry", "waive"),
+                findings(Map.of("severity", "P1", "category", "contract_gap", "id", "g1", "message", "gap"))).contains("waive"));
         check.that("codes match on whole words", !DecisionAdvice.transientStop("antiquotation_failed")
                 && DecisionAdvice.transientStop("infrastructure_failure") && DecisionAdvice.transientStop("rate_limited"));
 

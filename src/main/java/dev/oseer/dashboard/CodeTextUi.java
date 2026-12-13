@@ -32,6 +32,10 @@ final class CodeTextUi {
             + "executable_not_found:'{{t:code.executable_not_found}}',"
             + "vendor_protocol_failed:'{{t:code.vendor_protocol_failed}}',"
             + "vendor_call_failed:'{{t:code.vendor_call_failed}}',"
-            + "check_orca_failed:'{{t:code.check_orca_failed}}'"
+            + "check_orca_failed:'{{t:code.check_orca_failed}}',"
+            + "stopped_before_first_step:'{{t:code.stopped_before_first_step}}',"
+            + "controller_interrupted:'{{t:code.controller_interrupted}}',"
+            + "visual_qa_unavailable:'{{t:code.visual_qa_unavailable}}',"
+            + "ready_for_human:'{{t:code.ready_for_human}}'"
             + "};return c=>c&&T[c]?T[c]+' ('+c+')':String(c??'')})();\n";
 }
