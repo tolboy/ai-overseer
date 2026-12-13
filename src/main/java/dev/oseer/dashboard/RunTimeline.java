@@ -130,30 +130,24 @@ public final class RunTimeline {
                     : summary != null ? "stopped"
                     : alive && !steps.isEmpty() ? "running"
                     : alive ? "starting" : "no_summary";
-            // A plan-only run (`do --draft-only`) ends after preparation and writes no summary:
-            // its result is the reviewed task contract, which the person reads before building it.
-            if ("no_summary".equals(state) && reserved != null && Boolean.TRUE.equals(reserved.get("prepared"))
-                    && stepDirectories(runsRoot, runId).isEmpty()
-                    && !steps.isEmpty() && steps.stream().allMatch(step -> "passed".equals(step.get("status")))) {
-                Map<String, Object> plan = plan(runsRoot, runId, result.get("task_id"));
-                if (plan != null) {
-                    state = "plan_ready";
-                    result.put("ok", true);
-                    result.put("plan", plan);
+            // Ended with no summary: read the same way as the Runs list (endedReading). A plan-only
+            // run's result is its reviewed contract; one that ran steps stopped mid-run; one that
+            // never started a step says so, instead of a "no results" that offers Stop forever.
+            if ("no_summary".equals(state)) {
+                switch (endedReading(runsRoot, runId, reserved)) {
+                    case "plan_ready" -> {
+                        state = "plan_ready";
+                        result.put("ok", true);
+                        result.put("plan", plan(runsRoot, runId, result.get("task_id")));
+                    }
+                    case "controller_stopped" -> state = "controller_stopped";
+                    default -> {
+                        state = "finished";
+                        result.put("ok", false);
+                        result.put("reason", "stopped_before_first_step");
+                    }
                 }
             }
-            // Its process is gone, nothing was summarised and no step started: a Stop (or a crash)
-            // before the first stage. Said so, instead of a "no results" that offers Stop forever.
-            // A prepared reservation is the list's plan_ready, not a stop; it keeps its reading.
-            if ("no_summary".equals(state) && steps.isEmpty()
-                    && !(reserved != null && Boolean.TRUE.equals(reserved.get("prepared")))) {
-                state = "finished";
-                result.put("ok", false);
-                result.put("reason", "stopped_before_first_step");
-            }
-            // Ended after its steps began, with no summary: its controller stopped mid-run, which
-            // is what the Runs list calls it too.
-            if ("no_summary".equals(state) && !steps.isEmpty()) state = "controller_stopped";
             result.put("state", state);
             if (summary != null) {
                 copyScalar(result, summary, "ok");
@@ -736,6 +730,27 @@ public final class RunTimeline {
      * working read "starting · 0 ms · No steps yet" for minutes.
      */
     /** The drafted contract of a plan-only run: goal, ordered subtasks, non-goals, and where it lives. */
+    /**
+     * How a reservation that ended without a summary reads, in the run panel and the Runs list
+     * alike (PR #71 review: they disagreed on gate-only and prepared runs). A prepared run with
+     * no workflow step and a plan on disk is plan_ready; one with any step or preparation record
+     * stopped mid-run; one with neither stopped before its first step.
+     */
+    public static String endedReading(Path runsRoot, String runId, Map<String, Object> reserved) {
+        try {
+            boolean workflowSteps = !stepDirectories(runsRoot, runId).isEmpty();
+            boolean prepared = reserved != null && Boolean.TRUE.equals(reserved.get("prepared"));
+            if (prepared && !workflowSteps
+                    && plan(runsRoot, runId, reserved.get("task_id")) != null) return "plan_ready";
+            if (workflowSteps || !preparationSteps(runsRoot.resolve(runId), runsRoot).isEmpty()) {
+                return "controller_stopped";
+            }
+        } catch (IOException | RuntimeException unreadable) {
+            // Nothing readable on disk is nothing started.
+        }
+        return "stopped_before_first_step";
+    }
+
     private static Map<String, Object> plan(Path runsRoot, String runId, Object taskId) {
         if (!(taskId instanceof String id) || !id.matches("[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}")) return null;
         Path checkout = runsRoot.getParent().getParent();

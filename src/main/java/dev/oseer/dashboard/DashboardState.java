@@ -231,6 +231,7 @@ final class DashboardState {
                                 copyScalar(open, reserved, "task_id");
                                 copyScalar(open, reserved, "reserved_at");
                                 if (controllerAlive(reserved)) open.put("controller_alive", true);
+                                else open.put("ended_reading", RunTimeline.endedReading(runsRoot, directoryName, reserved));
                                 // Prepared with no workflow step folder: the run stopped after its plan.
                                 if (Boolean.TRUE.equals(reserved.get("prepared"))) {
                                     try (var siblings = Files.list(runsRoot)) {
@@ -587,14 +588,14 @@ final class DashboardState {
             // No vendor yet, and the process that reserved the run is alive: model checks,
             // baseline or reproduction gates. Not "no results" (L7).
             else if (Boolean.TRUE.equals(open.get("controller_alive"))) row.put("state", "starting");
-            // Prepared, ended and never summarised: a plan-only run whose result is its plan.
-            else if (Boolean.TRUE.equals(open.get("prepared"))) {
+            // Ended and never summarised: the same reading as the run panel (RunTimeline.endedReading).
+            else if ("plan_ready".equals(open.get("ended_reading"))) {
                 row.put("state", "plan_ready");
                 row.put("ok", true);
             }
-            // Ended after it had dispatched: its controller stopped mid-run, as the run panel says.
-            else if (dispatched.contains(id)) row.put("state", "controller_stopped");
-            // Ended before any summary, plan or dispatch: stopped before its first step, not "— · —".
+            else if ("controller_stopped".equals(open.get("ended_reading")) || dispatched.contains(id)) {
+                row.put("state", "controller_stopped");
+            }
             else {
                 row.put("state", "finished");
                 row.put("ok", false);
