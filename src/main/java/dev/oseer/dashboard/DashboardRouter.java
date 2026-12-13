@@ -578,6 +578,7 @@ final class DashboardRouter {
                     cause.put("stage", "pre-run check");
                     if (row.get("profile") != null) cause.put("profile", row.get("profile"));
                     if (row.get("code") != null) cause.put("code", row.get("code"));
+                    if (row.get("detail") != null) cause.put("detail", row.get("detail"));
                     causes.add(cause);
                 }
             }

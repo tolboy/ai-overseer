@@ -49,6 +49,18 @@ public final class DecisionAdviceTest implements Suite {
         // PR #70 review m2: a failed model check fails the same way again; it is not retried unattended.
         DecisionAdvice broken = DecisionAdvice.recommend(decision(HumanDecision.Kind.FAILURE, "model_check_failed"), Map.of());
         check.that("a failed model check is not a sure retry", !broken.sure());
+        // PR #70 live L8: a stage with no model is named, with what its check said, and is not retried unattended.
+        DecisionAdvice noModel = DecisionAdvice.recommend(decision(HumanDecision.Kind.FAILURE, "model_selection_unavailable"),
+                Map.of("unavailable_role", Map.of("stage", "look", "role", "visual_qa", "code", "no_admissible_model",
+                        "rejected_profiles", Map.of("agy-visual-qa", "model_check_failed"),
+                        "check_codes", Map.of("agy-visual-qa", "check_quota_exhausted"))));
+        check.that("a stage with no model is left to the person", !noModel.sure());
+        check.contains("naming the stage, profile and check", noModel.reason(), "look (agy-visual-qa: check_quota_exhausted)");
+        var causes = RunTimeline.unavailableRoleCauses(Map.of("stage", "look", "code", "no_admissible_model",
+                "rejected_profiles", Map.of("agy-visual-qa", "model_check_failed"),
+                "check_codes", Map.of("agy-visual-qa", "check_quota_exhausted")));
+        check.eq("the run's stop names the refused profile and what its check said",
+                java.util.List.of(Map.of("stage", "look", "profile", "agy-visual-qa", "code", "check_quota_exhausted")), causes);
         check.that("codes match on whole words", !DecisionAdvice.transientStop("antiquotation_failed")
                 && DecisionAdvice.transientStop("infrastructure_failure") && DecisionAdvice.transientStop("rate_limited"));
 

@@ -205,6 +205,10 @@ public final class RunTimeline {
         agreeWithCards(workflow, steps);
         if (Boolean.FALSE.equals(result.get("ok"))) {
             List<Map<String, Object>> causes = stopCauses(steps);
+            // A stage with no model left stops before any step fails: name the stage and the
+            // profiles it refused, with what each check said (live: agy out of quota read only
+            // as model_selection_unavailable).
+            if (causes.isEmpty()) causes = unavailableRoleCauses(summary.get("unavailable_role"));
             if (!causes.isEmpty()) result.put("stop_causes", causes);
         }
 
@@ -303,6 +307,28 @@ public final class RunTimeline {
      * truncated fallback is two causes, and the run's own reason (for example
      * {@code vendor_protocol_failed}) names neither.
      */
+    static List<Map<String, Object>> unavailableRoleCauses(Object gap) {
+        List<Map<String, Object>> causes = new ArrayList<>();
+        if (!(gap instanceof Map<?, ?> role)) return causes;
+        Map<?, ?> checks = role.get("check_codes") instanceof Map<?, ?> m ? m : Map.of();
+        if (role.get("rejected_profiles") instanceof Map<?, ?> rejected && !rejected.isEmpty()) {
+            for (var entry : rejected.entrySet()) {
+                Map<String, Object> cause = new LinkedHashMap<>();
+                cause.put("stage", role.get("stage"));
+                cause.put("profile", String.valueOf(entry.getKey()));
+                Object said = checks.get(entry.getKey());
+                cause.put("code", said != null ? said : entry.getValue());
+                causes.add(cause);
+            }
+        } else if (role.get("code") != null) {
+            Map<String, Object> cause = new LinkedHashMap<>();
+            if (role.get("stage") != null) cause.put("stage", role.get("stage"));
+            cause.put("code", role.get("code"));
+            causes.add(cause);
+        }
+        return causes;
+    }
+
     public static List<Map<String, Object>> stopCauses(List<Map<String, Object>> steps) {
         Map<String, Object> failed = null;
         for (Map<String, Object> step : steps) if ("failed".equals(step.get("status"))) failed = step;
@@ -510,6 +536,9 @@ public final class RunTimeline {
                 if (command.get("diagnostic_duration_ms") instanceof Number retry) millis += retry.longValue();
             }
             if (known) row.put("duration_ms", millis);
+        } else if (report.get("duration_ms") instanceof Number own) {
+            // The browser harness runs no gate commands; it records its own time.
+            row.put("duration_ms", own.longValue());
         }
         if (report.get("violations") instanceof List<?> violations) row.put("scope_violations", violations.size());
         if (report.get("changed_paths") instanceof List<?> changed) row.put("changed_paths", changed.size());

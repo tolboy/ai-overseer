@@ -244,18 +244,26 @@ public final class ConnectionService {
     static Map<String, Object> authSummary(Map<String, Object> status) {
         List<Map<String, Object>> answered = (List<Map<String, Object>>) status.get("answered");
         List<Map<String, Object>> failed = (List<Map<String, Object>>) status.get("failed");
-        Map<String, Object> newest = null;
-        String state = null;
+        Map<String, Object> accepted = null;
         for (Map<String, Object> row : answered)
-            if (newest == null || String.valueOf(row.get("checked_at")).compareTo(String.valueOf(newest.get("checked_at"))) > 0) newest = row;
-        if (newest != null) state = "confirmed_by_model";
-        else {
-            for (Map<String, Object> row : failed)
-                if ("role_api_auth_invalid".equals(row.get("code")) && (newest == null
-                        || String.valueOf(row.get("checked_at")).compareTo(String.valueOf(newest.get("checked_at"))) > 0)) newest = row;
-            if (newest != null) state = "rejected";
+            if (accepted == null || String.valueOf(row.get("checked_at")).compareTo(String.valueOf(accepted.get("checked_at"))) > 0) accepted = row;
+        Map<String, Object> refused = null;
+        for (Map<String, Object> row : failed)
+            if ("role_api_auth_invalid".equals(row.get("code")) && (refused == null
+                    || String.valueOf(row.get("checked_at")).compareTo(String.valueOf(refused.get("checked_at"))) > 0)) refused = row;
+        // The newer answer wins: a key that answered last week and was refused today is refused,
+        // and one refused earlier that answered since is accepted.
+        Map<String, Object> newest;
+        String state;
+        if (accepted == null && refused == null) return null;
+        if (refused == null || (accepted != null
+                && String.valueOf(accepted.get("checked_at")).compareTo(String.valueOf(refused.get("checked_at"))) >= 0)) {
+            newest = accepted;
+            state = "confirmed_by_model";
+        } else {
+            newest = refused;
+            state = "rejected";
         }
-        if (state == null) return null;
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("state", state);
         summary.put("model", newest.get("model"));

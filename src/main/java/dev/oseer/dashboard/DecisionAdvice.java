@@ -48,7 +48,7 @@ public record DecisionAdvice(String option, String reason, String note, boolean 
             case CONTRACT_CHANGE -> new DecisionAdvice("abort",
                     "The run wants to change what was agreed. That is the person's call.", "", false, null);
             case FAILURE -> reviewOnly && !open.isEmpty() && reason.contains("blocking_findings")
-                    ? reviewFindings(open) : failure(decision, reason, open, blocking);
+                    ? reviewFindings(open) : failure(decision, reason, open, blocking, evidence);
         };
         if (advice == null || !options.contains(advice.option())) {
             return new DecisionAdvice(options.isEmpty() ? "" : options.get(0),
@@ -96,10 +96,17 @@ public record DecisionAdvice(String option, String reason, String note, boolean 
     }
 
     private static DecisionAdvice failure(HumanDecision decision, String reason, List<Map<String, Object>> open,
-                                          List<Map<String, Object>> blocking) {
+                                          List<Map<String, Object>> blocking, Map<String, Object> evidence) {
         if (HumanDecision.WRITER_BLOCKED_BY_HOST_DESKTOP.equals(decision.reason())) {
             return new DecisionAdvice(HumanDecision.ADVANCE_TO_GATES,
                     "Only the sandbox's missing desktop stopped the writer, and the checks passed outside it.", "", true, null);
+        }
+        if (reason.contains("model_selection_unavailable") && evidence.get("unavailable_role") instanceof Map<?, ?> gap) {
+            // Name what has no model. A quota that ran out returns in hours, not on a retry now,
+            // so the coordinator does not spend the planner again on it.
+            String named = describeGap(gap);
+            return new DecisionAdvice("retry", "No model is available for " + named
+                    + ". Retry once it is back, or pick another profile for that stage.", "", false, null);
         }
         if (transientStop(reason)) {
             return new DecisionAdvice("retry", "The stop looks temporary (" + decision.reason() + "); trying again.", "", true, null);
@@ -132,6 +139,20 @@ public record DecisionAdvice(String option, String reason, String note, boolean 
         }
         return new DecisionAdvice("abort", "The run failed for a reason the coordinator cannot judge (" + decision.reason() + ").",
                 "", false, null);
+    }
+
+    static String describeGap(Map<?, ?> gap) {
+        StringBuilder text = new StringBuilder("stage ").append(gap.get("stage"));
+        Map<?, ?> checks = gap.get("check_codes") instanceof Map<?, ?> m ? m : Map.of();
+        if (gap.get("rejected_profiles") instanceof Map<?, ?> rejected && !rejected.isEmpty()) {
+            List<String> parts = new ArrayList<>();
+            for (var entry : rejected.entrySet()) {
+                Object said = checks.get(entry.getKey());
+                parts.add(entry.getKey() + ": " + (said != null ? said : entry.getValue()));
+            }
+            text.append(" (").append(String.join(", ", parts)).append(")");
+        }
+        return text.toString();
     }
 
     private static String fixNote(List<Map<String, Object>> findings) {

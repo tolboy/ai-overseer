@@ -122,6 +122,9 @@ public final class VisualQaRunner {
         EvidenceLedger ledger = new EvidenceLedger(loaded.root(), runId, home);
         Map<String, Object> report = new LinkedHashMap<>();
         report.put("schema_version", 1L);
+        // When the harness began, so finish() can record how long it took: without it every run
+        // with a browser stage showed its total time as "(incomplete)".
+        report.put("started_nanos_internal", System.nanoTime());
         report.put("task_id", loaded.resolved().id());
         report.put("run_id", runId);
         TaskSpec.VisualQa visual = loaded.resolved().visualQa();
@@ -255,6 +258,9 @@ public final class VisualQaRunner {
         report.put("ok", ok);
         report.put("code", code);
         report.put("finished_at", Instant.now().toString());
+        if (report.remove("started_nanos_internal") instanceof Long started) {
+            report.put("duration_ms", Math.max(0, (System.nanoTime() - started) / 1_000_000L));
+        }
         Path path = ledger.writeReport("visual-qa", report);
         ledger.append("visual_qa", Map.of("ok", ok, "code", code, "report", path.toString()));
         ledger.recordCorpusVisibility(report);

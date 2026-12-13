@@ -126,7 +126,8 @@ public interface RunReadiness {
     }
 
     private static String checkId(Profile profile) {
-        return profile.name() + "@" + profile.effort();
+        // No "@null" in what a person reads when the profile sets no effort.
+        return profile.effort() == null || profile.effort().isBlank() ? profile.name() : profile.name() + "@" + profile.effort();
     }
 
     /**

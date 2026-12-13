@@ -15,7 +15,7 @@ final class ModelRoutingPlan {
                             Workflow workflow,RoleRunner roles,RunOverride overlay,RunReadiness readiness,
                             Consumer<String> progress,String previousRun)throws Exception {
         var targets=new ArrayList<TaskRouting.Target>();var checks=new LinkedHashMap<String,Object>();
-        var checked=new HashMap<String,Boolean>();var fixedVendors=new LinkedHashSet<String>(task.priorWriters());var fixedProfiles=new LinkedHashSet<String>();
+        var checked=new HashMap<String,Boolean>();var checkCodes=new HashMap<String,String>();var fixedVendors=new LinkedHashSet<String>(task.priorWriters());var fixedProfiles=new LinkedHashSet<String>();
         if(previousRun!=null){
             var prior=Json.parseObject(Files.readString(root.resolve(".oseer/runs").resolve(previousRun).resolve("task-run.json")));
             if(prior.get("writer_vendors") instanceof List<?> vendors)for(Object vendor:vendors)if(vendor instanceof String text)fixedVendors.add(text);
@@ -32,7 +32,7 @@ final class ModelRoutingPlan {
         for(var stage:stages){
             boolean pinned=fixed(stage,roles,overlay);
             var configured=roles.peek(root,user,stage.name(),stage.role(),RoleResolver.Writers.NONE,workflow.rotationPositionOf(stage));
-            var rejected=new LinkedHashMap<String,String>();var pool=new ArrayList<Profile>();
+            var rejected=new LinkedHashMap<String,String>();var rejectedChecks=new LinkedHashMap<String,String>();var pool=new ArrayList<Profile>();
             if(pinned){if(configured!=null)pool.add(configured);}
             else for(var c:roles.routingCandidates(user,stage.name(),stage.role(),fixedWriters)){
                 if(c.eligible())pool.add(user.profiles().get(c.profile()));else rejected.put(c.profile(),c.rejected());
@@ -58,17 +58,32 @@ final class ModelRoutingPlan {
                     catch(InterruptedException cancelled){Thread.currentThread().interrupt();throw cancelled;}
                     catch(Exception unavailable){answer=Map.of("ok",false,"code","model_check_unavailable");}
                     checked.put(identity,Boolean.TRUE.equals(answer.get("ok")));
-                    checks.put(p.name(),Map.of("ok",Boolean.TRUE.equals(answer.get("ok")),"code",
-                            "check_disabled_by_user".equals(answer.get("code"))?"not_checked":
-                            Boolean.TRUE.equals(answer.get("ok"))?"available":"model_check_failed"));
+                    Map<String,Object> row=new LinkedHashMap<>();
+                    row.put("ok",Boolean.TRUE.equals(answer.get("ok")));
+                    row.put("code","check_disabled_by_user".equals(answer.get("code"))?"not_checked":
+                            Boolean.TRUE.equals(answer.get("ok"))?"available":"model_check_failed");
+                    // What the check itself said (check_quota_exhausted, check_auth_required, ...):
+                    // "model_check_failed" alone left the stop without a cause a person can act on.
+                    String said=failedCheckCode(answer);
+                    if(said!=null)row.put("check_code",said);
+                    checks.put(p.name(),row);
+                    if(said!=null)checkCodes.put(identity,said);
                 }
                 if(Boolean.FALSE.equals(checked.get(identity))){
-                    rejected.put(p.name(),"model_check_failed");if(!pinned)roles.excludeForRouting(p.name());continue;
+                    rejected.put(p.name(),"model_check_failed");
+                    if(checkCodes.get(identity)!=null)rejectedChecks.put(p.name(),checkCodes.get(identity));
+                    if(!pinned)roles.excludeForRouting(p.name());continue;
                 }
                 eligible.add(p);
             }
-            if(eligible.isEmpty())return new Prepared(targets,checks,Map.of("stage",stage.name(),"role",stage.role(),
-                    "code",pinned?"pinned_model_unavailable":"no_admissible_model","rejected_profiles",rejected));
+            if(eligible.isEmpty()){
+                Map<String,Object> gap=new LinkedHashMap<>();
+                gap.put("stage",stage.name());gap.put("role",stage.role());
+                gap.put("code",pinned?"pinned_model_unavailable":"no_admissible_model");
+                gap.put("rejected_profiles",rejected);
+                if(!rejectedChecks.isEmpty())gap.put("check_codes",new LinkedHashMap<>(rejectedChecks));
+                return new Prepared(targets,checks,gap);
+            }
             var role=user.policy().roles().get(stage.role());
             if(!pinned && role.fallbackStandby())
                 eligible.sort(Comparator.comparing(p->role.standby(p.name())));
@@ -120,5 +135,14 @@ final class ModelRoutingPlan {
     }
     private static boolean fixed(Workflow.Stage stage,RoleRunner roles,RunOverride overlay){
         return roles.pinnedForRouting(stage.name(),stage.role()) || overlay.toMap().get("host") instanceof Map<?,?> hosts&&hosts.containsKey(stage.name());
+    }
+
+    /** The first failing result's own code in a readiness answer, or its top-level code. */
+    static String failedCheckCode(Map<String,Object> answer){
+        if(answer==null||Boolean.TRUE.equals(answer.get("ok")))return null;
+        if(answer.get("results") instanceof List<?> results)
+            for(Object raw:results)
+                if(raw instanceof Map<?,?> row&&!Boolean.TRUE.equals(row.get("ok"))&&row.get("code") instanceof String code&&!code.isBlank())return code;
+        return answer.get("code") instanceof String code&&!code.isBlank()?code:null;
     }
 }
