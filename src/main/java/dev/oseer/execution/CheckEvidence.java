@@ -68,6 +68,9 @@ public final class CheckEvidence {
      * {@code partial} when some answered and some failed, {@code failed}, or {@code unchecked}.
      * Per model and account the newest current receipt wins.
      */
+    private static final java.util.Set<String> AUTH_CODES = java.util.Set.of(
+            "check_auth_required", "role_api_auth_invalid", "role_auth_required");
+
     public static Map<String, Object> status(List<Profile> profiles, List<DecisionProfile> classifiers,
                                              Map<String, Map<String, Object>> evidence) {
         Map<String, Map<String, Object>> latest = new TreeMap<>();
@@ -79,6 +82,20 @@ public final class CheckEvidence {
         }
         for (DecisionProfile classifier : classifiers)
             consider(latest, key(classifier.connection(), classifier.model()), classifier.model(), classifier.connection(), evidence.get(classifier.name()));
+        // Sign-in belongs to the account, not to one model: a newer answer on the same account
+        // settles an older "sign in" failure of another of its models. A Ping stops at the first
+        // profile that answers, so without this the Anthropic card kept a November
+        // check_auth_required next to a fresh pong (PR #70 live review M2).
+        Map<String, String> newestAnswer = new java.util.HashMap<>();
+        for (var row : latest.values()) {
+            if (!Boolean.TRUE.equals(row.get("ok"))) continue;
+            String account = String.valueOf(row.get("account")), at = String.valueOf(row.get("checked_at"));
+            if (at.compareTo(newestAnswer.getOrDefault(account, "")) > 0) newestAnswer.put(account, at);
+        }
+        latest.values().removeIf(row -> !Boolean.TRUE.equals(row.get("ok"))
+                && AUTH_CODES.contains(String.valueOf(row.get("code")))
+                && String.valueOf(row.get("checked_at")).compareTo(
+                        newestAnswer.getOrDefault(String.valueOf(row.get("account")), "")) < 0);
         var answered = new ArrayList<Map<String, Object>>();
         var failed = new ArrayList<Map<String, Object>>();
         String checkedAt = null;

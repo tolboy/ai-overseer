@@ -111,6 +111,13 @@ public record DecisionAdvice(String option, String reason, String note, boolean 
         if (transientStop(reason)) {
             return new DecisionAdvice("retry", "The stop looks temporary (" + decision.reason() + "); trying again.", "", true, null);
         }
+        // The vendor answered with something nobody could use. The run's Next step offers a
+        // retry for exactly this; the advice agrees, but does not answer it unattended, since
+        // the same model may fail the same way (PR #70 live review M8).
+        if (reason.equals("vendor_protocol_failed") || reason.equals("vendor_call_failed")) {
+            return new DecisionAdvice("retry", "The vendor's answer could not be used (" + decision.reason()
+                    + "). Retrying may work; if it fails again, pick another profile for that stage.", "", false, null);
+        }
         if (reason.contains("blocking_findings")) {
             List<String> gaps = new ArrayList<>();
             boolean product = false;

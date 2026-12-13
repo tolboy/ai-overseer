@@ -109,8 +109,14 @@ public final class CliAutoSetup {
             if (VendorSettingsService.onPath(client, environment) == null) continue;
             Map<String, Object> previous = status.get(client);
             boolean ours = previous != null && previous.get("profiles") instanceof List<?> list && !list.isEmpty();
-            if (used.contains(client) && !ours) continue;
-            if (previous != null && only == null && !due(previous) && !newTemplate(client, previous)) continue;
+            // A person's own profile for this CLI is left alone, but it no longer hides the
+            // starters that are missing: a logged-in Claude Code with a customised claude-review
+            // never got claude-implement or claude-plan-review (PR #70 live review M1).
+            // setUp installs only missing files and probes only what it installed.
+            if (used.contains(client) && !ours && !missingStarter(client)) continue;
+            boolean startersMissing = used.contains(client) && !ours && missingStarter(client);
+            if (previous != null && only == null && !due(previous) && !newTemplate(client, previous)
+                    && !startersMissing) continue;
             Map<String, Object> row = setUp(client, previous);
             status.put(client, row);
             changed = true;
@@ -151,6 +157,13 @@ public final class CliAutoSetup {
     private boolean newTemplate(String client, Map<String, Object> previous) {
         if (!"ready".equals(String.valueOf(previous.get("state")))) return false;
         if (!(previous.get("profiles") instanceof List<?> ours) || ours.isEmpty()) return false;
+        for (String name : UserSetup.profileTemplatesFor(client)) {
+            if (!Files.exists(home.resolve("profiles").resolve(name + ".yaml"))) return true;
+        }
+        return false;
+    }
+
+    private boolean missingStarter(String client) {
         for (String name : UserSetup.profileTemplatesFor(client)) {
             if (!Files.exists(home.resolve("profiles").resolve(name + ".yaml"))) return true;
         }

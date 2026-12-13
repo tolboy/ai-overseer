@@ -382,9 +382,14 @@ final class PipelineBoardUi {
             const jp=(j.project||'').replace(/[\\\\/]+$/,'');const other=cur&&jp&&norm(jp)!==cur;
             row.append(el('b',null,j.label||j.id));if(j.run_id&&j.run_id!==j.label){const rid=el('span','b-cap b-runid',j.run_id);rid.title='Run '+j.run_id;row.append(rid)}if(other){const base=jp.split(/[\\\\/]/).pop();const pb=el('span','b-badge',base);pb.title=j.project;row.append(pb)}if(j.elapsed_ms!=null){const live=st.cls==='running'?Date.now()-state.jobsAt:0;row.append(el('span','b-cap',ago(j.elapsed_ms+live)))}
             const o=el('button','b-link',st.cls==='waiting'?'Decide':'Open');o.type='button';o.addEventListener('click',()=>{if(window.overseerOpenRun&&j.run_id)window.overseerOpenRun(j.run_id,j.id)});row.append(o);
+            if(st.cls==='running')row.append(stopButton(j));
             if(j.advance_to_gates)row.append(gatesButton(j));box.append(row)}
             if(rest.length){const more=el('button','b-link',state.showAllJobs?'Only this project':'Show '+rest.length+' from other projects');more.type='button';
             more.addEventListener('click',()=>{state.showAllJobs=!state.showAllJobs;drawJobs(state.jobs,true)});box.append(more)}}
+            // A running job can be stopped from where it is listed, not only from More › Advanced.
+            function stopButton(j){const b=el('button','b-link','Stop');b.type='button';b.title='Stop this run. Work it already did stays in its worktree.';
+            b.addEventListener('click',async()=>{if(!confirm('Stop '+(j.label||j.id)+'?'))return;b.disabled=true;
+            try{await api('/api/launch/cancel',{job:j.id});status('Stopping '+(j.label||j.id)+'.');fetchJobsOnce()}catch(e){status(e.message,true);b.disabled=false}});return b}
             function gatesButton(j){const b=el('button','b-gates','Keep code, run gates');b.type='button';
             b.title='The writer stopped only on tests that need the host desktop (screen capture), which the baseline passed. Keep its code and go straight to the machine gates and reviews, without running the writer again.';
             b.addEventListener('click',async()=>{if(!window.confirm('Keep the code the writer left and run the gates and reviews for '+j.run_id+'? Reviews can pay vendors.'))return;

@@ -29,6 +29,10 @@ public final class OverviewKpiUiTest implements Suite {
             page = Messages.render(new String(in.readAllBytes(), StandardCharsets.UTF_8), "en");
         }
         check.contains("the KPI block is marked for extraction", shell, "/*kpi:start*/");
+        // PR #70 live M4: a review that failed with no findings is a stop, not "Review done · no findings".
+        check.contains("a failed review is not shown as done", shell, "&&(d.ok===true||nFindings>0)");
+        // Durations use the UI language's decimal separator.
+        check.that("no hardcoded decimal comma", !shell.contains("replace('.',',')"));
         // L25: a detached run exits at its gate; the question is still open and the dashboard
         // answers it. "closed" next to a Resume button read as the opposite.
         check.that("a pending decision is never called closed", !page.contains("no longer waiting"));

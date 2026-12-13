@@ -23,7 +23,7 @@ public final class RoleFailoverPolicy {
     private static final Duration MAX_RATE_LIMIT_PAUSE = Duration.ofMinutes(15);
     private static final Set<String> TRANSIENT_API_FAILURES = Set.of(
             "role_api_network_error", "role_api_timeout", "role_api_rate_limited",
-            "role_api_provider_error", "role_api_output_truncated");
+            "role_api_provider_error", "role_api_output_truncated", "role_api_context_exceeded");
 
     /**
      * {@code alreadyReviewed} holds the reviewer profiles that already read this candidate. A
@@ -274,7 +274,7 @@ public final class RoleFailoverPolicy {
         return switch (code) {
             case "role_command_failed", "role_local_endpoint_unreachable",
                     "role_local_http_error", "role_api_network_error",
-                    "role_api_provider_error", "role_api_rate_limited" -> "vendor_call_failed";
+                    "role_api_provider_error", "role_api_rate_limited", "role_api_context_exceeded" -> "vendor_call_failed";
             case "role_timeout", "role_api_timeout" -> "role_timeout";
             case "role_stalled" -> "role_stalled";
             case "role_artifact_unparseable", "role_artifact_incomplete",

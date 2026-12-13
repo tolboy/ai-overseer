@@ -556,9 +556,21 @@ public final class ApiExecutor implements RoleExecutor {
             return "role_api_rate_limited";
         }
         if (effective == 403) return "role_api_access_denied";
+        // A prompt longer than the model's window is not an unsupported parameter: another
+        // model with a larger window can take the same call (PR #70 live review m1).
+        if ((effective == 400 || effective == 413 || effective == 422) && contextOverflow(diagnostic)) {
+            return "role_api_context_exceeded";
+        }
         if (effective == 400 || effective == 404 || effective == 422) return "role_api_model_or_parameter_unsupported";
         if (effective >= 500) return "role_api_provider_error";
         return "role_api_protocol_error";
+    }
+
+    static boolean contextOverflow(String diagnostic) {
+        return diagnostic.contains("context length") || diagnostic.contains("context_length")
+                || diagnostic.contains("context window") || diagnostic.contains("maximum context")
+                || diagnostic.contains("too many tokens") || diagnostic.contains("prompt is too long")
+                || diagnostic.contains("input is too long");
     }
 
     static void recordReceipt(Connection connection, Map<String, Object> envelope,

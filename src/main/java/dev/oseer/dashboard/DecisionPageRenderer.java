@@ -158,7 +158,9 @@ final class DecisionPageRenderer {
                     .append("<textarea name=note rows=3>")
                     .append(advice != null && advice.sure() && !advice.note().isEmpty() ? escape(advice.note()) : "")
                     .append("</textarea></label>");
-            if (decision.options().contains("waive")) {
+            // "Accept gap" clears only a contract_gap finding; with none open it could only fail.
+            boolean waivable = decision.options().contains("waive") && !gaps.isEmpty();
+            if (waivable) {
                 // One open gap is the one to accept: the person should not have to copy its id.
                 html.append("<label>{{t:decision.finding_id_for_accept_gap}}<input name=finding autocomplete=off");
                 if (gaps.size() == 1) html.append(" value='").append(escape(gaps.get(0))).append("'");
@@ -172,6 +174,7 @@ final class DecisionPageRenderer {
             }
             html.append("<div class=buttons>");
             for (String option : decision.options()) {
+                if ("waive".equals(option) && !waivable) continue;
                 html.append("<button name=choice value='").append(escape(option)).append("' class='")
                         .append((advice != null ? option.equals(advice.option()) : "accept".equals(option)) ? "primary" : "").append("'>")
                         .append(escape(label(option))).append("<small>").append(escape(hint(option)))

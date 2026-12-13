@@ -49,6 +49,21 @@ public final class ApiResilienceTest implements Suite {
         failureEvidenceIsSafe(check);
         unknownCostIsNeverZero(check);
         relayNeverDuplicatesEdits(check);
+        contextAndGatewayCodes(check);
+    }
+
+    /** PR #70 live review m1: a context overflow has its own code, and a 504 is asked again in checks. */
+    private static void contextAndGatewayCodes(Check check) {
+        check.eq("a context overflow is not an unsupported parameter", "role_api_context_exceeded",
+                ApiExecutor.errorCode(400, Map.of("error", Map.of("message",
+                        "This model's maximum context length is 131072 tokens. However, you requested 150000 tokens"))));
+        check.eq("another 400 still is", "role_api_model_or_parameter_unsupported",
+                ApiExecutor.errorCode(400, Map.of("error", Map.of("message", "unknown parameter: foo"))));
+        var headers = java.net.http.HttpHeaders.of(Map.of(), (a, b) -> true);
+        check.that("a 504 is resent in an availability check",
+                ApiRetry.resendPause(ApiRetry.Policy.CHECK, new ApiExecutor.HttpReply(504, headers, ""), 1) != null);
+        check.that("but a role call is never resent",
+                ApiRetry.resendPause(ApiRetry.Policy.NOT_SENT_ONLY, new ApiExecutor.HttpReply(504, headers, ""), 1) == null);
     }
 
     // ---------------------------------------------------------------- 429 and 502

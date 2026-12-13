@@ -61,6 +61,9 @@ public final class DecisionAdviceTest implements Suite {
                 "check_codes", Map.of("agy-visual-qa", "check_quota_exhausted")));
         check.eq("the run's stop names the refused profile and what its check said",
                 java.util.List.of(Map.of("stage", "look", "profile", "agy-visual-qa", "code", "check_quota_exhausted")), causes);
+        DecisionAdvice protocol = DecisionAdvice.recommend(decision(HumanDecision.Kind.FAILURE, "vendor_protocol_failed"), Map.of());
+        check.eq("an unusable vendor answer advises retry, like the run's next step", "retry", protocol.option());
+        check.that("but not unattended", !protocol.sure());
         check.that("codes match on whole words", !DecisionAdvice.transientStop("antiquotation_failed")
                 && DecisionAdvice.transientStop("infrastructure_failure") && DecisionAdvice.transientStop("rate_limited"));
 

@@ -111,6 +111,7 @@ final class RunFailurePolicy {
             Map.entry("role_api_provider_error", "vendor_call_failed"),
             Map.entry("role_api_protocol_error", "vendor_call_failed"),
             Map.entry("role_api_model_or_parameter_unsupported", "vendor_call_failed"),
+            Map.entry("role_api_context_exceeded", "vendor_call_failed"),
             Map.entry("role_api_rate_limited", "rate_limited"),
             Map.entry("role_api_credits_exhausted", "quota_exhausted"),
             Map.entry("role_api_budget_exhausted", "quota_exhausted"),

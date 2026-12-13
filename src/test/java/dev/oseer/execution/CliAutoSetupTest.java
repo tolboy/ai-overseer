@@ -23,6 +23,7 @@ public final class CliAutoSetupTest implements Suite {
     @Override public void run(Check check) throws Exception {
         promptRefresh(check);
         reviewFindings(check);
+        customisedProfileKeepsStartersComing(check);
         Path home = Files.createTempDirectory("oseer-cli-setup-");
         new UserSetup().run(home);
         // The starter roster, plus an API reviewer for Anthropic models, as the operator had.
@@ -246,6 +247,54 @@ public final class CliAutoSetupTest implements Suite {
         List<String> reviewers = UserConfig.load(home).policy().roles().get("reviewer").profiles();
         check.that("the OpenRouter route gives way to the CLI", !reviewers.contains("openrouter-opus") && reviewers.contains("claude-review"));
         check.that("but a person's custom route stays", reviewers.contains("local-opus"));
+    }
+
+    /**
+     * PR #70 live review M1: a person's own Claude profile no longer hides the starters that
+     * are missing. Their profile is left as they wrote it; only the missing files are added.
+     */
+    private static void customisedProfileKeepsStartersComing(Check check) throws Exception {
+        Path home = Files.createTempDirectory("oseer-cli-custom-");
+        new UserSetup().run(home);
+        Path review = home.resolve("profiles/claude-review.yaml");
+        String mine = Files.readString(review).replace("wall_clock_minutes:", "wall_clock_minutes: 9 #") ;
+        Files.writeString(review, mine.equals(Files.readString(review)) ? mine + "\n# my own reviewer\n" : mine);
+        String customised = Files.readString(review);
+        Files.deleteIfExists(home.resolve("profiles/claude-implement.yaml"));
+        Files.deleteIfExists(home.resolve("profiles/claude-plan-review.yaml"));
+        Path bin = Files.createTempDirectory("oseer-cli-custom-bin-");
+        Files.writeString(bin.resolve("claude.cmd"), "@echo off\n");
+        Path unix = bin.resolve("claude");
+        Files.writeString(unix, "#!/bin/sh\n");
+        unix.toFile().setExecutable(true);
+        Function<String, String> environment = name -> switch (name) {
+            case "PATH", "Path" -> bin.toString();
+            case "PATHEXT" -> ".CMD";
+            default -> null;
+        };
+        new CliAutoSetup(home, environment, (profile, where) -> new ProbeOk().get()).run(null);
+        check.that("a missing Claude starter is added beside a person's own Claude profile",
+                Files.exists(home.resolve("profiles/claude-implement.yaml")));
+        check.eq("and the person's profile is left as they wrote it", customised, Files.readString(review));
+
+        // PR #70 live review M2: a newer answer on the same account settles an older sign-in failure.
+        String base = Files.readString(home.resolve("profiles/claude-implement.yaml")).replaceAll("(?m)^model:.*\\R", "");
+        var profiles = List.of(
+                dev.oseer.config.Profile.parse(base.replaceFirst("(?m)^profile: .*$", "profile: claude-review") + "\nmodel: claude-a\n", "a.yaml"),
+                dev.oseer.config.Profile.parse(base.replaceFirst("(?m)^profile: .*$", "profile: claude-implement") + "\nmodel: claude-b\n", "b.yaml"));
+        Map<String, Map<String, Object>> receipts = new java.util.HashMap<>();
+        receipts.put("claude-implement", Map.of("ok", false, "code", "check_auth_required",
+                "checked_at", "2026-11-03T10:00:00Z", "profile", "claude-implement"));
+        receipts.put("claude-review", Map.of("ok", true, "code", "pong",
+                "checked_at", "2026-12-13T06:16:00Z", "profile", "claude-review"));
+        {
+            check.eq("an older sign-in failure no longer makes the card partial", "answered",
+                    CheckEvidence.status(profiles, List.of(), receipts).get("state"));
+            receipts.put("claude-implement", Map.of("ok", false, "code", "check_auth_required",
+                    "checked_at", "2026-12-14T10:00:00Z", "profile", "claude-implement"));
+            check.eq("but a newer one still does", "partial",
+                    CheckEvidence.status(profiles, List.of(), receipts).get("state"));
+        }
     }
 
     private static final class ProbeOk {
