@@ -27,9 +27,11 @@ run for a person before any writer is paid.
    Style and preference are not findings.
 4. **Ask only for browser scenarios the harness can run.** A scenario is
    `WxH: <step> -> <step>`; a step is `testid=`/`css=`/`role=`/`text=` with
-   `visible`, `hidden`, `click` or `focused`, or `press=KEY`, `wait N`,
-   `wait-for=MATCHER`, `no-console-errors`. There is no text-equals, count or
-   class step: a state is checked through a selector (`css=#lamp-yellow.on visible`),
+   `visible`, `hidden`, `click`, `focused` or `style=PROPERTY:VALUE` (the
+   element's computed CSS, e.g. `css=#lamp-red.on style=background-color:#e53935`),
+   or `press=KEY`, `wait N`, `wait-for=MATCHER`, `no-console-errors`. There is no
+   text-equals, count or class step: a state is checked through a selector
+   (`css=#lamp-yellow.on visible`), a painted colour or opacity through `style=`,
    and what only a person can judge over time goes to the look stage through a
    `wait N` screenshot. A suggestion outside this grammar makes the redraft
    unrunnable and stops the run, so never write one.

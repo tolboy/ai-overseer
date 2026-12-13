@@ -32,7 +32,8 @@ Browser scenarios the harness asserts, after you and before a human
 Those two lists are what Overseer itself runs, and the second one is not
 a plan — a headless browser runs it at the named viewports. The grammar is
 `testid=` / `css=` / `role=` / `text=` with `visible`, `hidden`, `click`,
-`click@x,y` or `focused`, plus `press=KEY` (Escape, Enter, Tab, Space, an arrow,
+`click@x,y`, `focused` or `style=PROPERTY:VALUE` (the element's computed CSS, such as
+its painted colour), plus `press=KEY` (Escape, Enter, Tab, Space, an arrow,
 or one character; a matcher before it focuses that element first) and
 `wait` / `wait-for`. The browser fails the run when an assertion does not hold. So "no command verifies"
 this change" is a finding only when **neither** list covers it. A live review once

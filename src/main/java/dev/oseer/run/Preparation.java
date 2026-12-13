@@ -491,7 +491,9 @@ public final class Preparation {
                         finding.put("expected", "every scenario is one string 'WxH: <step> -> <step>', e.g. "
                                 + "'800x600: testid=next click -> css=#lamp-yellow.on visible'. A step is testid=, css=, "
                                 + "role= or text= followed by visible, hidden, click, click@FX,FY (fractions of the "
-                                + "element's box) or focused; or press=KEY; wait N; wait-for=MATCHER; no-console-errors. "
+                                + "element's box), focused or style=PROPERTY:VALUE (computed CSS, e.g. "
+                                + "'css=#lamp-red.on style=background-color:#e53935'); or press=KEY; wait N; "
+                                + "wait-for=MATCHER; no-console-errors. "
                                 + "Every scenario needs a testid=, css= or role= step; text= alone names a control only "
                                 + "by its copy. No text-equals, count or class step exists: check a state through a selector");
                         finding.put("actual", unrunnable);

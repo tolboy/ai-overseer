@@ -60,9 +60,14 @@ public final class UserSetup {
             "prompts/planner.md", Set.of(
                     "aa6421abd37936c6f48fc14746d01a154c7d78dbf6b1382fd205722e737f0979",
                     "cee20268bb510defacb38ad23e5bd6cfa1282d7cb43bb2a0cb8b48811943cc18",
-                    "a7bd1ed23148cb2cafe2ebc5258b7a1920bc8e88e9631d20f73522cf0ed44bd5"),
+                    "a7bd1ed23148cb2cafe2ebc5258b7a1920bc8e88e9631d20f73522cf0ed44bd5",
+                    "28339cf84445191716e8f7dccf454eb61d58caff6fa0bd7144f3c8e5265ee704"),
             "prompts/plan-reviewer.md", Set.of(
-                    "3169e5400c403765d605ec8558535427dacfd7c5f4d12d20edf2ce4e00b54afb"));
+                    "3169e5400c403765d605ec8558535427dacfd7c5f4d12d20edf2ce4e00b54afb",
+                    "9a68e95dc881063f1c619cbdab45839a167777a05041491af3abf8228e17fa11"),
+            // Before the browser grammar gained `style=PROPERTY:VALUE`.
+            "prompts/reviewer.md", Set.of(
+                    "ee15b28d361ca27d16360676d7e0cdf0553b156d1683bba2fda9c076436a5e27"));
 
     /** Whether {@code sha256} is a text an earlier release shipped as {@code filename}. */
     public static boolean shippedBefore(String filename, String sha256) {
