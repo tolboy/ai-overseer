@@ -33,6 +33,23 @@ public final class OverviewKpiUiTest implements Suite {
         check.contains("a failed review is not shown as done", shell, "&&(d.ok===true||nFindings>0)");
         // Durations use the UI language's decimal separator.
         check.that("no hardcoded decimal comma", !shell.contains("replace('.',',')"));
+        check.contains("codes are shown in words with the code beside them", shell, "window.oseerCodeText=window.oseerCodeText||");
+        check.that("and rendered in the page language", !shell.contains("{{t:code."));
+        check.that("Build this plan asks on the page, not in a browser dialog", !shell.contains("window.confirm('Build"));
+        check.contains("with the cast listed", shell, "run-detail-plan-confirm");
+        check.contains("a started run is listed while its pre-run checks run", shell, "window.oseerStartingRuns||{}");
+        check.contains("the decision page opens beside the dashboard", page, "form.target='_blank'");
+        check.that("every Open decision form is the one that opens a new tab",
+                !page.contains("const form=document.createElement('form');form.method='post';form.action='/decide/'+encodeURIComponent(d.run_id)"));
+        check.contains("the build question reads Trust once", shell, "const trusted=trust.checked;");
+        check.contains("and draws only into the panel that asked", shell, "if(generation!==detailGeneration||forRun!==detailRun)return;");
+        check.contains("and warns about profiles whose last check failed", shell, "for(const w of pv.check_warnings||[])confirmBox.append(");
+        check.that("a changed plan is warned about on the page", !shell.contains("confirm('The task file is no longer"));
+        check.contains("a running run can be stopped from its panel", shell, "window.oseerStopJob(job,d.run_id)");
+        check.contains("opening a run clears the previous run's title and findings", shell,
+                "el('run-detail-title').textContent=id;");
+        check.contains("the every-column runs table shows codes in words", page, "codeText(r.reason)");
+        check.contains("advice rewrites only codes the dictionary knows", page, "window.oseerCodeKnown(c)");
         // L25: a detached run exits at its gate; the question is still open and the dashboard
         // answers it. "closed" next to a Resume button read as the opposite.
         check.that("a pending decision is never called closed", !page.contains("no longer waiting"));

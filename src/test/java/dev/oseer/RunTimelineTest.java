@@ -243,8 +243,19 @@ public final class RunTimelineTest implements Suite {
                 RunTimeline.read(root, starting).get("state"));
         Files.writeString(runs.resolve(starting + "/run.json"), Json.write(Map.of("run_id", starting, "task_id", "demo",
                 "controller_pid", -1L)));
-        check.eq("a reservation whose process is gone still has no results", "no_summary",
-                RunTimeline.read(root, starting).get("state"));
+        // PR #71 review: stopped before its first step is said so, not "no results" with Stop offered forever.
+        Map<String, Object> gone = RunTimeline.read(root, starting);
+        check.eq("a reservation whose process is gone, with no step, has ended", "finished", gone.get("state"));
+        check.eq("as a stop before its first step", "stopped_before_first_step", gone.get("reason"));
+        check.eq("which is not a success", false, gone.get("ok"));
+        // PR #71 review: one reading for the run panel and the Runs list.
+        check.eq("nothing on disk reads as stopped before its first step", "stopped_before_first_step",
+                RunTimeline.endedReading(runs, starting, Map.of("controller_pid", -1L)));
+        Files.createDirectories(runs.resolve(starting + "--gates-0"));
+        check.eq("a gate folder alone means the run had started", "controller_stopped",
+                RunTimeline.endedReading(runs, starting, Map.of("controller_pid", -1L)));
+        check.eq("and the panel agrees", "controller_stopped", RunTimeline.read(root, starting).get("state"));
+        Files.delete(runs.resolve(starting + "--gates-0"));
         Files.writeString(runs.resolve(starting + "/run.json"), Json.write(Map.of("run_id", starting, "task_id", "demo",
                 "controller_pid", self.pid(), "controller_started_at", self.info().startInstant().orElseThrow().toString())));
         // Between stages: the implementer finished, gates are running, no view is live.

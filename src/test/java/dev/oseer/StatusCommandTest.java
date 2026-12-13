@@ -575,7 +575,8 @@ public final class StatusCommandTest implements Suite {
         check.eq("and says it timed out", "wait_timeout", timeout.report().get("code"));
         var settled = dev.oseer.cli.ActiveRuns.waitFor(project, new String[] {"wait", "run-dead"});
         check.eq("wait on a run whose controller died returns at once", 0, settled.exit());
-        check.eq("with the state it ended in", "no_summary", settled.report().get("state"));
+        // A controller that died before its first step has ended, and says why (PR #71 review).
+        check.eq("with the state it ended in", "finished", settled.report().get("state"));
         var diedMidGate = dev.oseer.cli.ActiveRuns.waitFor(project,
                 new String[] {"wait", "--timeout-minutes", "0", "run-gate"});
         check.eq("wait on a run whose controller died mid-gate returns at once", 0, diedMidGate.exit());

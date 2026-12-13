@@ -128,6 +128,17 @@ final class DecisionPageRenderer {
         }
     }
 
+    /**
+     * The options a person is offered, everywhere a decision is shown (decision page, dashboard
+     * cards, Advanced Launch): "Accept gap" only while a contract_gap is open, since with none it
+     * could only be refused.
+     */
+    static List<Object> offeredOptions(List<?> options, Map<String, Object> summary) {
+        List<Object> offered = new java.util.ArrayList<>(options == null ? List.of() : options);
+        if (offered.contains("waive") && gapIds(summary == null ? Map.of() : summary).isEmpty()) offered.remove("waive");
+        return offered;
+    }
+
     /** Ids of the open contract-gap findings: the only ones "Accept gap" can clear. */
     static List<String> gapIds(Map<String, Object> summary) {
         List<String> ids = new java.util.ArrayList<>();

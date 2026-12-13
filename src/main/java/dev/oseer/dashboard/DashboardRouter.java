@@ -498,7 +498,10 @@ final class DashboardRouter {
         String job = HttpResponses.parseQuery(exchange.getRequestURI().getRawQuery()).get("job");
         if (job != null && !job.isBlank()) {
             RunLauncher runs = launcherSupplier.get();
-            return runs == null ? null : runs.projectOf(job);
+            Path owned = runs == null ? null : runs.projectOf(job);
+            // A job the launcher no longer knows (a restart, an old link) still names a run
+            // whose files are on disk: read them rather than answer 404.
+            if (owned != null) return owned;
         }
         return DashboardState.locateRunRoot(project, runId);
     }

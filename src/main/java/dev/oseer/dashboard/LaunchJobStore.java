@@ -344,11 +344,12 @@ final class LaunchJobStore {
             Map<String, Object> decision = new LinkedHashMap<>();
             decision.put("kind", pending.kind().name().toLowerCase(Locale.ROOT));
             decision.put("reason", redact(List.of(String.valueOf(pending.reason()))).get(0));
-            decision.put("options", pending.options());
+            Map<String, Object> pendingSummary = runSummary(job.worktree, job.runId);
+            decision.put("options", DecisionPageRenderer.offeredOptions(pending.options(), pendingSummary));
             decision.put("task", pending.taskId());
             decision.put("updated_at", pending.updatedAt().toString());
             if (pending.expiresAt() != null) decision.put("expires_at", pending.expiresAt().toString());
-            DecisionAdvice advice = DecisionAdvice.recommend(pending, runSummary(job.worktree, job.runId));
+            DecisionAdvice advice = DecisionAdvice.recommend(pending, pendingSummary);
             if (advice != null) decision.put("advice", advice.toMap());
             view.put("decision", decision);
         }
