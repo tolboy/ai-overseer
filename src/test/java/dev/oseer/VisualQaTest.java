@@ -434,12 +434,25 @@ public final class VisualQaTest implements Suite {
                         "--scenario", ProcessRunner.argument(
                                 "800x600: testid=next click -> css=.lamp.yellow.on style=background-color:#ffc107"),
                         "--scenario", ProcessRunner.argument(
-                                "800x600: css=.lamp.red style=\"font-family:Arial Black\"")),
+                                "800x600: css=.lamp.red style=\"font-family:Arial Black\""),
+                        "--scenario", ProcessRunner.argument(
+                                "800x600: css=.lamp.red style=\"font-family:'a:b'\""),
+                        "--scenario", ProcessRunner.argument(
+                                "800x600: css=#note style=\"--note:'a -> b'\" -> css=#note visible")),
                 project, Duration.ofSeconds(20));
         check.that("style scenarios validate", parsed.ok());
         Map<String, Object> body = Json.findLastObject(parsed.stdout());
         List<Map<String, Object>> scenarios = listOfMaps(body == null ? null : body.get("parsed"));
-        check.eq("two style scenarios were parsed", 2, scenarios.size());
+        check.eq("four style scenarios were parsed", 4, scenarios.size());
+        List<Map<String, Object>> cssQuotes = stepsOf(scenarios, 2);
+        check.eq("quotes inside the value are CSS and are kept",
+                Map.of("property", "font-family", "expected", "'a:b'"),
+                cssQuotes.isEmpty() ? null : cssQuotes.get(0).get("style"));
+        List<Map<String, Object>> arrowInside = stepsOf(scenarios, 3);
+        check.eq("an arrow inside a quoted value does not split the step", 2, arrowInside.size());
+        check.eq("so the value keeps it",
+                Map.of("property", "--note", "expected", "'a -> b'"),
+                arrowInside.isEmpty() ? null : arrowInside.get(0).get("style"));
         List<Map<String, Object>> lamp = stepsOf(scenarios, 0);
         check.eq("the click before it is unchanged", "click", lamp.isEmpty() ? null : lamp.get(0).get("assertion"));
         Map<String, Object> styled = lamp.size() > 1 ? lamp.get(1) : Map.of();
@@ -465,13 +478,26 @@ public final class VisualQaTest implements Suite {
                 taskWith(project, "style-twice", "800x600: css=.lamp visible style=color:red"))), "its own step");
         check.contains("style is the last word, not followed by another", String.valueOf(runner.contractProblem(
                 taskWith(project, "style-notlast", "800x600: css=.lamp style=color:red visible"))), "last word");
+        check.contains("an unquoted value with a space is told to quote it", String.valueOf(runner.contractProblem(
+                taskWith(project, "style-space", "800x600: css=.lamp style=background-color:rgb(229, 57, 53)"))),
+                "quote all of it");
+        check.contains("spaces around = are refused before the run", String.valueOf(runner.contractProblem(
+                taskWith(project, "style-spaced", "800x600: css=.lamp style = background-color:red"))), "no space");
+        check.contains("so is a bare style= with the value after a space", String.valueOf(runner.contractProblem(
+                taskWith(project, "style-spaced2", "800x600: css=.lamp style= background-color:red"))), "no space");
+        check.contains("two style= in one step are refused", String.valueOf(runner.contractProblem(
+                taskWith(project, "style-dup", "800x600: css=#own style=color:red style=color:blue"))), "one style= per step");
         check.contains("style and press are not one step", String.valueOf(runner.contractProblem(
                 taskWith(project, "style-press", "800x600: testid=x style=color:red press=Escape"))), "not both");
         check.contains("a style step by copy alone is still a copy-only contract", String.valueOf(runner.contractProblem(
                 taskWith(project, "style-copy", "800x600: text=Red style=color:red"))), "copy");
     }
 
-    /** The browser half: the page resolves the expected value, so hex, rgb and names agree. */
+    /**
+     * The browser half. The expected value is resolved on the element itself, so hex, rgb and
+     * names agree, and %, em, var() and display resolve in that element's context. Each case
+     * below was a live false pass or false fail in the PR #72 review.
+     */
     private void styleStepInBrowser(Check check, Path project) throws Exception {
         Path adapter = Path.of("scripts", "visual-qa.mjs").toAbsolutePath();
         if (!Files.isRegularFile(adapter) || !nodeAvailable() || browser() == null) return;
@@ -480,12 +506,26 @@ public final class VisualQaTest implements Suite {
         server.createContext("/", exchange -> {
             byte[] body = """
                     <html><head><style>
-                    .lamp{width:60px;height:60px;border-radius:50%;opacity:.3}
+                    .lamp{width:60px;height:60px;border-radius:50%;opacity:.3;transition:opacity .2s}
                     .lamp.on{opacity:1}
                     .red{background:#e53935}.yellow{background:#ffc107}.green{background:#43a047}
+                    #box{width:400px}#half{width:50%;height:10px}
+                    #big{font-size:20px;width:2em;height:10px}
+                    #vh{visibility:hidden}
+                    #own{--local:red;color:var(--local)}
+                    #tr{background-color:transparent}
+                    #caps{--tag:Foo}
+                    #lg{background-image:url(/Logo.svg);width:10px;height:10px}
+                    #note{--note:'a -> b'}
                     </style></head><body>
                     <div class="lamp red on"></div><div class="lamp yellow"></div><div class="lamp green"></div>
                     <button data-testid="next" onclick="var l=[...document.querySelectorAll('.lamp')];var i=l.findIndex(x=>x.classList.contains('on'));l[i].classList.remove('on');l[(i+1)%3].classList.add('on')">Next</button>
+                    <div id="box"><div id="half"></div></div><div id="big"></div><div id="vh">hidden</div>
+                    <span id="sp">inline</span><div id="own">own</div><div id="tr">clear</div>
+                    <div id="caps"></div><div id="lg"></div><div id="note"></div>
+                    <script>setTimeout(function () {
+                      var late = document.createElement('div'); late.id = 'late'; document.body.appendChild(late);
+                    }, 2500);</script>
                     </body></html>
                     """.getBytes(java.nio.charset.StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "text/html; charset=utf-8");
@@ -508,11 +548,26 @@ public final class VisualQaTest implements Suite {
                         - "800x600: css=.lamp.red.on style=background-color:#e53935"
                         - "800x600: css=.lamp.red.on style=background-color:rgb(229,57,53) -> css=.lamp.yellow style=opacity:0.3"
                         - "800x600: testid=next click -> css=.lamp.yellow.on style=background-color:#ffc107 -> css=.lamp.red style=opacity:0.3"
+                        - "800x600: css=#half style=width:50%%"
+                        - "800x600: css=#big style=width:2em"
+                        - "800x600: css=#sp style=display:inline"
+                        - "800x600: css=#own style=color:var(--local)"
+                        - '800x600: css=#note style="--note:''a -> b''"'
+                        - "800x600: css=#late style=opacity:1"
                     """.formatted(port));
             VisualQaRunner.Outcome lit = new VisualQaRunner(new ProcessRunner())
                     .run(new ConfigLoader().load(project, "lamps"), "vq-lamps");
-            check.eq("a lamp painted the colour the scenario names passes", "passed",
-                    lit.code() + ("passed".equals(lit.code()) ? "" : " " + lit.data().get("message")));
+            List<?> passed = lit.data() != null && lit.data().get("adapter") instanceof Map<?, ?> body
+                    && body.get("scenarios") instanceof List<?> rows ? rows : List.of();
+            check.eq("all nine right-value scenarios ran", 9, passed.size());
+            for (Object row : passed) {
+                Map<?, ?> scenario = (Map<?, ?>) row;
+                check.eq("passes: " + scenario.get("raw"), Boolean.TRUE.toString(),
+                        Boolean.TRUE.equals(scenario.get("ok")) ? "true" : String.valueOf(scenario.get("why")));
+            }
+            Map<?, ?> late = passed.size() == 9 ? (Map<?, ?>) passed.get(8) : Map.of();
+            check.eq("a first style step waits for the element to exist", "present",
+                    late.get("settle") instanceof Map<?, ?> settle ? settle.get("first_target_wait") : null);
 
             Files.writeString(project.resolve(".oseer/tasks/wrong-lamp.yaml"), """
                     version: 1
@@ -522,16 +577,35 @@ public final class VisualQaTest implements Suite {
                     visual_qa:
                       required: true
                       url: "http://127.0.0.1:%d/"
-                      scenarios: ["800x600: css=.lamp.red.on style=background-color:green"]
+                      scenarios:
+                        - "800x600: css=.lamp.red.on style=background-color:green"
+                        - "800x600: css=#vh style=visibility:bogus"
+                        - "800x600: css=#tr style=pointer-events:bogus"
+                        - "800x600: css=#tr style=background-color:var(--missing)"
+                        - "800x600: css=#caps style=--tag:foo"
+                        - '800x600: css=#lg style="background-image:url(/logo.svg)"'
+                        - "800x600: css=.lamp.yellow style=opacity:1"
                     """.formatted(port));
             VisualQaRunner.Outcome wrong = new VisualQaRunner(new ProcessRunner())
                     .run(new ConfigLoader().load(project, "wrong-lamp"), "vq-wrong-lamp");
-            check.eq("a lamp painted another colour fails the scenario", "visual_qa_failed", wrong.code());
-            Map<?, ?> body = (Map<?, ?>) wrong.data().get("adapter");
-            Map<?, ?> scenario = body == null ? Map.of() : (Map<?, ?>) ((List<?>) body.get("scenarios")).get(0);
-            String why = String.valueOf(scenario.get("why"));
-            check.contains("naming the colour it is painted", why, "rgb(229, 57, 53)");
-            check.contains("and the colour that was asked for", why, "expected green");
+            check.eq("wrong values fail the stage", "visual_qa_failed", wrong.code());
+            List<?> failed = wrong.data() != null && wrong.data().get("adapter") instanceof Map<?, ?> body
+                    && body.get("scenarios") instanceof List<?> rows ? rows : List.of();
+            check.eq("all seven wrong-value scenarios ran", 7, failed.size());
+            String[][] expected = {
+                    {"a lamp painted another colour names both colours", "rgb(229, 57, 53), expected green"},
+                    {"a value the browser rejects fails, even where a probe preset it", "does not accept \"bogus\""},
+                    {"so does one for pointer-events", "does not accept \"bogus\""},
+                    {"an undefined var() is not a default that matches", "does not define --missing"},
+                    {"custom property values keep their case", "has --tag Foo"},
+                    {"url() keeps its case", "Logo.svg"},
+                    {"a transition does not show the old value as the new one", "has opacity 0.3"},
+            };
+            for (int index = 0; index < expected.length && index < failed.size(); index++) {
+                Map<?, ?> scenario = (Map<?, ?>) failed.get(index);
+                check.that(expected[index][0] + " (fails)", !Boolean.TRUE.equals(scenario.get("ok")));
+                check.contains(expected[index][0], String.valueOf(scenario.get("why")), expected[index][1]);
+            }
         } finally {
             server.stop(0);
         }
