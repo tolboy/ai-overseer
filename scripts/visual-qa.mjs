@@ -48,8 +48,9 @@
  *              element: a colour, a number, a px length, a keyword. em, rem, vw, vh,
  *              fr, a percentage of a size or a transform, inherit, currentcolor,
  *              light-dark(), a unitless line-height, auto or max-content on a size,
- *              and bolder or larger are refused before the run; write the px value the browser computes (a failing step prints
- *              it). The serializations are compared exactly, with no case folding. A
+ *              and bolder or larger are refused before the run; write the value
+ *              the browser computes, such as 30px, 700 or a colour (a failing step
+ *              prints it). The serializations are compared exactly, with no case folding. A
  *              value the browser rejects, a var() this element does not define (with
  *              no fallback) or one that substitutes into no valid value, and an empty
  *              computed value all fail the step rather than pass it. Quote the whole
@@ -295,6 +296,25 @@ const LAYOUT_PERCENT = /^(width|height|(min-|max-)?(width|height|inline-size|blo
 const USED_SIZE = /^((min-|max-)?(width|height|inline-size|block-size)|(margin|inset)(-(top|right|bottom|left|block|inline)(-(start|end))?)?|top|right|bottom|left|flex-basis)$/;
 
 /**
+ * bolder, lighter, larger or smaller where it is a weight or a size. In the `font` shorthand
+ * only the words up to the size are those slots; after it come family names, and
+ * `font:16px Bolder Sans` names a family.
+ */
+function relativeFontKeyword(property, plain) {
+  const RELATIVE = /^(bolder|lighter|larger|smaller)$/i;
+  if (property === "font-weight" || property === "font-size") {
+    const found = plain.match(/\b(bolder|lighter|larger|smaller)\b/i);
+    return found ? found[1] : null;
+  }
+  if (property !== "font") return null;
+  for (const word of plain.split(",")[0].trim().split(/[\s/]+/)) {
+    if (RELATIVE.test(word)) return word;
+    if (/\d/.test(word) || /^(xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large)$/i.test(word)) break;
+  }
+  return null;
+}
+
+/**
  * Why a value cannot be resolved anywhere but on this element, or null. Relative lengths,
  * viewport and container units, inherit-like keywords, currentcolor, attr() and env() all
  * mean something only in the element's own context; a percentage does in the layout
@@ -305,7 +325,8 @@ function contextProblem(property, value) {
   if (property.startsWith("--")) return null;
   // Before colour functions are set aside: `color-mix(in srgb, currentcolor 50%, red)` and
   // `light-dark(red, blue)` follow this element's colour and colour scheme.
-  const unstrung = String(value).replace(/"[^"]*"|'[^']*'/g, '""');
+  // Strings and url() first: `url(/icons/currentcolor.svg)` names a file, not a colour.
+  const unstrung = String(value).replace(/"[^"]*"|'[^']*'/g, '""').replace(/\burl\([^)]*\)/gi, "url()");
   const inColour = unstrung.match(/\b(currentcolor)\b|\b(light-dark)\(/i);
   if (inColour) return inColour[1] ? `"${inColour[1]}" depends on the element's ancestors`
     : "light-dark() depends on the element's color-scheme";
@@ -325,13 +346,16 @@ function contextProblem(property, value) {
   if (/%/.test(plain) && LAYOUT_PERCENT.test(property)) return `a percentage of ${property} depends on the element's layout`;
   if (/(?:\d|\.)\s*fr\b/i.test(plain)) return `"fr" depends on the grid's size`;
   // A unitless line-height computes to px: 1.5 on a 20px font is 30px, on a blank one 24px.
-  if (property === "line-height" && /^\s*[+-]?(\d+\.?\d*|\.\d+)\s*$/.test(plain)) {
+  // So does calc(1.5). With no length in it and a number other than zero, it is a multiple.
+  if (property === "line-height" && !/\d\s*(px|cm|mm|q|in|pt|pc)\b|%/i.test(plain)
+      && /[1-9]/.test(plain)) {
     return "a number in line-height is a multiple of the element's font size";
   }
-  const sizing = plain.match(/\b(auto|min-content|max-content|fit-content|stretch|-webkit-fill-available)\b/i);
+  // Not \b: it does not fire before the leading hyphen of -webkit-fill-available.
+  const sizing = plain.match(/(?<![\w-])(auto|min-content|max-content|fit-content|stretch|-webkit-fill-available)(?![\w-])/i);
   if (sizing && USED_SIZE.test(property)) return `"${sizing[1]}" in ${property} computes to the size this element is laid out at`;
-  const relative = plain.match(/\b(bolder|lighter|larger|smaller)\b/i);
-  if (relative && /^(font-weight|font-size|font)$/.test(property)) return `"${relative[1]}" is relative to the parent's font`;
+  const relative = relativeFontKeyword(property, plain);
+  if (relative) return `"${relative}" is relative to the parent's font`;
   const keyword = plain.match(/\b(inherit|unset|revert|revert-layer|currentcolor)\b/i);
   if (keyword) return `"${keyword[1]}" depends on the element's ancestors`;
   const fn = plain.match(/\b(attr|env)\(/i);
@@ -796,11 +820,6 @@ function parseStep(raw, fallbackAssertion = "visible") {
  * before, so an unbalanced quote in one step cannot swallow the `->` after it.
  */
 function splitSteps(rest) {
-  // Spans split only on spaces, so a tab used to glue `css=#x<TAB>style=color:red` into one
-  // selector that matched nothing. Say so before the run.
-  if (/\t/.test(String(rest))) {
-    throw new Error(`scenario "${rest}": separate words with spaces, not a tab`);
-  }
   const source = String(rest);
   const parts = [];
   let from = 0;

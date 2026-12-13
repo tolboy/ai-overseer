@@ -511,7 +511,11 @@ public final class VisualQaTest implements Suite {
                 {"style-translate", "800x600: css=#x style=\"transform:translateX(50%)\"", "percentage of transform"},
                 {"style-fr", "800x600: css=#x style=\"grid-template-columns:1fr 2fr\"", "\"fr\" depends"},
                 {"style-mix", "800x600: css=#x style=\"color:color-mix(in srgb, currentcolor 50%, red)\"", "\"currentcolor\" depends"},
-                {"style-lightdark", "800x600: css=#x style=\"color:light-dark(red, blue)\"", "color-scheme"}}) {
+                {"style-lightdark", "800x600: css=#x style=\"color:light-dark(red, blue)\"", "color-scheme"},
+                // Verification of 4a85056: the leading hyphen hid this one from \b.
+                {"style-fill", "800x600: css=#x style=width:-webkit-fill-available", "laid out at"},
+                {"style-lhcalc", "800x600: css=#x style=line-height:calc(1.5)", "multiple of the element's font size"},
+                {"style-fontweight", "800x600: css=#x style=\"font:bolder 16px Arial\"", "parent's font"}}) {
             String refused = String.valueOf(runner.contractProblem(taskWith(project, relative[0], relative[1])));
             check.contains(relative[1] + " is refused as relative", refused, relative[2]);
             check.contains("with the way out", refused, "Write the value the browser computes");
@@ -526,15 +530,19 @@ public final class VisualQaTest implements Suite {
                 {"style-lhnormal", "800x600: css=#x style=line-height:normal"},
                 {"style-weight", "800x600: css=#x style=font-weight:700"},
                 {"style-autooverflow", "800x600: css=#x style=overflow:auto"},
-                {"style-cursor", "800x600: css=#x style=cursor:auto"}}) {
+                {"style-cursor", "800x600: css=#x style=cursor:auto"},
+                // Verification of 4a85056: each was refused though it means the same anywhere.
+                {"style-urlword", "800x600: css=#x style=background-image:url(/icons/currentcolor.svg)"},
+                {"style-family", "800x600: css=#x style=\"font:16px Bolder Sans\""},
+                {"style-lhzero", "800x600: css=#x style=line-height:0"},
+                {"style-lhcalcpx", "800x600: css=#x style=line-height:calc(20px*1.5)"},
+                {"style-tab", "800x600: css=#x\tstyle=color:red"}}) {
             check.eq(free[1] + " is context-free", null, runner.contractProblem(taskWith(project, free[0], free[1])));
         }
         check.contains("wait-for does not swallow a spaced style", String.valueOf(runner.contractProblem(
                 taskWith(project, "style-waitfor", "800x600: wait-for=css=#x style = opacity:1"))), "wait-for takes one matcher");
         check.contains("a word after an unquoted value gets the quoting hint", String.valueOf(runner.contractProblem(
                 taskWith(project, "style-mode", "800x600: css=#x style=--note:hello mode=on"))), "quote all of it");
-        check.contains("a tab between words is refused, not read as selector text", String.valueOf(runner.contractProblem(
-                taskWith(project, "style-tab", "800x600: css=#x\tstyle=color:red"))), "not a tab");
         check.eq("an unquoted value ends at ->", null, runner.contractProblem(
                 taskWith(project, "style-arrow", "800x600: css=#x style=opacity:1->css=#y style=opacity:0.5")));
 

@@ -52,9 +52,10 @@ contract. Overseer compiles that draft; Overseer does not trust it.
    size a person would see is part of the goal, say it with `style=`, using the
    exact value the deliverable will set; do not guess a colour the code does not
    name. The value must mean the same on any element: a colour, a number, a px
-   length or a keyword. `em`, `rem`, `vw`, `vh`, a percentage of a size, `inherit`,
-   `currentcolor`, a unitless `line-height`, `auto` on a size and relative keywords
-   such as `bolder` are refused; write the px value instead. Every scenario needs at
+   length or a keyword. `em`, `rem`, `vw`, `vh`, `fr`, a percentage of a size or a
+   transform, `inherit`, `currentcolor`, `light-dark()`, a unitless `line-height`,
+   `auto` or `max-content` on a size, and `bolder` or `larger` are refused; write the
+   value the browser computes instead: `30px`, a weight such as `700`, a colour. Every scenario needs at
    least one `testid=`, `css=` or `role=` step. Do not demand a scenario the grammar
    cannot run — a key chord, a hover, a drag — and do not invent a data-testid the
    deliverable does not create. Say that such a check needs manual verification or
