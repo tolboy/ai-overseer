@@ -82,9 +82,16 @@ final class DashboardState {
             if (run.get("run_id") instanceof String id) {
                 // The coordinator's recommendation, shown beside the options; the person decides.
                 Path root = locateRunRoot(project, id);
-                DecisionAdvice advice = DecisionAdvice.recommend(LaunchJobStore.pending(root, id),
-                        LaunchJobStore.runSummary(root, id));
+                Map<String, Object> summary = LaunchJobStore.runSummary(root, id);
+                DecisionAdvice advice = DecisionAdvice.recommend(LaunchJobStore.pending(root, id), summary);
                 if (advice != null) row.put("advice", advice.toMap());
+                // "Accept gap" clears only an open contract_gap; offered with none, it could only fail.
+                if (row.get("options") instanceof List<?> options && options.contains("waive")
+                        && DecisionPageRenderer.gapIds(summary == null ? Map.of() : summary).isEmpty()) {
+                    List<Object> kept = new ArrayList<>(options);
+                    kept.remove("waive");
+                    row.put("options", kept);
+                }
             }
             pendingDecisions.add(row);
         }

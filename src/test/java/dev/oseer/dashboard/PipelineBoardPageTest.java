@@ -72,9 +72,18 @@ public final class PipelineBoardPageTest implements Suite {
             check.that("the board script has no unrendered message keys", !PipelineBoardUi.SCRIPT.contains("{{"));
             // PR #70 UI follow-ups.
             check.contains("a running job can be stopped from the board", PipelineBoardUi.SCRIPT,
-                    "api('/api/launch/cancel',{job:j.id})");
-            check.contains("an unverified profile can be prepared from the board", PipelineBoardUi.SCRIPT,
-                    "slot.rejected==='profile_unverified')box.append(prepareButton(slot))");
+                    "api('/api/launch/cancel',{job})");
+            check.that("Stop asks on the page, not in a browser dialog", !PipelineBoardUi.SCRIPT.contains("confirm('Stop"));
+            check.contains("an unverified profile can be prepared from the board, primary or not", PipelineBoardUi.SCRIPT,
+                    "box.append(make)}");
+            check.contains("outside the non-primary branch", PipelineBoardUi.SCRIPT,
+                    "if(slot.eligible===false&&slot.rejected==='profile_unverified')box.append(prepareButton(slot));");
+            check.contains("Prepare asks first and sends the revision it showed", PipelineBoardUi.SCRIPT,
+                    "body:JSON.stringify({name:p.name,revision:p.revision})");
+            check.contains("a starting card ends when its job does", PipelineBoardUi.SCRIPT,
+                    "if(j.state!=='running'){delete window.oseerStartingRuns[j.run_id]");
+            check.contains("Start's title follows whether it can start", PipelineBoardUi.SCRIPT,
+                    "$('board-start').title=ready?");
             check.contains("the preview lists the last failed checks of the cast", PipelineBoardUi.SCRIPT,
                     "for(const w of d.check_warnings||[])");
             check.contains("a started run shows before its record exists", PipelineBoardUi.SCRIPT,

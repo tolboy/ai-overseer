@@ -285,8 +285,16 @@ final class DashboardShell {
             let lastDetail=null;
             function drawDetailActions(){const d=lastDetail,acts=el('run-detail-actions');if(!d||d.run_id!==detailRun){acts.hidden=true;return}
             const waiting=typeof data==='object'&&data&&(data.pending_decisions||[]).some(p=>p.run_id===d.run_id);
-            const shown=acts.firstChild&&acts.firstChild.dataset.run;if(waiting&&shown===d.run_id)return;acts.replaceChildren();
-            if(waiting&&window.overseerDecideForm){const f=overseerDecideForm(d.run_id);if(f){f.dataset.run=d.run_id;acts.append(f)}}acts.hidden=!acts.childNodes.length}
+            const shown=acts.firstChild&&acts.firstChild.dataset.run;if(shown===d.run_id&&(waiting||(unsettled(d)&&acts.firstChild.dataset.kind==='stop')))return;acts.replaceChildren();
+            if(waiting&&window.overseerDecideForm){const f=overseerDecideForm(d.run_id);if(f){f.dataset.run=d.run_id;acts.append(f)}}
+            // A run still working can be stopped from its own panel, with the same Stop as the board's list.
+            const job=unsettled(d)&&(detailJob||(window.oseerJobForRun&&window.oseerJobForRun(d.run_id)));
+            if(job&&window.oseerStopJob){const wrap=make('span');wrap.dataset.run=d.run_id;wrap.dataset.kind='stop';const b=make('button','{{t:shell.stop_run}}');b.type='button';wrap.append(b);
+            b.addEventListener('click',()=>{b.hidden=true;const yes=make('button','{{t:shell.stop_it}}','primary');yes.type='button';const no=make('button','{{t:shell.keep_running}}');no.type='button';wrap.append(yes,' ',no);
+            no.addEventListener('click',()=>{yes.remove();no.remove();b.hidden=false});
+            yes.addEventListener('click',async()=>{yes.disabled=true;no.disabled=true;try{detailJob=job;await window.oseerStopJob(job,d.run_id)}catch(e){wrap.append(make('span',e.message,'bad'));b.hidden=false;yes.remove();no.remove()}})});acts.append(wrap)}
+            acts.hidden=!acts.childNodes.length}
+            window.overseerShellRefreshRun=()=>{if(detailRun)setTimeout(loadRun,500)};
             const categoryText={contract_gap:'gap in the task checks',product_defect:'defect',security:'security',regression:'regression',scope:'scope',test_gap:'missing test'};
             function drawFindings(d){const box=el('run-detail-findings');box.replaceChildren();const rows=d.findings||[];box.hidden=!rows.length;if(!rows.length)return;
             box.append(make('h4','Findings · '+rows.length));
@@ -310,22 +318,30 @@ final class DashboardShell {
             const trustLabel=make('label',null,'muted');trustLabel.style.cssText='display:inline-flex;gap:6px;align-items:center';const trust=document.createElement('input');trust.type='checkbox';
             trustLabel.title='At your own risk: the coordinator answers the decisions of this build itself (accepts what the reviewers passed, sends must-fix findings back, retries, switches vendors). Accepting a gap in the agreed checks stays your decision. It never lands or pushes.';
             trustLabel.append(trust,document.createTextNode('Trust the coordinator'));
-            build.addEventListener('click',async()=>{if(p.changed_since_review&&!confirm('The task file is no longer the plan that was reviewed. Build it anyway?'))return;build.disabled=true;note.textContent='Checking who would build it… nothing is paid for yet.';
+            build.addEventListener('click',async()=>{const forRun=detailRun,generation=detailGeneration;build.disabled=true;trust.disabled=true;note.textContent='{{t:shell.plan_checking_cast}}';
+            const done=()=>{build.disabled=false;trust.disabled=false};
             try{const pv=await launch('/api/launch/preview',{kind:'run',params:{task:p.task_id,project:p.project,in_place:true}});
-            if(!pv.preview_id||pv.dry_run_exit!==0)throw Error('the dry run refused: '+[pv.dry_run_code,pv.dry_run_message].filter(Boolean).join(' · '));
-            // The cast is shown on the page, not in a browser dialog: the person reads who builds it
-            // and starts it with the same Trust choice (PR #70 live review M9).
-            const confirmBox=el('run-detail-plan-confirm')||make('div',null,'plan-confirm');confirmBox.id='run-detail-plan-confirm';confirmBox.replaceChildren();
-            confirmBox.append(make('p','Build '+p.task_id+' in its worktree with these calls. They can pay vendors.'));
+            // The answer belongs to the panel that asked: a slow preview must not draw into another plan.
+            if(generation!==detailGeneration||forRun!==detailRun)return;
+            if(!pv.preview_id||pv.dry_run_exit!==0)throw Error('{{t:shell.plan_dry_run_refused}} '+[pv.dry_run_code,pv.dry_run_message].filter(Boolean).join(' · '));
+            // Asked on the page, not in a browser dialog. Trust is read once and the checkbox is held
+            // while the question is open, so what is shown is what is sent (PR #71 review).
+            const trusted=trust.checked;const confirmBox=make('div',null,'plan-confirm');confirmBox.id='run-detail-plan-confirm';
+            if(p.changed_since_review)confirmBox.append(make('p','{{t:shell.plan_changed_since_review}}','warn'));
+            confirmBox.append(make('p','{{t:shell.plan_build_with}} '+p.task_id));
             const ul=make('ul');for(const r of (pv.cast||[]).filter(r=>r.profile&&!r.skipped))ul.append(make('li',r.stage+': '+r.profile+(r.model?' ('+r.model+')':'')+(r.effort?' · '+r.effort:'')));confirmBox.append(ul);
-            if(trust.checked)confirmBox.append(make('p','The coordinator answers this build\u2019s decisions itself (Trust is on).','warn'));
-            const go=make('button','Start build','primary');go.type='button';const cancel=make('button','Cancel');cancel.type='button';
-            const acts=make('div',null,'acts');acts.style.cssText='display:flex;gap:10px;margin-top:8px';acts.append(go,cancel);confirmBox.append(acts);box.append(confirmBox);note.textContent='';
-            cancel.addEventListener('click',()=>{confirmBox.remove();build.disabled=false});
-            go.addEventListener('click',async()=>{go.disabled=true;cancel.disabled=true;try{const j=await launch('/api/launch/start',{preview_id:pv.preview_id,confirm:true,trust_coordinator:trust.checked});
-            confirmBox.remove();note.textContent='Started.';if(j.run_id)window.overseerOpenRun(j.run_id,j.id)}catch(e){note.textContent='Could not start: '+e.message;go.disabled=false;cancel.disabled=false}finally{build.disabled=false}});
+            for(const w of pv.check_warnings||[])confirmBox.append(make('p',w.stage+': '+(w.fallback?'{{t:shell.fallback}} ':'')+w.profile+' — {{t:shell.last_check_failed}} '+window.oseerCodeText(w.code),'warn'));
+            if(trusted)confirmBox.append(make('p','{{t:shell.plan_trust_on}}','warn'));
+            const go=make('button','{{t:shell.plan_start_build}}','primary');go.type='button';const cancel=make('button','{{t:shell.cancel}}');cancel.type='button';
+            const acts=make('div',null,'acts');acts.style.cssText='display:flex;gap:10px;margin-top:8px';acts.append(go,cancel);confirmBox.append(acts);
+            const prior=el('run-detail-plan-confirm');if(prior)prior.remove();box.append(confirmBox);note.textContent='';
+            cancel.addEventListener('click',()=>{confirmBox.remove();done()});
+            go.addEventListener('click',async()=>{go.disabled=true;cancel.disabled=true;try{const j=await launch('/api/launch/start',{preview_id:pv.preview_id,confirm:true,trust_coordinator:trusted});
+            confirmBox.remove();note.textContent='{{t:shell.started}}';if(j.run_id)window.overseerOpenRun(j.run_id,j.id)}
+            // A refused start used up its preview: ask for a fresh one instead of offering the same button again.
+            catch(e){confirmBox.remove();note.textContent='{{t:shell.could_not_start}} '+e.message+' {{t:shell.plan_preview_again}}'}finally{done()}});
             return}
-            catch(e){note.textContent='Could not start: '+e.message;build.disabled=false}});
+            catch(e){note.textContent='{{t:shell.could_not_start}} '+e.message;done()}});
             const row=make('div',null,'acts');row.style.cssText='display:flex;gap:14px;align-items:center;margin-top:12px';row.append(build,trustLabel,note);box.append(row,make('div',p.file,'plan-file'))}
             const unsettled=d=>d.state==='running'||d.state==='starting'||d.state==='no_summary';
             async function loadRun(){const generation=detailGeneration,id=detailRun;if(!id)return;

@@ -25,6 +25,13 @@ final class CodeTextUi {
             + "role_api_context_exceeded:'{{t:code.role_api_context_exceeded}}',"
             + "role_api_response_unreadable:'{{t:code.role_api_response_unreadable}}',"
             + "harness_coding_unproven:'{{t:code.harness_coding_unproven}}',"
-            + "profile_unverified:'{{t:code.profile_unverified}}'"
+            + "profile_unverified:'{{t:code.profile_unverified}}',"
+            + "model_check_failed:'{{t:code.model_check_failed}}',"
+            + "model_selection_unavailable:'{{t:code.model_selection_unavailable}}',"
+            + "role_api_model_or_parameter_unsupported:'{{t:code.role_api_model_or_parameter_unsupported}}',"
+            + "executable_not_found:'{{t:code.executable_not_found}}',"
+            + "vendor_protocol_failed:'{{t:code.vendor_protocol_failed}}',"
+            + "vendor_call_failed:'{{t:code.vendor_call_failed}}',"
+            + "check_orca_failed:'{{t:code.check_orca_failed}}'"
             + "};return c=>c&&T[c]?T[c]+' ('+c+')':String(c??'')})();\n";
 }
