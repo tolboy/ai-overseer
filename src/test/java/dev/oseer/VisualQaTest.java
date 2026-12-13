@@ -500,7 +500,18 @@ public final class VisualQaTest implements Suite {
                 {"style-pct", "800x600: css=#x style=width:50%", "percentage of width"},
                 {"style-calc", "800x600: css=#x style=margin-left:calc(1em+5px)", "\"em\" depends"},
                 {"style-inherit", "800x600: css=#x style=color:inherit", "\"inherit\" depends"},
-                {"style-current", "800x600: css=#x style=border-top-color:currentcolor", "\"currentcolor\" depends"}}) {
+                {"style-current", "800x600: css=#x style=border-top-color:currentcolor", "\"currentcolor\" depends"},
+                // Verification of 10d1931 on PR #72: each of these failed a right page.
+                {"style-lh", "800x600: css=#x style=line-height:1.5", "multiple of the element's font size"},
+                {"style-auto", "800x600: css=#x style=width:auto", "laid out at"},
+                {"style-maxc", "800x600: css=#x style=inline-size:max-content", "laid out at"},
+                {"style-bolder", "800x600: css=#x style=font-weight:bolder", "parent's font"},
+                {"style-larger", "800x600: css=#x style=font-size:larger", "parent's font"},
+                {"style-inline", "800x600: css=#x style=inline-size:50%", "percentage of inline-size"},
+                {"style-translate", "800x600: css=#x style=\"transform:translateX(50%)\"", "percentage of transform"},
+                {"style-fr", "800x600: css=#x style=\"grid-template-columns:1fr 2fr\"", "\"fr\" depends"},
+                {"style-mix", "800x600: css=#x style=\"color:color-mix(in srgb, currentcolor 50%, red)\"", "\"currentcolor\" depends"},
+                {"style-lightdark", "800x600: css=#x style=\"color:light-dark(red, blue)\"", "color-scheme"}}) {
             String refused = String.valueOf(runner.contractProblem(taskWith(project, relative[0], relative[1])));
             check.contains(relative[1] + " is refused as relative", refused, relative[2]);
             check.contains("with the way out", refused, "Write the value the browser computes");
@@ -510,13 +521,22 @@ public final class VisualQaTest implements Suite {
                 {"style-calcpx", "800x600: css=#x style=width:calc(20px*2)"},
                 {"style-bgpos", "800x600: css=#x style=background-position:50%"},
                 {"style-opacitypct", "800x600: css=#x style=opacity:50%"},
-                {"style-custom", "800x600: css=#x style=--gap:2em"}}) {
+                {"style-custom", "800x600: css=#x style=--gap:2em"},
+                {"style-lhpx", "800x600: css=#x style=line-height:24px"},
+                {"style-lhnormal", "800x600: css=#x style=line-height:normal"},
+                {"style-weight", "800x600: css=#x style=font-weight:700"},
+                {"style-autooverflow", "800x600: css=#x style=overflow:auto"},
+                {"style-cursor", "800x600: css=#x style=cursor:auto"}}) {
             check.eq(free[1] + " is context-free", null, runner.contractProblem(taskWith(project, free[0], free[1])));
         }
         check.contains("wait-for does not swallow a spaced style", String.valueOf(runner.contractProblem(
                 taskWith(project, "style-waitfor", "800x600: wait-for=css=#x style = opacity:1"))), "wait-for takes one matcher");
         check.contains("a word after an unquoted value gets the quoting hint", String.valueOf(runner.contractProblem(
                 taskWith(project, "style-mode", "800x600: css=#x style=--note:hello mode=on"))), "quote all of it");
+        check.contains("a tab between words is refused, not read as selector text", String.valueOf(runner.contractProblem(
+                taskWith(project, "style-tab", "800x600: css=#x\tstyle=color:red"))), "not a tab");
+        check.eq("an unquoted value ends at ->", null, runner.contractProblem(
+                taskWith(project, "style-arrow", "800x600: css=#x style=opacity:1->css=#y style=opacity:0.5")));
 
         ProcessRunner.Result lexed = new ProcessRunner().run(
                 List.of(nodeExecutable(), adapter.toString(), "--validate-only",
@@ -627,19 +647,20 @@ public final class VisualQaTest implements Suite {
                         - '800x600: css=#lg style="background-image:url(/Logo.svg)"'
                         - "800x600: css=#late style=opacity:1"
                         - "800x600: wait 1 -> css=#obs style=color:#000 -> css=#slow style=color:#000 -> css=#obs style=opacity:1 -> wait 1 -> css=#mark hidden -> css=#flag hidden"
+                        - "800x600: css=#own style=color:VAR(--local)"
                     """.formatted(port));
             VisualQaRunner.Outcome lit = new VisualQaRunner(new ProcessRunner())
                     .run(new ConfigLoader().load(project, "lamps"), "vq-lamps");
             List<?> passed = lit.data() != null && lit.data().get("adapter") instanceof Map<?, ?> body
                     && body.get("scenarios") instanceof List<?> rows ? rows : List.of();
-            check.eq("all thirteen right-value scenarios ran", 13, passed.size());
+            check.eq("all fourteen right-value scenarios ran", 14, passed.size());
             if (passed.isEmpty()) check.eq("the adapter answered", "", String.valueOf(lit.data()));
             for (Object row : passed) {
                 Map<?, ?> scenario = (Map<?, ?>) row;
                 check.eq("passes: " + scenario.get("raw"), "true",
                         Boolean.TRUE.equals(scenario.get("ok")) ? "true" : String.valueOf(scenario.get("why")));
             }
-            Map<?, ?> late = passed.size() == 13 ? (Map<?, ?>) passed.get(11) : Map.of();
+            Map<?, ?> late = passed.size() == 14 ? (Map<?, ?>) passed.get(11) : Map.of();
             check.eq("a first style step waits for the element to exist", "present",
                     late.get("settle") instanceof Map<?, ?> settle ? settle.get("first_target_wait") : null);
 

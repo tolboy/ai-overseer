@@ -46,8 +46,9 @@
  *              compare as the browser draws them, and var() is substituted with the
  *              element's own custom properties first. VALUE must mean the same on any
  *              element: a colour, a number, a px length, a keyword. em, rem, vw, vh,
- *              a percentage of a size, inherit and currentcolor are refused before
- *              the run; write the px value the browser computes (a failing step prints
+ *              fr, a percentage of a size or a transform, inherit, currentcolor,
+ *              light-dark(), a unitless line-height, auto or max-content on a size,
+ *              and bolder or larger are refused before the run; write the px value the browser computes (a failing step prints
  *              it). The serializations are compared exactly, with no case folding. A
  *              value the browser rejects, a var() this element does not define (with
  *              no fallback) or one that substitutes into no valid value, and an empty
@@ -230,7 +231,8 @@ function closingParen(source, open) {
 
 /** Every custom property name a value mentions, fallbacks included: reading one is harmless. */
 function varNames(value) {
-  return [...new Set([...String(value).matchAll(/var\(\s*(--[A-Za-z0-9_-]+)/g)].map((m) => m[1]))];
+  // Case-insensitive like substituteVars: `VAR(--x)` is substituted, so its name is read too.
+  return [...new Set([...String(value).matchAll(/\bvar\(\s*(--[A-Za-z0-9_-]+)/gi)].map((m) => m[1]))];
 }
 
 /**
@@ -284,7 +286,13 @@ function substituteVars(value, lookup) {
  * Properties whose computed value is a used length, so a percentage in them resolves against
  * this element's containing block or parent font, not against anything the scenario says.
  */
-const LAYOUT_PERCENT = /^(width|height|(min|max)-(width|height)|(margin|padding)(-(top|right|bottom|left|block|inline)(-(start|end))?)?|top|right|bottom|left|inset(-(block|inline)(-(start|end))?)?|font-size|line-height|(row-|column-)?gap)$/;
+const LAYOUT_PERCENT = /^(width|height|(min-|max-)?(width|height|inline-size|block-size)|inline-size|block-size|(margin|padding)(-(top|right|bottom|left|block|inline)(-(start|end))?)?|top|right|bottom|left|inset(-(block|inline)(-(start|end))?)?|font-size|line-height|(row-|column-)?gap|flex-basis|text-indent|transform|translate|transform-origin|perspective-origin)$/;
+
+/**
+ * Sizes whose computed value is the used length, so a keyword that sizes from the layout
+ * (`auto`, `max-content`) computes to whatever this element happens to measure.
+ */
+const USED_SIZE = /^((min-|max-)?(width|height|inline-size|block-size)|(margin|inset)(-(top|right|bottom|left|block|inline)(-(start|end))?)?|top|right|bottom|left|flex-basis)$/;
 
 /**
  * Why a value cannot be resolved anywhere but on this element, or null. Relative lengths,
@@ -295,6 +303,12 @@ const LAYOUT_PERCENT = /^(width|height|(min|max)-(width|height)|(margin|padding)
  */
 function contextProblem(property, value) {
   if (property.startsWith("--")) return null;
+  // Before colour functions are set aside: `color-mix(in srgb, currentcolor 50%, red)` and
+  // `light-dark(red, blue)` follow this element's colour and colour scheme.
+  const unstrung = String(value).replace(/"[^"]*"|'[^']*'/g, '""');
+  const inColour = unstrung.match(/\b(currentcolor)\b|\b(light-dark)\(/i);
+  if (inColour) return inColour[1] ? `"${inColour[1]}" depends on the element's ancestors`
+    : "light-dark() depends on the element's color-scheme";
   // Strings, url() and colour functions are context-free whatever they contain.
   let plain = String(value).replace(/"[^"]*"|'[^']*'/g, '""');
   plain = plain.replace(/\burl\([^)]*\)/gi, "url()");
@@ -309,6 +323,15 @@ function contextProblem(property, value) {
   const unit = plain.match(/(?:\d|\.)\s*(r?em|r?ex|r?ch|r?cap|r?ic|r?lh|[sld]?v(?:w|h|i|b|min|max)|cq(?:w|h|i|b|min|max))\b/i);
   if (unit) return `"${unit[1]}" depends on the element's font or viewport`;
   if (/%/.test(plain) && LAYOUT_PERCENT.test(property)) return `a percentage of ${property} depends on the element's layout`;
+  if (/(?:\d|\.)\s*fr\b/i.test(plain)) return `"fr" depends on the grid's size`;
+  // A unitless line-height computes to px: 1.5 on a 20px font is 30px, on a blank one 24px.
+  if (property === "line-height" && /^\s*[+-]?(\d+\.?\d*|\.\d+)\s*$/.test(plain)) {
+    return "a number in line-height is a multiple of the element's font size";
+  }
+  const sizing = plain.match(/\b(auto|min-content|max-content|fit-content|stretch|-webkit-fill-available)\b/i);
+  if (sizing && USED_SIZE.test(property)) return `"${sizing[1]}" in ${property} computes to the size this element is laid out at`;
+  const relative = plain.match(/\b(bolder|lighter|larger|smaller)\b/i);
+  if (relative && /^(font-weight|font-size|font)$/.test(property)) return `"${relative[1]}" is relative to the parent's font`;
   const keyword = plain.match(/\b(inherit|unset|revert|revert-layer|currentcolor)\b/i);
   if (keyword) return `"${keyword[1]}" depends on the element's ancestors`;
   const fn = plain.match(/\b(attr|env)\(/i);
@@ -773,6 +796,11 @@ function parseStep(raw, fallbackAssertion = "visible") {
  * before, so an unbalanced quote in one step cannot swallow the `->` after it.
  */
 function splitSteps(rest) {
+  // Spans split only on spaces, so a tab used to glue `css=#x<TAB>style=color:red` into one
+  // selector that matched nothing. Say so before the run.
+  if (/\t/.test(String(rest))) {
+    throw new Error(`scenario "${rest}": separate words with spaces, not a tab`);
+  }
   const source = String(rest);
   const parts = [];
   let from = 0;
@@ -784,7 +812,9 @@ function splitSteps(rest) {
       if ((quote === '"' || quote === "'") && matchingCloser(source, at, quote) >= 0) {
         at = matchingCloser(source, at, quote) + 1;
       } else {
-        while (at < source.length && !/\s/.test(source[at])) at++;
+        // An unquoted value ends at a space or at "->": `style=opacity:1->css=#b visible` is two
+        // steps. A value with a literal "->" has to be quoted.
+        while (at < source.length && !/\s/.test(source[at]) && source.slice(at, at + 2) !== "->") at++;
       }
       index = at - 1;
       continue;
