@@ -127,7 +127,7 @@ final class PipelineBoardUi {
             <div class="b-trust"><label><input type="checkbox" id="board-trust"> Trust the coordinator: it answers this run's decisions itself</label>
             <p class="b-trust-warn" id="board-trust-warn" hidden>At your own risk. It accepts work the reviewers passed (including the visual check, and work with only minor, non-blocking notes open), sends must-fix findings back to the writer, retries temporary failures and switches vendors, without asking you. Accepting a gap in the agreed checks, or the findings of a Review-mode run, stays with you. That can spend money and accept work nobody looked at. It never lands, commits or pushes, stops after 4 answers in a row, and leaves anything it is not sure of to you.</p></div>
             <div class="b-bar"><button type="button" class="b-btn" id="board-preview">Preview</button>
-            <button type="button" class="b-btn b-go" id="board-start" disabled>Start run</button>
+            <button type="button" class="b-btn b-go" id="board-start" disabled title="Press Preview first: Start runs exactly the cast the preview showed">Start run</button>
             <span class="b-status" id="board-status" role="status" aria-live="polite"></span></div>
             </div>
             <aside class="b-side"><div class="b-card"><h2>Active runs</h2><div id="board-jobs"><p class="b-cap">No runs yet.</p></div></div></aside>
@@ -235,7 +235,9 @@ final class PipelineBoardUi {
             es.addEventListener('change',()=>{const c=state.chosen[stage.stage];if(es.value===(slot.effort||''))delete c.effort[slot.profile];else c.effort[slot.profile]=es.value;invalidate();render()});
             elab.append(es);f.append(elab)}box.append(f);
             }
-            else{const make=el('button','b-link','Make primary');make.type='button';if(slot.eligible===false){make.disabled=true;make.title='Not eligible: '+(slot.rejected||'unavailable')}make.addEventListener('click',()=>drop(ref,{stage:stage.stage,profile:state.chosen[stage.stage].order[0],index:0}));box.append(make)}
+            else{const make=el('button','b-link','Make primary');make.type='button';if(slot.eligible===false){make.disabled=true;make.title='Not eligible: '+(window.oseerCodeText||String)(slot.rejected||'unavailable')}make.addEventListener('click',()=>drop(ref,{stage:stage.stage,profile:state.chosen[stage.stage].order[0],index:0}));box.append(make);
+            // A profile that only lacks its one-time check can be prepared here; a Ping does not do it.
+            if(slot.eligible===false&&slot.rejected==='profile_unverified')box.append(prepareButton(slot))}
             return box}
             function stageView(stage){if(stage.kind!=='role'){const c=el('div','b-stage b-check');c.append(el('h3',null,stage.label));
             c.append(el('div','b-cap',stage.kind==='gates'?'Checks run here':stage.kind==='browser'?'Browser scenarios':stage.kind));
@@ -308,6 +310,8 @@ final class PipelineBoardUi {
             if(d.budget_plan){const bp=d.budget_plan,min=Number(bp.minimum_success_calls||0),cap=Number(bp.requested_cap||0);
             const fit=bp.sufficient_for_success!==false;const extra=cap>0&&cap>=min?' · '+(cap-min)+' left for repairs':'';
             body.append(el('p',fit?'b-cap':'b-no','Calls: '+min+' minimum · '+(cap>0?'cap '+cap:'no cap')+extra+(fit?'':' (cap too small to finish)')))}
+            // What the last recorded check of a cast profile said: the preview pays for no new check.
+            for(const w of d.check_warnings||[])body.append(el('p','b-no',w.stage+': '+(w.fallback?'fallback ':'')+w.profile+' — last check: '+(window.oseerCodeText||String)(w.code)+(w.checked_at?' ('+new Date(w.checked_at).toLocaleString()+')':'')));
             for(const m of d.model_drift||[]){let text;if(m.expected_model!=null)text=m.stage+': chose '+m.expected_model+', would run '+(m.actual_model||'the CLI default');else if(m.expected_profile!=null)text=m.stage+': chose profile '+m.expected_profile+', would run '+(m.actual_profile||'another profile');else if(m.expected_effort!=null)text=m.stage+': chose effort '+m.expected_effort+', would run '+(m.actual_effort||'none');else text=m.stage+': the dry run refused this stage';if(m.message)text+=' — '+m.message;body.append(el('p','b-no',text))}}
             $('board-preview').addEventListener('click',async()=>{invalidate();const g=state.generation;
             if(state.mode!=='review'&&!$('board-goal').value.trim()){status('Describe what should be done first.',true);$('board-goal').focus();return}
@@ -316,13 +320,13 @@ final class PipelineBoardUi {
             $('board-preview').disabled=true;status('Previewing… nothing is paid for yet.');
             try{const d=await api('/api/launch/preview',{kind:state.mode==='review'?'review':'do',params:params()});if(g!==state.generation)return;showResult(d);
             const ready=!!d.preview_id&&d.dry_run_exit===0;state.preview=ready?d:null;$('board-start').disabled=!ready;
-            status(ready?'Ready. Start runs exactly this cast.':'Preview refused: '+([d.dry_run_code,d.dry_run_message].filter(Boolean).join(' · ')||refusal(d)),!ready)}
+            status(ready?((d.check_warnings||[]).length?'Ready, but '+d.check_warnings.length+' profile(s) failed their last check (listed above); the pre-run check may stop on them.':'Ready. Start runs exactly this cast.'):'Preview refused: '+([d.dry_run_code,d.dry_run_message].filter(Boolean).join(' · ')||refusal(d)),!ready)}
             catch(e){if(g===state.generation)status(e.message,true)}finally{$('board-preview').disabled=false}});
             $('board-trust').addEventListener('change',()=>{$('board-trust-warn').hidden=!$('board-trust').checked});
             // Trust covers one run: it is asked again for the next one, a new mode, or after Reset.
             function resetTrust(){$('board-trust').checked=false;$('board-trust-warn').hidden=true}
             $('board-start').addEventListener('click',async()=>{const p=state.preview;if(!p)return;$('board-start').disabled=true;status('Starting…');
-            try{const j=await api('/api/launch/start',{preview_id:p.preview_id,confirm:true,trust_coordinator:$('board-trust').checked});state.preview=null;resetTrust();status('Started.');if(window.overseerOpenRun&&j.run_id)window.overseerOpenRun(j.run_id,j.id)}
+            try{const j=await api('/api/launch/start',{preview_id:p.preview_id,confirm:true,trust_coordinator:$('board-trust').checked});state.preview=null;resetTrust();status('Started.');if(j.run_id){window.oseerStartingRuns=window.oseerStartingRuns||{};window.oseerStartingRuns[j.run_id]={run_id:j.run_id,task_id:j.label||j.run_id,state:'starting',started_at:new Date().toISOString(),steps:[]};if(window.overseerShellDraw)window.overseerShellDraw()}if(window.overseerOpenRun&&j.run_id)window.overseerOpenRun(j.run_id,j.id)}
             catch(e){status(e.message,true);$('board-start').disabled=false}});
             function setMode(mode,quiet){if(!MODES[mode])mode='build';if(mode!==state.mode)resetTrust();state.mode=mode;const m=MODES[mode];
             for(const b of root.querySelectorAll('.b-mode'))b.setAttribute('aria-checked',String(b.dataset.mode===mode));
@@ -386,6 +390,15 @@ final class PipelineBoardUi {
             if(j.advance_to_gates)row.append(gatesButton(j));box.append(row)}
             if(rest.length){const more=el('button','b-link',state.showAllJobs?'Only this project':'Show '+rest.length+' from other projects');more.type='button';
             more.addEventListener('click',()=>{state.showAllJobs=!state.showAllJobs;drawJobs(state.jobs,true)});box.append(more)}}
+            // The same one-time verification as Roles & Vendors › Prepare model: a real, paid call.
+            function prepareButton(slot){const b=el('button','b-link','Prepare');b.type='button';
+            b.title='Run the one-time check that makes '+slot.profile+' eligible. It is a real call to the vendor and can take a few minutes.';
+            b.addEventListener('click',async()=>{b.disabled=true;status('Preparing '+slot.profile+'… this is a real call and can take a few minutes.');
+            try{const m=await (await fetch('/api/models',{cache:'no-store'})).json();const p=(m.profiles||[]).find(x=>x.name===slot.profile);
+            if(!p)throw new Error(slot.profile+' is not in the profile list');
+            const r=await fetch('/api/models/verify',{method:'POST',headers:{'Content-Type':'application/json','X-Overseer-Token':key},body:JSON.stringify({name:p.name,revision:p.revision})});
+            const j=await r.json().catch(()=>({}));if(!r.ok||j.ok===false)throw new Error(slot.profile+' did not pass its check: '+(j.message||j.code||r.status));
+            status(slot.profile+' is ready.');load()}catch(e){status(e.message,true);b.disabled=false}});return b}
             // A running job can be stopped from where it is listed, not only from More › Advanced.
             function stopButton(j){const b=el('button','b-link','Stop');b.type='button';b.title='Stop this run. Work it already did stays in its worktree.';
             b.addEventListener('click',async()=>{if(!confirm('Stop '+(j.label||j.id)+'?'))return;b.disabled=true;

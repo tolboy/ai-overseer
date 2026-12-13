@@ -33,6 +33,12 @@ public final class OverviewKpiUiTest implements Suite {
         check.contains("a failed review is not shown as done", shell, "&&(d.ok===true||nFindings>0)");
         // Durations use the UI language's decimal separator.
         check.that("no hardcoded decimal comma", !shell.contains("replace('.',',')"));
+        check.contains("codes are shown in words with the code beside them", shell, "window.oseerCodeText=window.oseerCodeText||");
+        check.that("and rendered in the page language", !shell.contains("{{t:code."));
+        check.that("Build this plan asks on the page, not in a browser dialog", !shell.contains("window.confirm('Build"));
+        check.contains("with the cast listed", shell, "run-detail-plan-confirm");
+        check.contains("a started run is listed while its pre-run checks run", shell, "window.oseerStartingRuns||{}");
+        check.contains("the decision page opens beside the dashboard", page, "form.target='_blank'");
         // L25: a detached run exits at its gate; the question is still open and the dashboard
         // answers it. "closed" next to a Resume button read as the opposite.
         check.that("a pending decision is never called closed", !page.contains("no longer waiting"));

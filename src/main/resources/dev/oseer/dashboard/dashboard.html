@@ -154,6 +154,8 @@ const td=document.createElement('td');if(actions){const form=document.createElem
 const hidden=document.createElement('input');hidden.type='hidden';hidden.name='token';hidden.value=token;const button=document.createElement('button');button.textContent='{{t:dash.open_decision}}';if(!d.page_open)button.title='{{t:dash.dashboard_resumes_the_wait}}';form.append(hidden,button);td.append(form)}else td.textContent='oseer decide '+d.run_id;
 tr.append(td);body.append(tr)}$('pending-empty').hidden=rows.length>0;drawDecideCards(rows)}
 function decideForm(runId,label){const form=document.createElement('form');form.method='post';form.action='/decide/'+encodeURIComponent(runId);
+// The decision page lives on its own port: open it beside the dashboard rather than leaving it.
+form.target='_blank';form.rel='noopener';
 const hidden=document.createElement('input');hidden.type='hidden';hidden.name='token';hidden.value=token;const button=document.createElement('button');button.className='primary';button.textContent=label;form.append(hidden,button);return form}
 window.overseerDecideForm=(runId)=>actions?decideForm(runId,'{{t:dash.open_decision}}'):null;
 function drawDecideCards(rows){const box=$('decide-cards');box.replaceChildren();$('needs-you').hidden=!rows.length;

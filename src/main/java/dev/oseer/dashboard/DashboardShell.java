@@ -138,7 +138,7 @@ final class DashboardShell {
             </section>
             """;
 
-    static final String SCRIPT = """
+    static final String SCRIPT = CodeTextUi.JS + """
             (function(){const sw=document.getElementById('lang-switch');if(!sw)return;sw.value=document.documentElement.lang||'en';sw.addEventListener('change',()=>{document.cookie='oseer_lang='+encodeURIComponent(sw.value)+';path=/;max-age=31536000;samesite=strict';location.reload()})})();
             (()=>{'use strict';document.documentElement.classList.add('js');
             const el=id=>document.getElementById(id),pageToken=document.querySelector('meta[name=oseer-token]').content;
@@ -212,7 +212,11 @@ final class DashboardShell {
             const outcomeText={plan:'Plan ready',running:'{{t:shell.in_progress}}',waiting:'{{t:dash.awaiting_your_decision}}',passed:'{{t:shell.ready_for_decision}}',failed:'{{t:shell.stopped}}',unknown:'—'};
             const outcomeColor={plan:'#7fb8d8',running:'var(--warn)',waiting:'#e0a040',passed:'var(--ok)',failed:'var(--bad)',unknown:'var(--idle)'};
             function runCost(r){const c=r.chain||{};return {usd:c.cost_usd??r.total_cost_usd,unpriced:c.unpriced_calls??r.unpriced_calls}}
-            function drawRunCards(){const list=el('run-cards');if(!list)return;list.replaceChildren();const runs=(data.runs||[]).slice(0,30);el('run-cards-empty').hidden=runs.length>0;list.hidden=!runs.length;
+            function drawRunCards(){const list=el('run-cards');if(!list)return;list.replaceChildren();
+            // A run just started from the board has no record yet while its pre-run checks run;
+            // show it as starting instead of "No runs yet" (PR #70 live review L6).
+            const known=new Set((data.runs||[]).map(r=>r.run_id));const starting=Object.values(window.oseerStartingRuns||{}).filter(r=>!known.has(r.run_id)&&Date.now()-Date.parse(r.started_at)<600000);
+            const runs=starting.concat(data.runs||[]).slice(0,30);el('run-cards-empty').hidden=runs.length>0;list.hidden=!runs.length;
             for(const r of runs){const li=make('li');const id=make('div');const open=make('button',r.task_id??r.run_id,'linkish id');open.type='button';open.addEventListener('click',()=>{location.hash='run/'+encodeURIComponent(r.run_id)});
             id.append(open,make('div',r.run_id+(r.started_at?' · '+new Date(r.started_at).toLocaleString():''),'sub'));
             const o=outcomeOf(r);const verdict=make('div');verdict.append(make('span',outcomeText[o],'chip '+(o==='waiting'?'pending':o==='plan'?'passed':o)),make('div',r.state==='running'?'{{t:shell.agent_running}}':r.state==='starting'?'{{t:shell.no_agent_dispatched_yet}}':String(r.reason??'').replaceAll('_',' '),'sub'));
@@ -248,7 +252,7 @@ final class DashboardShell {
             if(c.new_failed_tests?.length)td.append(make('div','{{t:shell.new_failed_test_ids}} '+c.new_failed_tests.join(', '),'muted'));
             tr.append(td);t.append(tr)}parent.append(t)}
             function drawDetail(d){el('run-detail-title').textContent=(d.task_id??'—')+' · '+d.run_id;const state=el('run-detail-state');
-            const causes=(d.stop_causes||[]).map(c=>[c.stage,c.profile,c.http_status?'HTTP '+c.http_status:null,c.code].filter(Boolean).join(' · ')).join(' → ');
+            const causes=(d.stop_causes||[]).map(c=>[c.stage,c.profile,c.http_status?'HTTP '+c.http_status:null,c.code?window.oseerCodeText(c.code):null,c.detail].filter(Boolean).join(' · ')).join(' → ');
             const nFindings=(d.findings||[]).length;const reviewDone=d.mode==='review'&&(d.state==='finished'||d.state==='awaiting_decision')&&(d.ok===true||nFindings>0);
             const verdict=reviewDone?('Review done · '+(nFindings?nFindings+(nFindings===1?' finding':' findings'):'no findings')):(d.state==='finished'||d.state==='awaiting_decision')?(d.ok===true?'{{t:shell.ready_for_decision}}':'{{t:shell.stopped}}: '+(causes||d.reason||'—')):statusText[d.state]??d.state;state.textContent=verdict;state.className='chip '+(d.state==='running'||d.state==='starting'?'running':d.ok===true?'passed':d.ok===false?'failed':'unknown');
             const facts=el('run-detail-facts');facts.replaceChildren();const fact=(k,v)=>{const s=make('span',k+' ');s.append(make('b',v));facts.append(s)};const t=d.totals||{};
@@ -309,10 +313,19 @@ final class DashboardShell {
             build.addEventListener('click',async()=>{if(p.changed_since_review&&!confirm('The task file is no longer the plan that was reviewed. Build it anyway?'))return;build.disabled=true;note.textContent='Checking who would build it… nothing is paid for yet.';
             try{const pv=await launch('/api/launch/preview',{kind:'run',params:{task:p.task_id,project:p.project,in_place:true}});
             if(!pv.preview_id||pv.dry_run_exit!==0)throw Error('the dry run refused: '+[pv.dry_run_code,pv.dry_run_message].filter(Boolean).join(' · '));
-            const cast=(pv.cast||[]).filter(r=>r.profile&&!r.skipped).map(r=>r.stage+': '+r.profile+(r.model?' ('+r.model+')':'')).join('\\n');
-            if(!window.confirm('Build '+p.task_id+' in its worktree with:\\n'+cast+'\\n\\nThese calls can pay vendors.')){note.textContent='';return}
-            const j=await launch('/api/launch/start',{preview_id:pv.preview_id,confirm:true,trust_coordinator:trust.checked});note.textContent='Started.';if(j.run_id)window.overseerOpenRun(j.run_id,j.id)}
-            catch(e){note.textContent='Could not start: '+e.message}finally{build.disabled=false}});
+            // The cast is shown on the page, not in a browser dialog: the person reads who builds it
+            // and starts it with the same Trust choice (PR #70 live review M9).
+            const confirmBox=el('run-detail-plan-confirm')||make('div',null,'plan-confirm');confirmBox.id='run-detail-plan-confirm';confirmBox.replaceChildren();
+            confirmBox.append(make('p','Build '+p.task_id+' in its worktree with these calls. They can pay vendors.'));
+            const ul=make('ul');for(const r of (pv.cast||[]).filter(r=>r.profile&&!r.skipped))ul.append(make('li',r.stage+': '+r.profile+(r.model?' ('+r.model+')':'')+(r.effort?' · '+r.effort:'')));confirmBox.append(ul);
+            if(trust.checked)confirmBox.append(make('p','The coordinator answers this build\u2019s decisions itself (Trust is on).','warn'));
+            const go=make('button','Start build','primary');go.type='button';const cancel=make('button','Cancel');cancel.type='button';
+            const acts=make('div',null,'acts');acts.style.cssText='display:flex;gap:10px;margin-top:8px';acts.append(go,cancel);confirmBox.append(acts);box.append(confirmBox);note.textContent='';
+            cancel.addEventListener('click',()=>{confirmBox.remove();build.disabled=false});
+            go.addEventListener('click',async()=>{go.disabled=true;cancel.disabled=true;try{const j=await launch('/api/launch/start',{preview_id:pv.preview_id,confirm:true,trust_coordinator:trust.checked});
+            confirmBox.remove();note.textContent='Started.';if(j.run_id)window.overseerOpenRun(j.run_id,j.id)}catch(e){note.textContent='Could not start: '+e.message;go.disabled=false;cancel.disabled=false}finally{build.disabled=false}});
+            return}
+            catch(e){note.textContent='Could not start: '+e.message;build.disabled=false}});
             const row=make('div',null,'acts');row.style.cssText='display:flex;gap:14px;align-items:center;margin-top:12px';row.append(build,trustLabel,note);box.append(row,make('div',p.file,'plan-file'))}
             const unsettled=d=>d.state==='running'||d.state==='starting'||d.state==='no_summary';
             async function loadRun(){const generation=detailGeneration,id=detailRun;if(!id)return;

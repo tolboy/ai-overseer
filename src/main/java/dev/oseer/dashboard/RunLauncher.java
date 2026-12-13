@@ -200,6 +200,41 @@ public final class RunLauncher implements AutoCloseable {
         return LaunchFingerprinter.project(raw, defaultProject);
     }
 
+    /**
+     * The profiles of this cast, fallbacks included, whose newest recorded check failed. A
+     * preview makes no paid calls, so it used to say "Ready" while the run's pre-run check was
+     * about to stop on a profile already known to be signed out or out of quota (PR #70 live
+     * review L1). This is what was last recorded, not a new check.
+     */
+    List<Map<String, Object>> lastFailedChecks(List<Map<String, Object>> cast) {
+        List<Map<String, Object>> warnings = new ArrayList<>();
+        Map<String, Map<String, Object>> receipts;
+        try {
+            receipts = dev.oseer.execution.CheckEvidence.current(home, dev.oseer.config.UserConfig.load(home));
+        } catch (Exception unreadable) {
+            return warnings;
+        }
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (Map<String, Object> row : cast) {
+            if (row.get("skipped") != null) continue;
+            List<String> names = new ArrayList<>();
+            if (row.get("profile") instanceof String primary) names.add(primary);
+            if (row.get("fallbacks") instanceof List<?> fallbacks) for (Object name : fallbacks) names.add(String.valueOf(name));
+            for (String name : names) {
+                Map<String, Object> receipt = receipts.get(name);
+                if (receipt == null || Boolean.TRUE.equals(receipt.get("ok")) || !seen.add(name)) continue;
+                Map<String, Object> warning = new LinkedHashMap<>();
+                warning.put("stage", row.get("stage"));
+                warning.put("profile", name);
+                warning.put("fallback", !name.equals(row.get("profile")));
+                warning.put("code", receipt.get("code"));
+                if (receipt.get("checked_at") != null) warning.put("checked_at", receipt.get("checked_at"));
+                warnings.add(warning);
+            }
+        }
+        return warnings;
+    }
+
     public Map<String, Object> preview(Map<String, Object> payload) throws Refused {
         String kind = LaunchCommandBuilder.string(payload.get("kind"), "do");
         Map<String, Object> params = Maps.copyMap(payload.get("params"));
@@ -275,6 +310,8 @@ public final class RunLauncher implements AutoCloseable {
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("ok", succeeded);
         if (!models.cast().isEmpty()) view.put("cast", models.cast());
+        List<Map<String, Object>> failedChecks = lastFailedChecks(models.cast());
+        if (!failedChecks.isEmpty()) view.put("check_warnings", failedChecks);
         if (budgetPlan != null) view.put("budget_plan", budgetPlan);
         if (stop != null) {
             view.put("dry_run_code", "preflight_stop");

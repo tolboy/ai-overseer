@@ -70,6 +70,16 @@ public final class PipelineBoardPageTest implements Suite {
             String boardHtml = page.substring(board, page.indexOf("</section>", board));
             check.that("the board carries no Cyrillic", boardHtml.codePoints().noneMatch(c -> Character.UnicodeBlock.of(c) == Character.UnicodeBlock.CYRILLIC));
             check.that("the board script has no unrendered message keys", !PipelineBoardUi.SCRIPT.contains("{{"));
+            // PR #70 UI follow-ups.
+            check.contains("a running job can be stopped from the board", PipelineBoardUi.SCRIPT,
+                    "api('/api/launch/cancel',{job:j.id})");
+            check.contains("an unverified profile can be prepared from the board", PipelineBoardUi.SCRIPT,
+                    "slot.rejected==='profile_unverified')box.append(prepareButton(slot))");
+            check.contains("the preview lists the last failed checks of the cast", PipelineBoardUi.SCRIPT,
+                    "for(const w of d.check_warnings||[])");
+            check.contains("a started run shows before its record exists", PipelineBoardUi.SCRIPT,
+                    "window.oseerStartingRuns[j.run_id]=");
+            check.that("Start says why it is disabled", PipelineBoardUi.HTML.contains("Press Preview first"));
             check.contains("drag rules live in one function", PipelineBoardUi.SCRIPT, "function canDrop(src,dst)");
             check.contains("preview sends a model only when one was picked", PipelineBoardUi.SCRIPT,
                     "if(picked&&s.can_set_model)p.model[stage.stage]=picked");
