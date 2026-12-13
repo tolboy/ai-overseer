@@ -51,7 +51,9 @@ contract. Overseer compiles that draft; Overseer does not trust it.
    through a selector (`css=#lamp-yellow.on visible`). When the colour, opacity or
    size a person would see is part of the goal, say it with `style=`, using the
    exact value the deliverable will set; do not guess a colour the code does not
-   name. Every scenario needs at
+   name. The value must mean the same on any element: a colour, a number, a px
+   length or a keyword. `em`, `rem`, `vw`, `vh`, a percentage of a size, `inherit`
+   and `currentcolor` are refused; write the px value instead. Every scenario needs at
    least one `testid=`, `css=` or `role=` step. Do not demand a scenario the grammar
    cannot run — a key chord, a hover, a drag — and do not invent a data-testid the
    deliverable does not create. Say that such a check needs manual verification or

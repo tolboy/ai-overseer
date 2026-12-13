@@ -41,13 +41,16 @@
  *   style=PROPERTY:VALUE
  *              the last word of a matcher step: the matched element's computed
  *              PROPERTY equals VALUE (`css=.lamp.red.on style=background-color:#e53935`).
- *              VALUE is applied to the element itself for the moment it is read
- *              (inline, !important, transitions off) and the style attribute is then
- *              restored, so `#e53935`, `rgb(229,57,53)` and a named colour compare as
- *              the browser draws them, and %, em, calc(), var() and display resolve
- *              in the element's own context. The two serializations are compared
- *              exactly, with no case folding. A value the browser rejects, a var()
- *              this element does not define (with no fallback), and an empty
+ *              The page under test is only read. VALUE is resolved in a blank page
+ *              of the same browser, so `#e53935`, `rgb(229,57,53)` and a named colour
+ *              compare as the browser draws them, and var() is substituted with the
+ *              element's own custom properties first. VALUE must mean the same on any
+ *              element: a colour, a number, a px length, a keyword. em, rem, vw, vh,
+ *              a percentage of a size, inherit and currentcolor are refused before
+ *              the run; write the px value the browser computes (a failing step prints
+ *              it). The serializations are compared exactly, with no case folding. A
+ *              value the browser rejects, a var() this element does not define (with
+ *              no fallback) or one that substitutes into no valid value, and an empty
  *              computed value all fail the step rather than pass it. Quote the whole
  *              PROPERTY:VALUE when it has spaces: `style="font-family:'Arial Black'"`;
  *              quotes inside it are CSS and are kept. One style= per step, as its
@@ -207,6 +210,161 @@ const KNOWN_VERBS = new Set(["text", "css", "testid", "role", "press", "style"])
  */
 const STYLE_PROPERTY = /^(--[a-z0-9_-]+|-?[a-z][a-z0-9-]*)$/i;
 
+/** Index of the `)` that closes the `(` at `open`, skipping quoted strings, or -1. */
+function closingParen(source, open) {
+  let depth = 0;
+  for (let index = open; index < source.length; index++) {
+    const ch = source[index];
+    if (ch === '"' || ch === "'") {
+      const end = source.indexOf(ch, index + 1);
+      if (end < 0) return -1;
+      index = end;
+    } else if (ch === "(") {
+      depth++;
+    } else if (ch === ")" && --depth === 0) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+/** Every custom property name a value mentions, fallbacks included: reading one is harmless. */
+function varNames(value) {
+  return [...new Set([...String(value).matchAll(/var\(\s*(--[A-Za-z0-9_-]+)/g)].map((m) => m[1]))];
+}
+
+/**
+ * Substitute var() the way the cascade does: a defined variable's value, else its fallback,
+ * evaluated only when it is used, else nothing to compare. A fallback that is never reached
+ * is never looked at, so `var(--local, var(--zzz))` with `--local` defined is fine. Quoted
+ * strings are copied as they are. Returns {value} or {error, name}.
+ */
+function substituteVars(value, lookup) {
+  const source = String(value);
+  let out = "";
+  for (let index = 0; index < source.length; index++) {
+    const ch = source[index];
+    if (ch === '"' || ch === "'") {
+      const end = source.indexOf(ch, index + 1);
+      if (end < 0) return { error: "unbalanced" };
+      out += source.slice(index, end + 1);
+      index = end;
+      continue;
+    }
+    if (/^var\(/i.test(source.slice(index, index + 4)) && !(index > 0 && /[\w-]/.test(source[index - 1]))) {
+      const close = closingParen(source, index + 3);
+      if (close < 0) return { error: "unbalanced" };
+      const inner = source.slice(index + 4, close);
+      let comma = -1;
+      for (let at = 0, depth = 0; at < inner.length; at++) {
+        if (inner[at] === "(") depth++;
+        else if (inner[at] === ")") depth--;
+        else if (inner[at] === "," && depth === 0) { comma = at; break; }
+      }
+      const name = (comma < 0 ? inner : inner.slice(0, comma)).trim();
+      const defined = lookup(name);
+      if (defined) {
+        out += defined;
+      } else if (comma >= 0) {
+        const fallback = substituteVars(inner.slice(comma + 1).trim(), lookup);
+        if (fallback.error) return fallback;
+        out += fallback.value;
+      } else {
+        return { error: "undefined_variable", name };
+      }
+      index = close;
+      continue;
+    }
+    out += ch;
+  }
+  return { value: out.trim() };
+}
+
+/**
+ * Properties whose computed value is a used length, so a percentage in them resolves against
+ * this element's containing block or parent font, not against anything the scenario says.
+ */
+const LAYOUT_PERCENT = /^(width|height|(min|max)-(width|height)|(margin|padding)(-(top|right|bottom|left|block|inline)(-(start|end))?)?|top|right|bottom|left|inset(-(block|inline)(-(start|end))?)?|font-size|line-height|(row-|column-)?gap)$/;
+
+/**
+ * Why a value cannot be resolved anywhere but on this element, or null. Relative lengths,
+ * viewport and container units, inherit-like keywords, currentcolor, attr() and env() all
+ * mean something only in the element's own context; a percentage does in the layout
+ * properties above. Colour functions keep their percentages: `hsl(0 100% 50%)` is a colour
+ * anywhere. Custom properties are token lists and are never resolved, so any value is fine.
+ */
+function contextProblem(property, value) {
+  if (property.startsWith("--")) return null;
+  // Strings, url() and colour functions are context-free whatever they contain.
+  let plain = String(value).replace(/"[^"]*"|'[^']*'/g, '""');
+  plain = plain.replace(/\burl\([^)]*\)/gi, "url()");
+  for (;;) {
+    const colour = plain.search(/\b(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\(/i);
+    if (colour < 0) break;
+    const open = plain.indexOf("(", colour);
+    const close = closingParen(plain, open);
+    if (close < 0) break;
+    plain = plain.slice(0, colour) + "colour" + plain.slice(close + 1);
+  }
+  const unit = plain.match(/(?:\d|\.)\s*(r?em|r?ex|r?ch|r?cap|r?ic|r?lh|[sld]?v(?:w|h|i|b|min|max)|cq(?:w|h|i|b|min|max))\b/i);
+  if (unit) return `"${unit[1]}" depends on the element's font or viewport`;
+  if (/%/.test(plain) && LAYOUT_PERCENT.test(property)) return `a percentage of ${property} depends on the element's layout`;
+  const keyword = plain.match(/\b(inherit|unset|revert|revert-layer|currentcolor)\b/i);
+  if (keyword) return `"${keyword[1]}" depends on the element's ancestors`;
+  const fn = plain.match(/\b(attr|env)\(/i);
+  if (fn) return `${fn[1]}() depends on the element and its page`;
+  return null;
+}
+
+/**
+ * Runs in the blank resolver tab, never in the page under test. Is the value valid for the
+ * property on a fresh declaration, and what does a plain, unpositioned element compute for
+ * it? Relative URLs resolve against the tested page's base.
+ */
+const RESOLVE = `(request) => {
+  const fresh = document.createElement("div").style;
+  try { fresh.setProperty(request.property, request.value); } catch (e) { return { accepted: false }; }
+  if (fresh.getPropertyValue(request.property) === "") return { accepted: false };
+  let base = document.querySelector("base");
+  if (!base) { base = document.createElement("base"); document.head.appendChild(base); }
+  if (request.base) base.href = request.base;
+  const probe = document.createElement("div");
+  probe.style.setProperty(request.property, request.value);
+  document.body.appendChild(probe);
+  const resolved = getComputedStyle(probe).getPropertyValue(request.property).trim();
+  probe.remove();
+  return { accepted: true, resolved };
+}`;
+
+async function resolveExpected(resolver, property, value, base) {
+  const answer = await resolver.send("Runtime.evaluate", {
+    expression: `(${RESOLVE})(${JSON.stringify({ property, value, base })})`,
+    returnByValue: true,
+  });
+  return answer.result?.value || { accepted: false };
+}
+
+/**
+ * A blank page in the same browser, for resolving expected values. Opened once, and only when
+ * a scenario has a style step. Its own background window, so the page under test stays the
+ * visible, focused one: a tab that took the foreground would put the tested page's
+ * requestAnimationFrame and timers into background throttling.
+ */
+async function openResolver(versionWs) {
+  const port = (versionWs.match(/:(\d+)/) || [])[1] || "9222";
+  const browserCdp = await Cdp.connect(versionWs);
+  try {
+    const { targetId } = await browserCdp.send("Target.createTarget",
+      { url: "about:blank", newWindow: true, background: true });
+    if (!targetId) throw new Error("browser did not open a page for resolving style values");
+    const resolver = await Cdp.connect(`ws://127.0.0.1:${port}/devtools/page/${targetId}`);
+    await resolver.send("Runtime.enable");
+    return resolver;
+  } finally {
+    browserCdp.close();
+  }
+}
+
 /**
  * `style=background-color:#e53935` or `style="font-family:'Arial Black'"` → {property, expected}.
  * One quoting form: quotes around the whole PROPERTY:VALUE belong to the step and are removed;
@@ -226,6 +384,12 @@ function parseStyle(stepText, word) {
   }
   if (!STYLE_PROPERTY.test(property)) {
     throw new Error(`scenario "${stepText}": style= does not know the CSS property "${property}"`);
+  }
+  const relative = contextProblem(property.toLowerCase(), expected);
+  if (relative) {
+    throw new Error(`scenario "${stepText}": style= compares values that mean the same on any element `
+      + `(a colour, a number, a px length, a keyword), and ${relative}. Write the value the browser `
+      + `computes instead, such as 40px for 2em: a failing step prints it.`);
   }
   return { property: property.toLowerCase().startsWith("--") ? property : property.toLowerCase(), expected };
 }
@@ -362,13 +526,19 @@ function leadingVerb(word) {
  * then said the scenario was fine. Quoted and escaped matcher text is not a token.
  */
 function rejectUnknownVerbs(text) {
+  let afterStyle = false;
   for (const span of unquotedTokenSpans(text)) {
-    if (span.escaped) continue;
     const word = spanText(text, span);
+    if (/^style=/i.test(word)) { afterStyle = true; continue; }
+    if (span.escaped) continue;
     const verb = word.match(/^([a-z][a-z0-9_-]*)=/i);
     if (!verb) continue;
     if (KNOWN_VERBS.has(verb[1].toLowerCase())) continue;
     const shown = leadingVerb(word) || word;
+    if (afterStyle) {
+      throw new Error(`scenario "${text}": a style= value ends at the first space, so "${shown}" was read `
+        + `as a step of its own. If it is part of the value, quote all of it: style="PROPERTY:VALUE".`);
+    }
     throw new Error(`scenario "${text}": unknown step "${shown}". `
       + `A step is a matcher (text=, css=, testid=, role=) with visible, hidden, click, `
       + `click@x,y, focused or style=PROPERTY:VALUE, or press=KEY (Escape, Enter, Tab, Space, `
@@ -387,7 +557,6 @@ const WAIT_MAX_SECONDS = 120;
 const WAIT_FOR_STEP = /^wait-for\s*=?\s*(.+)$/i;
 const WAIT_FOR_SECONDS = 15;
 const NO_CONSOLE_ERRORS = /^no[-_ ]?console[-_ ]?errors$/i;
-const NO_CONSOLE_ERRORS_ANYWHERE = /\bno[-_ ]?console[-_ ]?errors\b/i;
 
 /**
  * The matchers that survive a rename, and so can carry a required contract.
@@ -448,6 +617,13 @@ function parseStep(raw, fallbackAssertion = "visible") {
         + `(wait-for=css=.ready, wait-for=testid=hearth), not "${body}"`);
     }
     const valueSpans = unquotedTokenSpans(typed[2]);
+    // `wait-for=css=#x style = opacity:1` used to validate: the spaced style became selector text.
+    for (const extraSpan of valueSpans.slice(1)) {
+      if (/^style(=|$)/i.test(spanText(typed[2], extraSpan))) {
+        throw new Error(`scenario "${text}": wait-for takes one matcher and asserts only that it appears. `
+          + `Compare a style in the next step: "wait-for=css=.panel -> css=.panel style=opacity:1".`);
+      }
+    }
     for (const extraSpan of valueSpans.slice(1)) {
       if (extraSpan.escaped) continue;
       const shown = leadingVerb(spanText(typed[2], extraSpan));
@@ -487,7 +663,9 @@ function parseStep(raw, fallbackAssertion = "visible") {
         + `around "=": "css=.lamp.red.on style=background-color:#e53935".`);
     }
   }
-  const styleSpans = stepSpans.filter((span) => !span.escaped && /^style=/i.test(spanText(text, span)));
+  // A backslash later in the value (`style=--tag:a\=b`) does not make the word a selector:
+  // the step verb is the literal `style=` at its start.
+  const styleSpans = stepSpans.filter((span) => /^style=/i.test(spanText(text, span)));
   if (styleSpans.length > 1) {
     throw new Error(`scenario "${text}": one style= per step. Check the second property in its `
       + `own step: "css=.lamp style=opacity:1 -> css=.lamp style=background-color:#e53935".`);
@@ -589,31 +767,29 @@ function parseStep(raw, fallbackAssertion = "visible") {
 }
 
 /**
- * A scenario's steps, split on `->` outside quotes. A quote counts the way the step tokenizer
- * counts it (it opens after a non-word character and has an unescaped closer), so
- * `style="content:'a -> b'"` stays one step. It was split in two and then refused as a
- * property named `"content`.
+ * A scenario's steps, split on `->`. Only a style= value is protected: the quoted
+ * `style="--note:'a -> b'"`, or an unquoted value up to the first space. It was split in two
+ * and then refused as a property named `"content`. Other quotes do not protect anything, as
+ * before, so an unbalanced quote in one step cannot swallow the `->` after it.
  */
 function splitSteps(rest) {
   const source = String(rest);
   const parts = [];
   let from = 0;
-  let quote = null;
-  let escaped = false;
   for (let index = 0; index < source.length; index++) {
-    const ch = source[index];
-    if (escaped) { escaped = false; continue; }
-    if (ch === "\\") { escaped = true; continue; }
-    if (quote) {
-      if (ch === quote) quote = null;
+    const atWord = index === 0 || /\s/.test(source[index - 1]) || source.slice(index - 2, index) === "->";
+    if (atWord && /^style=/i.test(source.slice(index, index + 6))) {
+      let at = index + 6;
+      const quote = source[at];
+      if ((quote === '"' || quote === "'") && matchingCloser(source, at, quote) >= 0) {
+        at = matchingCloser(source, at, quote) + 1;
+      } else {
+        while (at < source.length && !/\s/.test(source[at])) at++;
+      }
+      index = at - 1;
       continue;
     }
-    if ((ch === '"' || ch === "'") && !(index > 0 && isWordChar(source[index - 1]))
-        && matchingCloser(source, index, ch) >= 0) {
-      quote = ch;
-      continue;
-    }
-    if (ch === "-" && source[index + 1] === ">") {
+    if (source[index] === "-" && source[index + 1] === ">") {
       parts.push(source.slice(from, index).trim());
       from = index + 2;
       index++;
@@ -648,7 +824,9 @@ function parseScenario(raw) {
     const step = parseStep(extra);
     if (step) steps.push(step);
   }
-  const noConsoleErrors = NO_CONSOLE_ERRORS_ANYWHERE.test(rest);
+  // A whole step, not a word anywhere: `style="--note:'no-console-errors'"` is a CSS string
+  // and used to switch the console check on.
+  const noConsoleErrors = arrow.some((part) => NO_CONSOLE_ERRORS.test(part));
   return { raw, width, height, mobile, consoleOnly: false, steps, noConsoleErrors };
 }
 
@@ -908,59 +1086,23 @@ const PROBE = `(matcher) => {
       .filter(Boolean).slice(0, 40);
   }
   if (element && matcher.focus && typeof element.focus === "function") element.focus();
-  // What the element is painted with, and what the scenario's value means on that same
-  // element. The expected value is applied to the element itself, inline and !important,
-  // read back, and the style attribute is restored byte for byte. Only there do %, em,
-  // calc(), var() and display resolve in the element's own context: a sibling probe has
-  // another font size, containing block, custom properties and display (PR #72 review).
+  // What the element is painted with, read and nothing else. The expected value is resolved
+  // elsewhere, in a blank tab of the same browser: writing it onto this element (the second
+  // version) changed which [style] rules matched, queued mutation records the page could see,
+  // and cancelled the element's running transitions (PR #72 second review). A verifier that
+  // changes what it verifies is not one. The custom properties the expected value names are
+  // read here, so var() is substituted with this element's own values.
   let style = null;
   if (element && matcher.style) {
-    const property = matcher.style.property;
-    const expected = matcher.style.expected;
     const computed = getComputedStyle(element);
-    const actual = computed.getPropertyValue(property).trim();
-    let resolved = null;
-    let refused = null;
-    // Validity on a fresh declaration with nothing preset: a value the browser rejects
-    // leaves it empty. A probe that carried its own presets kept them for a rejected value.
-    const fresh = document.createElement("div").style;
-    try {
-      fresh.setProperty(property, expected);
-    } catch (e) { /* refused below */ }
-    if (fresh.getPropertyValue(property) === "") {
-      refused = "not_a_value";
-    } else {
-      // A var() with no fallback that this element does not define is not an expectation:
-      // it would resolve to the property's initial value and pass against a default.
-      const vars = /var\\(\\s*(--[A-Za-z0-9_-]+)\\s*(,)?/g;
-      let hit;
-      while ((hit = vars.exec(expected)) !== null) {
-        if (!hit[2] && computed.getPropertyValue(hit[1]).trim() === "") {
-          refused = "undefined_variable:" + hit[1];
-          break;
-        }
-      }
-    }
-    if (!refused) {
-      const original = element.getAttribute("style");
-      // A property with a transition reads its old value right after a change, so the
-      // check would see the lamp as it was. Transitions are off while the value is read,
-      // and the original value comes back while they are still off, so nothing animates.
-      const quiet = !/^transition/.test(property);
-      try {
-        if (quiet) element.style.setProperty("transition", "none", "important");
-        element.style.setProperty(property, expected, "important");
-        resolved = getComputedStyle(element).getPropertyValue(property).trim();
-      } finally {
-        if (quiet) {
-          element.setAttribute("style", (original || "") + ";transition:none !important");
-          void getComputedStyle(element).getPropertyValue(property);
-        }
-        if (original === null) element.removeAttribute("style");
-        else element.setAttribute("style", original);
-      }
-    }
-    style = { property, expected, resolved, accepted: !refused, refused, actual };
+    const vars = {};
+    for (const name of matcher.style.vars || []) vars[name] = computed.getPropertyValue(name).trim();
+    style = {
+      property: matcher.style.property,
+      actual: computed.getPropertyValue(matcher.style.property).trim(),
+      vars,
+      base: document.baseURI,
+    };
   }
   return {
     style,
@@ -1502,33 +1644,58 @@ async function runStep(cdp, step, outDir, label) {
   }
   if (step.assertion === "style") {
     // A fresh probe that also reads the style; the plain one above only located the element.
-    const styled = await probe(cdp, { kind: step.kind, value: step.value, style: step.style });
+    const styled = await probe(cdp, {
+      kind: step.kind, value: step.value,
+      style: { property: step.style.property, vars: varNames(step.style.expected) },
+    });
     const read = styled.style;
-    result.style = read || { property: step.style.property, expected: step.style.expected };
-    if (!styled.found) {
+    result.style = { property: step.style.property, expected: step.style.expected };
+    if (!styled.found || !read) {
       result.why = describeMiss(step, styled);
-    } else if (!read || !read.accepted) {
-      const variable = String(read?.refused || "").startsWith("undefined_variable:")
-        ? read.refused.slice("undefined_variable:".length) : null;
-      result.why = variable
-        ? `${step.kind}=${step.value} does not define ${variable}, so "${step.style.expected}" would `
+      return { result, info: styled };
+    }
+    result.style.actual = read.actual;
+    const substituted = substituteVars(step.style.expected, (name) => read.vars?.[name] || "");
+    if (substituted.error) {
+      result.why = substituted.error === "undefined_variable"
+        ? `${step.kind}=${step.value} does not define ${substituted.name}, so "${step.style.expected}" would `
           + `fall back to a default and match by accident. Give var() a fallback or name a defined variable.`
+        : `"${step.style.expected}" has an unbalanced quote or parenthesis.`;
+      return { result, info: styled };
+    }
+    const value = substituted.value;
+    if (value !== step.style.expected) result.style.substituted = value;
+    const relative = contextProblem(step.style.property, value);
+    if (relative) {
+      result.why = `"${step.style.expected}" becomes "${value}" on ${step.kind}=${step.value}, and ${relative}, `
+        + `so it cannot be compared without changing the page. Write the computed value: ${read.actual || "(empty)"}.`;
+      return { result, info: styled };
+    }
+    const answer = cdp.resolver
+      ? await resolveExpected(cdp.resolver, step.style.property, value, read.base)
+      : { accepted: false, unavailable: true };
+    result.style.resolved = answer.resolved ?? null;
+    if (answer.unavailable) {
+      result.why = "no tab was open to resolve the expected value";
+    } else if (!answer.accepted) {
+      result.why = value !== step.style.expected
+        ? `"${step.style.expected}" becomes "${value}" on ${step.kind}=${step.value}, which is not a value of `
+          + `${step.style.property}: the browser would ignore it and keep a default, so it cannot be expected.`
         : `the page does not accept "${step.style.expected}" as a value of ${step.style.property}, `
           + `so there is nothing to compare it with. Write it the way CSS would.`;
-    } else if (!read.resolved) {
-      // Two empty strings are not a match: the property says nothing on this element.
-      result.why = `${step.kind}=${step.value} reports no computed ${step.style.property} for "${step.style.expected}", `
-        + `so there is nothing to compare. Check a longhand (border-top-color, not border).`;
+    } else if (!answer.resolved) {
+      // Two empty strings are not a match: the property says nothing for this value.
+      result.why = `${step.style.property} computes to nothing for "${step.style.expected}", so there is `
+        + `nothing to compare. Check a longhand (border-top-color, not border).`;
     } else {
-      // Both strings are the browser's own serialization on the same element, so they are
-      // compared as they are. Lowercasing let url(/logo.svg) pass for url(/Logo.svg) and a
-      // custom property `foo` pass for `Foo`; whatever CSS treats as case-insensitive the
-      // browser has already normalized on both sides.
-      result.ok = read.actual === read.resolved;
+      // Both strings are the browser's own serialization, so they are compared as they are.
+      // Lowercasing let url(/logo.svg) pass for url(/Logo.svg) and a custom property `foo`
+      // pass for `Foo`; whatever CSS treats as case-insensitive is already normalized.
+      result.ok = read.actual === answer.resolved;
       if (!result.ok) {
         result.why = `${step.kind}=${step.value} has ${step.style.property} ${read.actual || "(empty)"}, `
           + `expected ${step.style.expected}`
-          + (read.resolved !== step.style.expected ? ` (${read.resolved} on this element)` : "");
+          + (answer.resolved !== step.style.expected ? ` (${answer.resolved} on a plain element)` : "");
       }
     }
     return { result, info: styled };
@@ -1813,10 +1980,14 @@ async function main() {
     await cdp.send("Log.enable").catch(() => {});
     await cdp.send("Accessibility.enable").catch(() => {});
     await cdp.send("DOM.enable").catch(() => {});
+    if (parsed.some((scenario) => scenario.steps.some((step) => step.assertion === "style"))) {
+      cdp.resolver = await openResolver(wsUrl);
+    }
     const results = [];
     for (const [position, scenario] of parsed.entries()) {
       results.push(await runScenario(cdp, scenario, outDir, url, labels[position]));
     }
+    cdp.resolver?.close();
     cdp.close();
     const ok = results.every((row) => row.ok);
     report = {
@@ -1929,6 +2100,7 @@ if (validateOnly) {
 function describeParsed(scenario) {
   return {
     raw: scenario.raw,
+    console: Boolean(scenario.consoleOnly || scenario.noConsoleErrors),
     steps: (scenario.steps || []).map((step) => {
       const view = { kind: step.kind, assertion: step.assertion };
       if (step.value != null) view.value = step.value;

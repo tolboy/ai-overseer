@@ -491,12 +491,64 @@ public final class VisualQaTest implements Suite {
                 taskWith(project, "style-press", "800x600: testid=x style=color:red press=Escape"))), "not both");
         check.contains("a style step by copy alone is still a copy-only contract", String.valueOf(runner.contractProblem(
                 taskWith(project, "style-copy", "800x600: text=Red style=color:red"))), "copy");
+
+        // Values that mean something only on the element are refused before anything is paid:
+        // resolving them there changed the page (PR #72 second review), elsewhere it is wrong.
+        for (String[] relative : new String[][] {
+                {"style-em", "800x600: css=#x style=width:2em", "\"em\" depends"},
+                {"style-vw", "800x600: css=#x style=height:10vh", "\"vh\" depends"},
+                {"style-pct", "800x600: css=#x style=width:50%", "percentage of width"},
+                {"style-calc", "800x600: css=#x style=margin-left:calc(1em+5px)", "\"em\" depends"},
+                {"style-inherit", "800x600: css=#x style=color:inherit", "\"inherit\" depends"},
+                {"style-current", "800x600: css=#x style=border-top-color:currentcolor", "\"currentcolor\" depends"}}) {
+            String refused = String.valueOf(runner.contractProblem(taskWith(project, relative[0], relative[1])));
+            check.contains(relative[1] + " is refused as relative", refused, relative[2]);
+            check.contains("with the way out", refused, "Write the value the browser computes");
+        }
+        for (String[] free : new String[][] {
+                {"style-px", "800x600: css=#x style=width:40px"},
+                {"style-calcpx", "800x600: css=#x style=width:calc(20px*2)"},
+                {"style-bgpos", "800x600: css=#x style=background-position:50%"},
+                {"style-opacitypct", "800x600: css=#x style=opacity:50%"},
+                {"style-custom", "800x600: css=#x style=--gap:2em"}}) {
+            check.eq(free[1] + " is context-free", null, runner.contractProblem(taskWith(project, free[0], free[1])));
+        }
+        check.contains("wait-for does not swallow a spaced style", String.valueOf(runner.contractProblem(
+                taskWith(project, "style-waitfor", "800x600: wait-for=css=#x style = opacity:1"))), "wait-for takes one matcher");
+        check.contains("a word after an unquoted value gets the quoting hint", String.valueOf(runner.contractProblem(
+                taskWith(project, "style-mode", "800x600: css=#x style=--note:hello mode=on"))), "quote all of it");
+
+        ProcessRunner.Result lexed = new ProcessRunner().run(
+                List.of(nodeExecutable(), adapter.toString(), "--validate-only",
+                        "--scenario", ProcessRunner.argument("800x600: css=#x style=--tag:a\\=b"),
+                        "--scenario", ProcessRunner.argument("800x600: css=#x style=\"--note:'no-console-errors'\""),
+                        "--scenario", ProcessRunner.argument("800x600: css=#x visible -> no-console-errors"),
+                        "--scenario", ProcessRunner.argument("800x600: css=#a[x=\"1] visible -> css=#b visible"),
+                        "--scenario", ProcessRunner.argument("800x600: css=#x style=\"color:hsl(0 100% 50%)\"")),
+                project, Duration.ofSeconds(20));
+        check.that("lexer scenarios validate", lexed.ok());
+        Map<String, Object> lexedBody = Json.findLastObject(lexed.stdout());
+        List<Map<String, Object>> lexedScenarios = listOfMaps(lexedBody == null ? null : lexedBody.get("parsed"));
+        check.eq("five lexer scenarios were parsed", 5, lexedScenarios.size());
+        if (lexedScenarios.size() == 5) {
+            List<Map<String, Object>> escaped = stepsOf(lexedScenarios, 0);
+            check.eq("a backslash later in the value keeps the step a style step", "style",
+                    escaped.isEmpty() ? null : escaped.get(0).get("assertion"));
+            check.eq("a quoted CSS string does not switch the console check on", Boolean.FALSE,
+                    lexedScenarios.get(1).get("console"));
+            check.eq("a no-console-errors step still does", Boolean.TRUE, lexedScenarios.get(2).get("console"));
+            check.eq("an unbalanced quote in one step does not swallow the next ->", 2,
+                    stepsOf(lexedScenarios, 3).size());
+            check.eq("a colour function keeps its percentages",
+                    Map.of("property", "color", "expected", "hsl(0 100% 50%)"),
+                    stepsOf(lexedScenarios, 4).isEmpty() ? null : stepsOf(lexedScenarios, 4).get(0).get("style"));
+        }
     }
 
     /**
-     * The browser half. The expected value is resolved on the element itself, so hex, rgb and
-     * names agree, and %, em, var() and display resolve in that element's context. Each case
-     * below was a live false pass or false fail in the PR #72 review.
+     * The browser half. The page under test is only read; the expected value is resolved in a
+     * blank page of the same browser. Each case below was a live false pass, false fail or
+     * side effect in the two PR #72 reviews.
      */
     private void styleStepInBrowser(Check check, Path project) throws Exception {
         Path adapter = Path.of("scripts", "visual-qa.mjs").toAbsolutePath();
@@ -506,26 +558,43 @@ public final class VisualQaTest implements Suite {
         server.createContext("/", exchange -> {
             byte[] body = """
                     <html><head><style>
+                    :root{--brand:#e53935}
                     .lamp{width:60px;height:60px;border-radius:50%;opacity:.3;transition:opacity .2s}
                     .lamp.on{opacity:1}
                     .red{background:#e53935}.yellow{background:#ffc107}.green{background:#43a047}
                     #box{width:400px}#half{width:50%;height:10px}
-                    #big{font-size:20px;width:2em;height:10px}
+                    #x1{width:20px;font-size:20px;height:5px}#x1[style]{font-size:10px}
                     #vh{visibility:hidden}
                     #own{--local:red;color:var(--local)}
                     #tr{background-color:transparent}
                     #caps{--tag:Foo}
                     #lg{background-image:url(/Logo.svg);width:10px;height:10px}
                     #note{--note:'a -> b'}
+                    #slow{transition:opacity 8s;opacity:1}#slow.go{opacity:.2}
+                    #mark,#flag{display:none}
                     </style></head><body>
                     <div class="lamp red on"></div><div class="lamp yellow"></div><div class="lamp green"></div>
                     <button data-testid="next" onclick="var l=[...document.querySelectorAll('.lamp')];var i=l.findIndex(x=>x.classList.contains('on'));l[i].classList.remove('on');l[(i+1)%3].classList.add('on')">Next</button>
-                    <div id="box"><div id="half"></div></div><div id="big"></div><div id="vh">hidden</div>
+                    <div id="box"><div id="half"></div></div><div id="x1"></div><div id="vh">hidden</div>
                     <span id="sp">inline</span><div id="own">own</div><div id="tr">clear</div>
                     <div id="caps"></div><div id="lg"></div><div id="note"></div>
-                    <script>setTimeout(function () {
+                    <div id="wrap"><div id="obs">observed</div></div><div id="slow">slow</div>
+                    <div id="mark">the page saw a mutation</div><div id="flag">a transition was cancelled or the page was hidden</div>
+                    <script>
+                    setTimeout(function () { document.getElementById('slow').classList.add('go'); }, 50);
+                    setTimeout(function () {
+                      var seen = function () { document.getElementById('mark').style.display = 'block'; };
+                      new MutationObserver(seen).observe(document.getElementById('obs'), { attributes: true });
+                      new MutationObserver(seen).observe(document.getElementById('slow'), { attributes: true });
+                      new MutationObserver(seen).observe(document.getElementById('wrap'), { childList: true });
+                    }, 200);
+                    var raise = function () { document.getElementById('flag').style.display = 'block'; };
+                    document.getElementById('slow').addEventListener('transitioncancel', raise);
+                    document.addEventListener('visibilitychange', function () { if (document.hidden) raise(); });
+                    setTimeout(function () {
                       var late = document.createElement('div'); late.id = 'late'; document.body.appendChild(late);
-                    }, 2500);</script>
+                    }, 2500);
+                    </script>
                     </body></html>
                     """.getBytes(java.nio.charset.StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "text/html; charset=utf-8");
@@ -548,24 +617,29 @@ public final class VisualQaTest implements Suite {
                         - "800x600: css=.lamp.red.on style=background-color:#e53935"
                         - "800x600: css=.lamp.red.on style=background-color:rgb(229,57,53) -> css=.lamp.yellow style=opacity:0.3"
                         - "800x600: testid=next click -> css=.lamp.yellow.on style=background-color:#ffc107 -> css=.lamp.red style=opacity:0.3"
-                        - "800x600: css=#half style=width:50%%"
-                        - "800x600: css=#big style=width:2em"
+                        - "800x600: css=#half style=width:200px"
+                        - "800x600: css=#x1 style=width:20px -> css=#x1 style=font-size:20px"
                         - "800x600: css=#sp style=display:inline"
                         - "800x600: css=#own style=color:var(--local)"
+                        - '800x600: css=#own style="color:var(--local, var(--zzz))"'
+                        - "800x600: css=.lamp.red style=background-color:var(--brand)"
                         - '800x600: css=#note style="--note:''a -> b''"'
+                        - '800x600: css=#lg style="background-image:url(/Logo.svg)"'
                         - "800x600: css=#late style=opacity:1"
+                        - "800x600: wait 1 -> css=#obs style=color:#000 -> css=#slow style=color:#000 -> css=#obs style=opacity:1 -> wait 1 -> css=#mark hidden -> css=#flag hidden"
                     """.formatted(port));
             VisualQaRunner.Outcome lit = new VisualQaRunner(new ProcessRunner())
                     .run(new ConfigLoader().load(project, "lamps"), "vq-lamps");
             List<?> passed = lit.data() != null && lit.data().get("adapter") instanceof Map<?, ?> body
                     && body.get("scenarios") instanceof List<?> rows ? rows : List.of();
-            check.eq("all nine right-value scenarios ran", 9, passed.size());
+            check.eq("all thirteen right-value scenarios ran", 13, passed.size());
+            if (passed.isEmpty()) check.eq("the adapter answered", "", String.valueOf(lit.data()));
             for (Object row : passed) {
                 Map<?, ?> scenario = (Map<?, ?>) row;
-                check.eq("passes: " + scenario.get("raw"), Boolean.TRUE.toString(),
+                check.eq("passes: " + scenario.get("raw"), "true",
                         Boolean.TRUE.equals(scenario.get("ok")) ? "true" : String.valueOf(scenario.get("why")));
             }
-            Map<?, ?> late = passed.size() == 9 ? (Map<?, ?>) passed.get(8) : Map.of();
+            Map<?, ?> late = passed.size() == 13 ? (Map<?, ?>) passed.get(11) : Map.of();
             check.eq("a first style step waits for the element to exist", "present",
                     late.get("settle") instanceof Map<?, ?> settle ? settle.get("first_target_wait") : null);
 
@@ -585,21 +659,27 @@ public final class VisualQaTest implements Suite {
                         - "800x600: css=#caps style=--tag:foo"
                         - '800x600: css=#lg style="background-image:url(/logo.svg)"'
                         - "800x600: css=.lamp.yellow style=opacity:1"
+                        - "800x600: css=.lamp.red style=opacity:var(--brand)"
+                        - "800x600: css=#tr style=background-color:var(--missing,bogus)"
+                        - "800x600: css=#x1 style=width:10px"
                     """.formatted(port));
             VisualQaRunner.Outcome wrong = new VisualQaRunner(new ProcessRunner())
                     .run(new ConfigLoader().load(project, "wrong-lamp"), "vq-wrong-lamp");
             check.eq("wrong values fail the stage", "visual_qa_failed", wrong.code());
             List<?> failed = wrong.data() != null && wrong.data().get("adapter") instanceof Map<?, ?> body
                     && body.get("scenarios") instanceof List<?> rows ? rows : List.of();
-            check.eq("all seven wrong-value scenarios ran", 7, failed.size());
+            check.eq("all ten wrong-value scenarios ran", 10, failed.size());
             String[][] expected = {
                     {"a lamp painted another colour names both colours", "rgb(229, 57, 53), expected green"},
-                    {"a value the browser rejects fails, even where a probe preset it", "does not accept \"bogus\""},
+                    {"a value the browser rejects fails", "does not accept \"bogus\""},
                     {"so does one for pointer-events", "does not accept \"bogus\""},
                     {"an undefined var() is not a default that matches", "does not define --missing"},
                     {"custom property values keep their case", "has --tag Foo"},
                     {"url() keeps its case", "Logo.svg"},
-                    {"a transition does not show the old value as the new one", "has opacity 0.3"},
+                    {"a transitioning lamp is judged as it is", "has opacity 0.3"},
+                    {"a var() that is no value of the property is refused, not a default", "not a value of opacity"},
+                    {"so is a fallback that is no value", "not a value of background-color"},
+                    {"the cascade is the page's own: no [style] rule starts matching", "has width 20px"},
             };
             for (int index = 0; index < expected.length && index < failed.size(); index++) {
                 Map<?, ?> scenario = (Map<?, ?>) failed.get(index);
