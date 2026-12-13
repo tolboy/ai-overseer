@@ -36,10 +36,23 @@ public final class Dashboard implements AutoCloseable {
         String open(String runId) throws Exception;
     }
 
+    /**
+     * The checkout holding {@code .oseer/runs/<runId>}: the project or one of its linked worktrees.
+     * An isolated run keeps its decision in its worktree, so a decision page opened from the
+     * project root found no decision for it.
+     */
+    public static Path runRoot(Path project, String runId) {
+        return DashboardState.locateRunRoot(project, runId);
+    }
+
     private final HttpServer server;
     private volatile RunLauncher launcher;
     private final ExecutorService requests;
+    private static final dev.oseer.core.OseerLog LOG = dev.oseer.core.OseerLog.of(Dashboard.class);
+    private final java.util.concurrent.atomic.AtomicBoolean keptPromptsReported = new java.util.concurrent.atomic.AtomicBoolean();
     private final DashboardWatch watch;
+    private final ModelSettingsService models;
+    private final Path home;
     private volatile boolean stopped;
 
     public Dashboard(Path project, int port) throws IOException {
@@ -76,6 +89,8 @@ public final class Dashboard implements AutoCloseable {
         OsCredentialStore vault = credentials == null ? OsCredentialStores.unavailable() : credentials;
         ConnectionService connections = new ConnectionService(home, environment, vault);
         ModelSettingsService models = new ModelSettingsService(home, project, environment);
+        this.models = models;
+        this.home = home;
 
         byte[] secret = new byte[24];
         new SecureRandom().nextBytes(secret);
@@ -107,6 +122,67 @@ public final class Dashboard implements AutoCloseable {
 
     public void start() {
         server.start();
+    }
+
+    /** How often a running dashboard asks every vendor for its model list again. */
+    static final java.time.Duration CATALOG_REFRESH = java.time.Duration.ofHours(6);
+
+    /**
+     * Keeps the board's model lists current: one refresh now, in the background, then every
+     * {@link #CATALOG_REFRESH}. Before this, lists changed only when someone pressed Refresh on
+     * the vendors page, so a model the vendor had shipped that morning was missing from every
+     * selector. The CLI starts this; tests do not, since a refresh runs each vendor's CLI.
+     */
+    public void refreshCatalogs() {
+        refreshCatalogs(true);
+    }
+
+    /**
+     * @param provision whether this dashboard may also set things up: rewrite untouched prompts,
+     *                  verify newly found CLIs (each probe is a real, possibly paid prompt) and
+     *                  reorder rosters. A read-only dashboard ({@code --no-launcher}) only reads
+     *                  model lists; nothing is verified, stamped or rewritten before a person acts.
+     */
+    public void refreshCatalogs(boolean provision) {
+        Thread.ofVirtual().name("oseer-catalog-refresh").start(() -> {
+            while (!stopped) {
+                if (provision) {
+                    try {
+                        // Prompts setup wrote and nobody edited follow the shipped text.
+                        var refresh = dev.oseer.config.UserSetup.refreshShared(home, false);
+                        if (!refresh.kept().isEmpty() && keptPromptsReported.compareAndSet(false, true)) {
+                            LOG.warn("Kept edited prompts that differ from the shipped text: "
+                                    + String.join(", ", refresh.kept())
+                                    + ". Run `oseer setup --refresh-prompts` to replace them (a .bak copy of each is kept).");
+                        }
+                    } catch (Exception failed) {
+                        LOG.debug("Prompt refresh failed", failed);
+                    }
+                    try {
+                        // CLIs first: a profile set up here gets its model list in the same pass.
+                        models.setUpClis(null);
+                        watch.touch();
+                    } catch (InterruptedException stop) {
+                        return;
+                    } catch (Exception failed) {
+                        LOG.debug("Background CLI setup failed", failed);
+                    }
+                }
+                try {
+                    models.refreshAllCatalogs();
+                    watch.touch();
+                } catch (InterruptedException stop) {
+                    return;
+                } catch (Exception failed) {
+                    LOG.debug("Background model list refresh failed", failed);
+                }
+                try {
+                    Thread.sleep(CATALOG_REFRESH);
+                } catch (InterruptedException stop) {
+                    return;
+                }
+            }
+        });
     }
 
     public String url() {

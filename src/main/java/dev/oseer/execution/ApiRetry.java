@@ -17,7 +17,7 @@ import java.util.UUID;
  * far it got ({@code delivery}), how long it took, the provider's request id and whatever
  * usage and cost it reported. Only three outcomes may be sent again, and only when the policy
  * names them: a request that provably never left this machine ({@code not_sent}), a 429 whose
- * {@code Retry-After} names a whole number of seconds under the policy's cap, and a 502/503
+ * {@code Retry-After} names a whole number of seconds under the policy's cap, and a 502/503/504
  * from a gateway. An authentication refusal, a model mismatch, a truncated answer, a cancel
  * and every unknown outcome stop at once: resending those either cannot help or could pay
  * twice for one answer.
@@ -40,7 +40,7 @@ public final class ApiRetry {
      * @param maxRetries    extra attempts after the first, clamped to {@link #MAX_RETRIES}
      * @param notSent       resend a request that never reached the provider
      * @param rateLimited   resend a 429 that named a short whole-second {@code Retry-After}
-     * @param gateway       resend a 502 or 503
+     * @param gateway       resend a 502, 503 or 504
      * @param maxRetryAfter the longest {@code Retry-After} worth waiting for inside one call
      * @param backoff       pause before a resend that named no wait, multiplied by the attempt
      */
@@ -222,7 +222,7 @@ public final class ApiRetry {
             if (seconds == null || seconds * 1000 > policy.maxRetryAfter().toMillis()) return null;
             return seconds * 1000;
         }
-        if ((status == 502 || status == 503) && policy.gateway()) {
+        if ((status == 502 || status == 503 || status == 504) && policy.gateway()) {
             return policy.backoff().toMillis() * attempt;
         }
         return null;

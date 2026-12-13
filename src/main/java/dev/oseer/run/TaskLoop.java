@@ -141,13 +141,13 @@ public final class TaskLoop {
      * What a previous run's recorded decision carries into this one.
      */
     public record Continuation(String fromRunId, String rejectionNote, boolean reuseJudgements,
-                               boolean rejection, boolean writerKept) {
+                               boolean rejection, boolean writerKept, boolean sameChain) {
         public static final Continuation NONE = new Continuation(null, null, false, false);
 
         /** Every continuation except {@code advance-to-gates}: the writer is dispatched as usual. */
         public Continuation(String fromRunId, String rejectionNote, boolean reuseJudgements,
                             boolean rejection) {
-            this(fromRunId, rejectionNote, reuseJudgements, rejection, false);
+            this(fromRunId, rejectionNote, reuseJudgements, rejection, false, false);
         }
 
         /**
@@ -155,7 +155,17 @@ public final class TaskLoop {
          * and the first pass goes straight to the machine gates and the readers.
          */
         public static Continuation keepingWriter(String fromRunId, String note) {
-            return new Continuation(fromRunId, note, false, false, true);
+            return new Continuation(fromRunId, note, false, false, true, false);
+        }
+
+        /**
+         * A preparation stop answered {@code replan} or {@code proceed}: no verdicts carry and
+         * the writer starts afresh, but it is the same work under the same ceilings. Without
+         * this, each answer opened a new allowance, and a coordinator answering unattended
+         * could spend past {@code max_role_runs} and the dollar cap.
+         */
+        public static Continuation afterPreparation(String fromRunId, String note) {
+            return new Continuation(fromRunId, note, false, false, false, true);
         }
 
         /** A continuation that is not a rejection. Advance carries a note this way. */
@@ -437,6 +447,7 @@ public final class TaskLoop {
         Continuation continuation = carried == null ? Continuation.NONE : carried;
         try (var execution = dryRun ? WorktreeLease.preview()
                      : WorktreeLease.acquire(loaded.root(), runId)) {
+            if (!dryRun) settleFinishedOrcaWorkers(loaded.root(), user, config.processes(), config.orcaGate());
             if (!dryRun && user.profiles().values().stream().noneMatch(p -> "orca".equals(p.runner()))) {
                 WorktreeLease.requireLocalDispatch(loaded.root());
             }
@@ -444,9 +455,24 @@ public final class TaskLoop {
         }
     }
 
+    /**
+     * Close what Orca already reports finished before anything checks the worktree fence. Only
+     * under the execution lease; a worker still running, or one Orca cannot account for, stays
+     * fenced. Every entry point that fences (a Build, a Plan, a replan) asks this first: an old
+     * `active` record blocked even the preview of a new run on a settled dispatch.
+     */
+    public static void settleFinishedOrcaWorkers(Path root, UserConfig user, ProcessRunner processes, boolean orcaGate) {
+        if (!orcaGate || user == null || user.profiles().values().stream().noneMatch(p -> "orca".equals(p.runner()))) return;
+        if (!Files.isDirectory(root.resolve(".oseer/runs"))) return;
+        dev.oseer.execution.orca.OrcaRecovery.settleRecorded(root, new dev.oseer.execution.orca.OrcaClient(processes));
+    }
+
     private Outcome runOwned(ConfigLoader.Loaded loaded, UserConfig user, String runId, boolean dryRun,
                              Map<String, String> authorizedFailover, Continuation carried) throws Exception {
         Path root = loaded.root();
+        // A gate killed in an earlier run can have left sources read-only; the writer needs them.
+        // A dry run holds no lease, and the marker may be a live gate's.
+        if (!dryRun) dev.oseer.gate.GateRunner.recoverReadOnly(root);
         TaskSpec.ResolvedTask task = loaded.resolved();
         Progress progress = config.progress();
         Workspace workspace = config.workspace();
@@ -470,18 +496,28 @@ public final class TaskLoop {
                 task.budget().maxElapsedMinutes(), task.budget().maxTokens(), config.clock());
         budget.alreadySpent(prior.roleRuns(), prior.costUsd(), prior.unpriced(),
                 prior.tokens(), prior.unmetered());
-        if (carried.continuesRun() && carried.reuseJudgements()) {
+        // advance-to-gates reuses no verdicts but continues the same work on the same tree: what
+        // the chain already spent counts, or a writer that used the last call is followed by
+        // reviewers on a fresh allowance.
+        if (carried.continuesRun() && (carried.reuseJudgements() || carried.writerKept() || carried.sameChain())) {
             budget.inherit(RunChain.after(root, carried.fromRunId()));
         }
 
         RoleRunner roles = buildRoleRunner(diffBaseCommit, runId, authorizedFailover, budget);
         applyConfirmedFailover(root, carried, authorizedFailover, roles);
 
+        // A continuation that does not plan again has no prepare or plan-review stage. The
+        // run it continues may have pinned them on the board, and carrying those pins made
+        // every retry or advance of such a run stop as run_override_invalid (live 2026-12-12).
+        Set<String> unplanned = new java.util.LinkedHashSet<>(dev.oseer.run.Preparation.BOOTSTRAP_STAGES);
+        unplanned.removeAll(dev.oseer.run.Preparation.bootstrapStagesFor(user, prior));
         RunOverride inheritedSelection = carried.continuesRun()
-                ? LoopModelRouting.priorModelSelection(root, carried.fromRunId(), user) : RunOverride.NONE;
+                ? LoopModelRouting.priorModelSelection(root, carried.fromRunId(), user).withoutStages(unplanned)
+                : RunOverride.NONE;
         RunOverride overlay = inheritedSelection
                 .merged(loaded.task().use())
-                .merged(carried.continuesRun() ? priorOverride(root, carried.fromRunId()) : RunOverride.NONE)
+                .merged(carried.continuesRun()
+                        ? priorOverride(root, carried.fromRunId()).withoutStages(unplanned) : RunOverride.NONE)
                 .merged(handedOver(root, runId))
                 .merged(config.override());
         GateRunner gates = new GateRunner(config.processes()).withHome(user.home());

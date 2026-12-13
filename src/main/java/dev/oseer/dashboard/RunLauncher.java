@@ -4,6 +4,7 @@ import dev.oseer.approval.HumanDecision;
 import dev.oseer.core.Maps;
 import dev.oseer.core.OseerLog;
 import dev.oseer.core.Preconditions;
+import dev.oseer.json.Json;
 
 import java.io.File;
 import java.io.IOException;
@@ -78,7 +79,29 @@ public final class RunLauncher implements AutoCloseable {
     }
 
     record Preview(String id, Path project, Path worktree, List<String> argv, String fingerprint, Instant created,
-                   String kind, String runId, Path goalFile, String label) {}
+                   String kind, String runId, Path goalFile, String label, Path taskFile, String taskText) {
+        Preview(String id, Path project, Path worktree, List<String> argv, String fingerprint, Instant created,
+                String kind, String runId, Path goalFile, String label) {
+            this(id, project, worktree, argv, fingerprint, created, kind, runId, goalFile, label, null, null);
+        }
+    }
+
+    /**
+     * A preview nobody started leaves nothing behind: its goal file, and the review contract it
+     * drafted into the project's tasks while that contract is still exactly what it wrote.
+     */
+    private static void discard(Preview preview) {
+        LaunchJobStore.delete(preview.goalFile());
+        if (preview.taskFile() == null || preview.taskText() == null) return;
+        try {
+            if (Files.isRegularFile(preview.taskFile())
+                    && Files.readString(preview.taskFile(), StandardCharsets.UTF_8).equals(preview.taskText())) {
+                Files.deleteIfExists(preview.taskFile());
+            }
+        } catch (IOException kept) {
+            // An unreadable or changed contract is left for the person.
+        }
+    }
 
     record PreviewInputs(String fingerprint, Set<Path> draftFiles) {}
 
@@ -101,6 +124,10 @@ public final class RunLauncher implements AutoCloseable {
         volatile boolean cancelled;
         volatile Map<String, Object> result;
         volatile String note;
+        /** The person let the coordinator answer this run's decisions (at their own risk). */
+        volatile boolean trust;
+        /** How many decisions in a row the coordinator has answered for this chain. */
+        volatile int autoDepth;
 
         Job(String id, String kind, String label, Path project, Path dir, List<List<String>> chain, String runId) {
             this(id, kind, label, project, dir, chain, runId, Instant.now());
@@ -185,6 +212,23 @@ public final class RunLauncher implements AutoCloseable {
             scratch();
             write(built.goalFile(), built.goalText());
         }
+        if (built.taskFile() != null) {
+            // A drafted review contract lives with the project's other tasks, so a decision's
+            // continuation (`run <task> --continue`) still finds it after the preview. Writing it
+            // into a checkout a run is working in changes that run's contract and stops it as
+            // contract_mutated, so the write happens only while nothing else owns the checkout.
+            if (busy(project) != null) {
+                throw new Refused(409, "project_busy", "a run is working in this project; review it when that run stops");
+            }
+            try (var owned = dev.oseer.execution.WorktreeLease.acquire(project, runId)) {
+                Files.createDirectories(built.taskFile().getParent());
+                Files.writeString(built.taskFile(), built.taskText(), StandardCharsets.UTF_8);
+            } catch (dev.oseer.execution.WorktreeLease.Refused owned) {
+                throw new Refused(409, "project_busy", "another Overseer run owns this checkout; review it when that run stops");
+            } catch (IOException failed) {
+                throw new Refused(500, "task_not_written", "the review contract could not be written");
+            }
+        }
         List<String> dry = new ArrayList<>(built.argv());
         dry.add("--dry-run");
         dry.set(dry.indexOf("--run-id") + 1, runId + "-plan");
@@ -197,6 +241,7 @@ public final class RunLauncher implements AutoCloseable {
             outcome = execute(project, dry, PREVIEW_TIMEOUT);
         } catch (Refused failure) {
             LaunchJobStore.delete(built.goalFile());
+            LaunchJobStore.delete(built.taskFile());
             throw failure;
         }
 
@@ -217,15 +262,20 @@ public final class RunLauncher implements AutoCloseable {
         if (warning != null && (stop == null || stop.equals(warning))) stop = null;
         ModelDrift.Result models = ModelDrift.check(params, outcome.result());
         String unresolved = unresolvedSelection(params, models);
+        Map<String, Object> budgetPlan = budgetPlan(outcome.result());
+        boolean budgetInsufficient = budgetPlan != null
+                && Boolean.FALSE.equals(budgetPlan.get("sufficient_for_success"));
         // Drift and an unresolved row explain a dry run that otherwise succeeded, or a
         // preflight stop. They must not rename a failed dry run.
         boolean explain = drySucceeded || stop != null;
-        if (stop != null || (explain && unresolved != null) || (drySucceeded && models.refused())) {
+        if (stop != null || (explain && unresolved != null) || (drySucceeded && models.refused())
+                || (drySucceeded && budgetInsufficient)) {
             succeeded = false;
         }
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("ok", succeeded);
         if (!models.cast().isEmpty()) view.put("cast", models.cast());
+        if (budgetPlan != null) view.put("budget_plan", budgetPlan);
         if (stop != null) {
             view.put("dry_run_code", "preflight_stop");
             view.put("dry_run_message", withResolution(stop, outcome.result()));
@@ -236,6 +286,14 @@ public final class RunLauncher implements AutoCloseable {
             view.put("model_drift", models.drift());
             view.put("dry_run_code", "model_drift");
             view.put("dry_run_message", withResolution(ModelDrift.describe(models.drift()), outcome.result()));
+        } else if (drySucceeded && budgetInsufficient) {
+            view.put("dry_run_code", "budget_insufficient");
+            view.put("dry_run_message", withResolution(
+                    "Call cap (" + budgetPlan.get("requested_cap") + ") cannot finish this "
+                            + budgetPlan.get("minimum_success_calls")
+                            + "-call chain. Raise budgets.max_role_runs to at least "
+                            + budgetPlan.get("minimum_success_calls") + " in the task file.",
+                    outcome.result()));
         } else if (warning != null && drySucceeded) {
             view.put("routing_warning", warning);
             view.put("dry_run_message", withResolution(warning, outcome.result()));
@@ -245,14 +303,16 @@ public final class RunLauncher implements AutoCloseable {
         if (succeeded) {
             Preview preview = new Preview(token(), project, worktree, List.copyOf(built.argv()),
                     fingerprint(project, worktree, built.argv(), built.goalFile(), Set.of()),
-                    Instant.now(), kind, runId, built.goalFile(), built.label());
+                    Instant.now(), kind, runId, built.goalFile(), built.label(), built.taskFile(), built.taskText());
             storePreview(preview);
             view.put("preview_id", preview.id());
             view.put("expires_at", preview.created().plus(PREVIEW_TTL).toString());
         } else {
             LaunchJobStore.delete(built.goalFile());
+            LaunchJobStore.delete(built.taskFile());
         }
         view.put("kind", kind);
+        view.put("label", built.label());
         view.put("project", project.toString());
         view.put("worktree", worktree.toString());
         view.put("run_id", runId);
@@ -273,16 +333,16 @@ public final class RunLauncher implements AutoCloseable {
     private void storePreview(Preview preview) throws Refused {
         synchronized (this) {
             if (closed) {
-                LaunchJobStore.delete(preview.goalFile());
+                discard(preview);
                 throw new Refused(503, "launcher_disabled", "the launcher is off");
             }
             previews.values().removeIf(p -> {
                 if (!p.created().plus(PREVIEW_TTL).isBefore(Instant.now())) return false;
-                LaunchJobStore.delete(p.goalFile());
+                discard(p);
                 return true;
             });
             while (previews.size() >= 20) {
-                LaunchJobStore.delete(previews.remove(previews.keySet().iterator().next()).goalFile());
+                discard(previews.remove(previews.keySet().iterator().next()));
             }
             previews.put(preview.id(), preview);
         }
@@ -312,14 +372,80 @@ public final class RunLauncher implements AutoCloseable {
                         "the project, the policy or the task changed since the preview; preview again");
             }
             return launch(preview.kind(), preview.label(), preview.project(), preview.worktree(),
-                    List.of(preview.argv()), preview.runId(), preview.goalFile()).view();
+                    List.of(preview.argv()), preview.runId(), preview.goalFile(),
+                    Boolean.TRUE.equals(payload.get("trust_coordinator")), 0).view();
         } catch (Refused failure) {
-            LaunchJobStore.delete(preview.goalFile());
+            discard(preview);
             throw failure;
         }
     }
 
     public Map<String, Object> answer(Map<String, Object> payload) throws Refused {
+        String named = payload.get("run_id") instanceof String text ? text : null;
+        boolean trusted = Boolean.TRUE.equals(payload.get("trust_coordinator")) || trustedRun(named);
+        return answer(payload, trusted, 0, "dashboard-launcher");
+    }
+
+    /** Whether an earlier job of this run was started with the coordinator trusted. */
+    private synchronized boolean trustedRun(String runId) {
+        if (runId == null) return false;
+        for (Job job : jobs.values()) if (job.trust && runId.equals(job.runId)) return true;
+        return false;
+    }
+
+    /** At most this many decisions in a row are answered without the person. */
+    static final int MAX_COORDINATOR_ANSWERS = 4;
+
+    /**
+     * After a trusted job stops on a decision: answer it with the coordinator's recommendation
+     * when the rules are sure, else leave it for the person with the reason on the job.
+     */
+    void coordinate(Job job) {
+        if (job.runId == null || job.cancelled) return;
+        try {
+            Path where = job.worktree;
+            HumanDecision pending = pending(where, job.runId);
+            if (pending == null) return;
+            Map<String, Object> summary = Map.of();
+            Path file = where.resolve(".oseer").resolve("runs").resolve(job.runId).resolve("task-run.json");
+            try {
+                if (Files.isRegularFile(file)) summary = Json.parseObject(Files.readString(file, StandardCharsets.UTF_8));
+            } catch (Exception unreadable) {
+                LOG.debug("Coordinator could not read " + file, unreadable);
+            }
+            DecisionAdvice advice = DecisionAdvice.recommend(pending, summary);
+            if (advice == null) return;
+            if (!advice.sure()) {
+                job.note = "Coordinator left this decision to you: " + advice.reason();
+            } else if (job.autoDepth >= MAX_COORDINATOR_ANSWERS) {
+                job.note = "Coordinator stopped after " + MAX_COORDINATOR_ANSWERS
+                        + " answers in a row; it would choose " + advice.option() + ": " + advice.reason();
+            } else {
+                Map<String, Object> payload = new LinkedHashMap<>();
+                payload.put("project", where.toString());
+                payload.put("run_id", job.runId);
+                payload.put("decision", advice.option());
+                payload.put("note", advice.note().isEmpty() ? "Coordinator (trusted): " + advice.reason() : advice.note());
+                payload.put("confirm", true);
+                // An expired gate is not confirmed for the person: its evidence may be stale, so an
+                // accept past expiry is refused and the decision waits for them.
+                payload.put("expected_updated_at", pending.updatedAt().toString());
+                if (advice.finding() != null) payload.put("finding", advice.finding());
+                payload.put("params", Map.of());
+                answer(payload, true, job.autoDepth + 1, "coordinator");
+                job.note = "Coordinator answered " + advice.option() + ": " + advice.reason();
+            }
+        } catch (Refused refused) {
+            job.note = "Coordinator could not answer: " + refused.getMessage();
+        } catch (RuntimeException failed) {
+            LOG.debug("Coordinator failed for " + job.id, failed);
+            job.note = "Coordinator could not answer: " + failed.getMessage();
+        }
+        LaunchJobStore.persist(job);
+    }
+
+    private Map<String, Object> answer(Map<String, Object> payload, boolean trust, int depth, String actor)
+            throws Refused {
         Path project = project(payload.get("project"));
         String runId = LaunchCommandBuilder.optional(payload, "run_id", RunTimeline.RUN_ID, "run");
         if (runId == null) throw new Refused(400, "run_invalid", "name the run");
@@ -327,7 +453,7 @@ public final class RunLauncher implements AutoCloseable {
         if (pending == null) throw new Refused(409, "decision_not_pending", "this run has no pending decision");
 
         LaunchCommandBuilder.AnswerCommand built = LaunchCommandBuilder.buildAnswer(
-                payload, runId, pending, command.getFirst(), newRunId(), home);
+                payload, runId, pending, command.getFirst(), newRunId(), home, actor);
         if (built.requiresUnsupervised()) ensureDecisionUnsupervised(project, runId);
         Path noteFile = built.note().isEmpty() ? null : scratch().resolve("note-" + token() + ".txt");
         try {
@@ -335,8 +461,9 @@ public final class RunLauncher implements AutoCloseable {
                 Files.writeString(noteFile, built.note(), StandardCharsets.UTF_8);
                 built.chain().get(0).addAll(List.of("--note-file", noteFile.toString()));
             }
-            return launch("answer", built.decision() + " · " + runId, project, project,
-                    built.chain(), runId, noteFile).view();
+            String by = "coordinator".equals(actor) ? " · by coordinator" : "";
+            return launch("answer", built.decision() + " · " + runId + by, project, project,
+                    built.chain(), runId, noteFile, trust, depth).view();
         } catch (IOException failure) {
             LaunchJobStore.delete(noteFile);
             throw new Refused(503, "job_dir_unavailable", "cannot write the decision note");
@@ -437,6 +564,11 @@ public final class RunLauncher implements AutoCloseable {
 
     private Job launch(String kind, String label, Path project, Path worktree, List<List<String>> chain,
                        String runId, Path inputFile) throws Refused {
+        return launch(kind, label, project, worktree, chain, runId, inputFile, false, 0);
+    }
+
+    private Job launch(String kind, String label, Path project, Path worktree, List<List<String>> chain,
+                       String runId, Path inputFile, boolean trust, int depth) throws Refused {
         Job job;
         synchronized (this) {
             if (closed) throw new Refused(503, "launcher_disabled", "the launcher is off");
@@ -455,6 +587,8 @@ public final class RunLauncher implements AutoCloseable {
             job = new Job(id, kind, label, project, dir, chain, runId);
             job.worktree = worktree;
             job.inputFile = inputFile;
+            job.trust = trust;
+            job.autoDepth = depth;
             remember(job);
         }
         LaunchJobStore.persist(job);
@@ -512,6 +646,14 @@ public final class RunLauncher implements AutoCloseable {
                 if (code != 0) break;
             }
             LaunchJobStore.locateWorktree(job);
+            // The answer was recorded but its next run did not start (a model check failed, the
+            // contract was missing): say so, or the job reads as a quiet failure.
+            if (job.result != null && job.result.get("next_run") instanceof Map<?, ?> next
+                    && Boolean.FALSE.equals(next.get("ok"))) {
+                Object why = next.get("message") != null ? next.get("message") : next.get("code");
+                job.note = "The decision was recorded, but the next run did not start: " + why
+                        + ". Start it again from the board.";
+            }
             if (job.runId != null && pending(job.worktree, job.runId) != null) {
                 terminal = "stopped";
             } else if (job.exit != null && job.exit == 0
@@ -530,6 +672,9 @@ public final class RunLauncher implements AutoCloseable {
                 job.state = job.cancelled ? "cancelled" : terminal;
                 LaunchJobStore.persist(job);
                 job.done.countDown();
+            }
+            if (job.trust && "stopped".equals(job.state) && !closed) {
+                Thread.ofVirtual().name("oseer-coordinator-" + job.id).start(() -> coordinate(job));
             }
         }
     }
@@ -618,6 +763,11 @@ public final class RunLauncher implements AutoCloseable {
                         process.destroyForcibly();
                     }
                     descendants.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
+                    // Stop ends the run with TerminateProcess on Windows, which skips the gate's
+                    // finally block: give back the write access it may have taken mid-gate.
+                    process.waitFor(CANCEL_GRACE.toSeconds(), TimeUnit.SECONDS);
+                    Path where = job.worktree != null ? job.worktree : job.project;
+                    dev.oseer.gate.GateRunner.recoverReadOnly(where);
                 } catch (InterruptedException ignored) {
                     Thread.currentThread().interrupt();
                 }
@@ -675,7 +825,7 @@ public final class RunLauncher implements AutoCloseable {
             if (closed) return;
             closed = true;
             live = jobs.values().stream().filter(Job::live).toList();
-            previews.values().forEach(p -> LaunchJobStore.delete(p.goalFile()));
+            previews.values().forEach(RunLauncher::discard);
             previews.clear();
         }
         live.forEach(this::requestCancel);
@@ -709,6 +859,17 @@ public final class RunLauncher implements AutoCloseable {
 
     private static String routingWarning(Map<String, Object> result) {
         return fieldText(result, "routing_warning");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> budgetPlan(Map<String, Object> result) {
+        if (result == null) return null;
+        if (result.get("budget_plan") instanceof Map<?, ?> plan) return (Map<String, Object>) plan;
+        if (result.get("summary") instanceof Map<?, ?> summary
+                && summary.get("budget_plan") instanceof Map<?, ?> plan) {
+            return (Map<String, Object>) plan;
+        }
+        return null;
     }
 
     private static String fieldText(Map<String, Object> result, String key) {

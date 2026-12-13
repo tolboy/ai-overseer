@@ -24,6 +24,33 @@ import java.util.Set;
 public final class PipelineBoardPageTest implements Suite {
     public String name() { return "pipeline-board-page"; }
 
+    /**
+     * Every inline script on the served page parses. The page is assembled from Java text blocks,
+     * where an escape can vanish: twice on 2026-12-12 a script broke (a helper placed between
+     * try and catch, an apostrophe whose backslash the text block ate) and every string check
+     * here still passed while the board never loaded.
+     */
+    static void scriptsParse(Check check, String page) throws Exception {
+        java.util.regex.Matcher scripts = java.util.regex.Pattern.compile("<script[^>]*>([\\s\\S]*?)</script>").matcher(page);
+        int index = 0;
+        while (scripts.find()) {
+            Path file = Files.createTempFile("oseer-page-script-" + index + "-", ".js");
+            Files.writeString(file, scripts.group(1));
+            String node = System.getProperty("os.name", "").toLowerCase().contains("win") ? "node.exe" : "node";
+            ProcessRunner.Result result;
+            try {
+                result = new ProcessRunner().run(List.of(node, "--check", file.toString()), file.getParent(),
+                        java.time.Duration.ofSeconds(30), 64 * 1024);
+            } catch (Exception noNode) {
+                return;
+            }
+            check.that("page script " + index + " parses: " + result.stderr(), result.ok());
+            Files.deleteIfExists(file);
+            index++;
+        }
+        check.that("the page has its scripts", index > 0);
+    }
+
     @SuppressWarnings("unchecked")
     public void run(Check check) throws Exception {
         Path home = Files.createTempDirectory("oseer-board-home-");
@@ -33,6 +60,7 @@ public final class PipelineBoardPageTest implements Suite {
              HttpClient client = HttpClient.newHttpClient()) {
             server.start();
             String page = get(client, server.url()).body();
+            scriptsParse(check, page);
             check.contains("the board is on the page", page, "id=\"panel-board\"");
             check.contains("Run is the first tab", page, "id=\"tab-board\" aria-controls=\"panel-board\" aria-selected=\"true\"");
             check.that("the Next run tab is gone", !page.contains("id=\"tab-next\""));
@@ -46,7 +74,7 @@ public final class PipelineBoardPageTest implements Suite {
             check.contains("preview sends a model only when one was picked", PipelineBoardUi.SCRIPT,
                     "if(picked&&s.can_set_model)p.model[stage.stage]=picked");
             check.contains("and a profile only when it is not the default primary", PipelineBoardUi.SCRIPT,
-                    "if(s.profile!==base.order[0])p.use[stage.stage]=s.profile");
+                    "if(stage.virtual||s.profile!==(stage.would_run||base.order[0]))p.use[stage.stage]=s.profile");
             check.contains("and an effort only when one was picked", PipelineBoardUi.SCRIPT,
                     "if(effort)p.effort[stage.stage]=effort");
             check.contains("slot lookup stays inside the stage", PipelineBoardUi.SCRIPT,
@@ -68,6 +96,8 @@ public final class PipelineBoardPageTest implements Suite {
             check.contains("reset writes chosen entries only for role stages", PipelineBoardUi.SCRIPT,
                     "state.chosen={};for(const s of state.stages)if(s.kind==='role')state.chosen[s.stage]=fresh(s);");
             check.that("the board script contains no innerHTML", !PipelineBoardUi.SCRIPT.contains("innerHTML"));
+            check.contains("an added reviewer takes a vendor no active reviewer has", PipelineBoardUi.SCRIPT,
+                    "!used.has(dev(sl))");
             check.contains("reload compares the previous stage with the choice then in force",
                     PipelineBoardUi.SCRIPT, "effectLine(previousStage,prior)");
             check.that("reset does not depend on a cached lineup",
@@ -271,7 +301,9 @@ public final class PipelineBoardPageTest implements Suite {
             Map<String, Object> persistedSlot = slot(persistedView, "review", "gateway-review");
             check.eq("a persisted current catalog does not mark the saved model stale", false,
                     persistedSlot.get("model_stale"));
-            check.eq("and the board calls that list cached", "cached", persistedSlot.get("catalog"));
+            // The badge reports age, not provenance: a list fetched within a day reads as live,
+            // while model_stale above still treats it as advisory.
+            check.eq("a list fetched today is not called old", "live", persistedSlot.get("catalog"));
             check.eq("with an advisory hint", "saved model is not in this advisory list",
                     persistedSlot.get("model_hint"));
 
@@ -318,7 +350,7 @@ public final class PipelineBoardPageTest implements Suite {
             Map<String, Object> grokSlot = slot(grokView, "implement", "grok-writer");
             check.eq("the Grok slot can still change its model", true, grokSlot.get("can_set_model"));
             check.eq("a valid model missing from the Grok cache is not stale", false, grokSlot.get("model_stale"));
-            check.eq("and the Grok list stays cached", "cached", grokSlot.get("catalog"));
+            check.eq("a Grok list fetched today is not called old", "live", grokSlot.get("catalog"));
 
             // Linked git worktree discovery: runs written inside a worktree appear in /api/state and /api/runs.
             Path linkedWt = Files.createTempDirectory("oseer-board-linked-wt-");

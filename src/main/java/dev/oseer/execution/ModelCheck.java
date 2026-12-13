@@ -57,14 +57,74 @@ public final class ModelCheck {
                       ApiRetry.Policy retryPolicy, ApiRetry.Sleeper sleeper) {
         this.processes = processes; this.environment = environment;
         this.probe = probe == null ? this::ping : probe;
+        this.concurrent = probe == null;
         this.retryPolicy = retryPolicy; this.sleeper = sleeper;
     }
+
+    /**
+     * Real probes are separate processes or HTTP calls with their own scratch directories, so
+     * they run side by side: a launch that checks five vendors waits for the slowest one, not
+     * for the sum (a live run on 2026-12-11 spent over a minute in sequential pre-run checks).
+     * An injected probe keeps the old one-at-a-time order.
+     */
+    private final boolean concurrent;
+    static final int MAX_CONCURRENT_CHECKS = 6;
+
+    /** True for the built-in probe, which really asks the vendor; false for an injected one. */
+    public boolean pingsLive() { return concurrent; }
 
     public Map<String, Object> run(UserConfig user, Path project, Set<String> names, Consumer<String> progress)
             throws Exception {
         CheckSettings settings = CheckSettings.load(user.home());
+        List<String> ordered = new ArrayList<>(new LinkedHashSet<>(names));
         List<Map<String, Object>> rows = new ArrayList<>();
-        for (String name : new LinkedHashSet<>(names)) {
+        if (concurrent && ordered.size() > 1) {
+            Consumer<String> shared = line -> { synchronized (progress) { progress.accept(line); } };
+            var gate = new java.util.concurrent.Semaphore(MAX_CONCURRENT_CHECKS);
+            try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                List<java.util.concurrent.Future<Map<String, Object>>> pending = new ArrayList<>();
+                // An Orca probe takes the worktree lease, which only the thread that holds it
+                // may re-enter. Run inside a `do`, a pooled probe found the run's own lease and
+                // failed as worktree_busy in 10 ms (live 2026-12-12), so it runs here instead.
+                Map<String, Map<String, Object>> onCaller = new LinkedHashMap<>();
+                for (String name : ordered) {
+                    Profile profile = user.profiles().get(name);
+                    if (profile != null && "orca".equals(profile.runner())) {
+                        onCaller.put(name, null);
+                        pending.add(null);
+                        continue;
+                    }
+                    pending.add(pool.submit(() -> {
+                        gate.acquire();
+                        try { return checkOne(name, user, project, settings, shared); }
+                        finally { gate.release(); }
+                    }));
+                }
+                try {
+                    for (String name : onCaller.keySet()) onCaller.put(name, checkOne(name, user, project, settings, shared));
+                    for (int index = 0; index < ordered.size(); index++) {
+                        var future = pending.get(index);
+                        rows.add(future == null ? onCaller.get(ordered.get(index)) : future.get());
+                    }
+                } catch (InterruptedException interrupted) {
+                    for (var future : pending) if (future != null) future.cancel(true);
+                    Thread.currentThread().interrupt();
+                    throw interrupted;
+                } catch (java.util.concurrent.ExecutionException failed) {
+                    for (var future : pending) if (future != null) future.cancel(true);
+                    if (failed.getCause() instanceof Exception cause) throw cause;
+                    throw failed;
+                }
+            }
+        } else {
+            for (String name : ordered) rows.add(checkOne(name, user, project, settings, progress));
+        }
+        return report(user, rows);
+    }
+
+    private Map<String, Object> checkOne(String name, UserConfig user, Path project, CheckSettings settings,
+                                         Consumer<String> progress) throws Exception {
+        {
             if(Thread.currentThread().isInterrupted())throw new InterruptedException("model check cancelled");
             Profile profile = user.profiles().get(name);
             Map<String, Object> row = new LinkedHashMap<>();
@@ -102,9 +162,12 @@ public final class ModelCheck {
             }
             row.put("checked_at", Instant.now().toString());
             row.put("next", next(String.valueOf(row.get("code"))));
-            rows.add(row);
             progress.accept("check " + name + " · " + (Boolean.TRUE.equals(row.get("ok")) ? "responds" : row.get("code")));
+            return row;
         }
+    }
+
+    private Map<String, Object> report(UserConfig user, List<Map<String, Object>> rows) throws IOException {
         boolean ok = !rows.isEmpty() && rows.stream().allMatch(row -> Boolean.TRUE.equals(row.get("ok")));
         Map<String, Object> report = new LinkedHashMap<>();
         report.put("ok", ok); report.put("code", ok ? "check_passed" : "model_check_failed");
@@ -139,6 +202,9 @@ public final class ModelCheck {
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("ok", outcome.ok()); result.put("code", outcome.ok() ? "pong" : "check_orca_failed");
             result.put("transport", "orca_worker_probe"); result.put("cost_status", "unknown");
+            // Keep the probe's own reason: "check_orca_failed" alone left a person nothing to act on.
+            if (!outcome.ok()) outcome.lines().stream().filter(line -> line.startsWith("probe-"))
+                    .reduce((first, last) -> last).ifPresent(line -> result.put("detail", line));
             result.put("vendor_turn_started", true);
             return result;
         }
@@ -346,6 +412,13 @@ public final class ModelCheck {
             String code = pong ? "pong" : response.timedOut() ? "check_timeout" : cliFailure(response);
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("ok", pong); result.put("code", code); result.put("vendor_turn_started", true);
+            // What the CLI said, so "check_command_failed" is something a person can act on
+            // (live: a symlinked GROK_HOME refused by the sandbox said so only on stderr).
+            if (!pong) {
+                String said = lastLine(response.stderr());
+                if (said == null) said = lastLine(response.stdout());
+                if (said != null) result.put("detail", said);
+            }
             result.put("identity", "configured_cli_launch_not_provider_attestation");
             result.put("cost_status", "unknown");
             Map<String, Object> telemetry = new LinkedHashMap<>();
@@ -382,6 +455,20 @@ public final class ModelCheck {
         return processes.withoutEnvironmentAndOverrides(names);
     }
 
+    /** The last non-blank line of {@code text}, redacted, without control characters, at most 300 chars. */
+    public static String lastLine(String text) {
+        if (text == null) return null;
+        String[] lines = text.split("\\R");
+        for (int i = lines.length - 1; i >= 0; i--) {
+            String line = lines[i].replaceAll("\\p{Cntrl}", " ").strip();
+            // JVM start-up chatter is not the CLI's answer.
+            if (line.isEmpty() || line.startsWith("Picked up ")) continue;
+            line = dev.oseer.core.OseerLog.redact(line);
+            return line.length() > 300 ? line.substring(0, 300) + "…" : line;
+        }
+        return null;
+    }
+
     private static String cliFailure(ProcessRunner.Result result) {
         // Truncation first: a cut-off answer can contain any word, including "login", and a
         // model that ran out of output room has said nothing about its credentials.
@@ -390,7 +477,9 @@ public final class ModelCheck {
         if (text.contains("not logged in") || text.contains("unauthorized") || text.contains("authentication")
                 || text.contains("login") || text.contains("sign in") || text.contains("log in")
                 || text.contains("not authenticated") || text.contains("not signed in") || text.contains("token expired") || text.contains("session expired")) return "check_auth_required";
-        if (text.contains("usage limit") || text.contains("quota") || text.contains("credit balance")) return "check_quota_exhausted";
+        if (text.contains("usage limit") || text.contains("usage_limit")
+                || text.contains("rate_limit_error") || text.contains("5-hour limit")
+                || text.contains("quota") || text.contains("credit balance")) return "check_quota_exhausted";
         return result.exitCode() == 0 ? "check_no_pong" : "check_command_failed";
     }
 
@@ -477,6 +566,34 @@ public final class ModelCheck {
     /** Assess failed launch probes against the profiles picked for the run and declared standbys. */
     public static StandbyReadiness standbyReadiness(Map<String, Object> checked, Policy policy,
                                                      Set<String> selected, Set<String> singleCallRoles) {
+        return standbyReadiness(checked, policy, selected, singleCallRoles, selected);
+    }
+
+    /**
+     * @param selected the profiles the run will call first, whether the policy or the operator chose them
+     * @param pinned   the ones the operator named for this run; a spent subscription is routed around
+     *                 only when nobody pinned it, unless failover.on_pinned is auto
+     */
+    public static StandbyReadiness standbyReadiness(Map<String, Object> checked, Policy policy,
+                                                     Set<String> selected, Set<String> singleCallRoles,
+                                                     Set<String> pinned) {
+        return standbyReadiness(checked, policy, selected, singleCallRoles, pinned, (role, from, to) -> false);
+    }
+
+    /** Whether the loop would really move a call of {@code role} from one profile to another. */
+    @FunctionalInterface
+    public interface Successors {
+        boolean admits(String role, String from, String to);
+    }
+
+    /**
+     * @param successors the dispatch rules for a quota switch: stage eligibility, independence
+     *                   from the writers, and the failover family rule. A profile that answered
+     *                   the check but that the loop would refuse to switch to covers nothing.
+     */
+    public static StandbyReadiness standbyReadiness(Map<String, Object> checked, Policy policy,
+                                                     Set<String> selected, Set<String> singleCallRoles,
+                                                     Set<String> pinned, Successors successors) {
         if (policy == null || !(checked.get("results") instanceof List<?> rows)) return null;
         var represented = checked.get("represented_profiles") instanceof Map<?, ?> groups ? groups : Map.of();
         Set<String> answered = new LinkedHashSet<>();
@@ -494,6 +611,31 @@ public final class ModelCheck {
                     if (!spec.profiles().contains(profile)) continue;
                     listed = true;
                     if (spec.standby(profile) && !selected.contains(profile)) {
+                        unavailable.add(Map.of("role", spec.role(), "profile", profile, "code", code));
+                        continue;
+                    }
+                    // A spent subscription in front, with failover.on_quota_exhausted: auto and a later
+                    // profile of the role answering: the loop routes around it when the call meets
+                    // the limit, which is what that policy asks for. Stopping before the run left
+                    // a person to do by hand what the policy already allowed (live 2026-12-12, agy).
+                    if ("check_quota_exhausted".equals(code) && "auto".equals(policy.failoverMode())
+                            && (!pinned.contains(profile) || "auto".equals(policy.onPinned()))
+                            && !singleCallRoles.contains(spec.role())) {
+                        String next = spec.profiles().stream()
+                                .filter(name -> !name.equals(profile) && answered.contains(name)
+                                        && successors.admits(spec.role(), profile, name))
+                                .findFirst().orElse(null);
+                        if (next != null) {
+                            covered.add(Map.of("role", spec.role(), "profile", profile, "code", code, "fallback", next));
+                            continue;
+                        }
+                    }
+                    // A fallback behind a profile of the same role that answered is not what the
+                    // run starts with. Live 2026-12-12 a Codex implementer at capacity, third in
+                    // line behind an answering agy, stopped every build before it began.
+                    int position = spec.profiles().indexOf(profile);
+                    if (!selected.contains(profile) && position > 0
+                            && spec.profiles().subList(0, position).stream().anyMatch(answered::contains)) {
                         unavailable.add(Map.of("role", spec.role(), "profile", profile, "code", code));
                         continue;
                     }

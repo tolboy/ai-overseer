@@ -94,6 +94,13 @@ public final class RunTimeline {
                 result.put("next_step", redact(text));
             }
             steps = summarySteps((List<?>) summary.get("steps"), runsRoot, runId);
+            // The summary lists the workflow's steps only. Preparation (planner, plan reviewer)
+            // was paid for too and belongs at the head of the timeline.
+            if (steps.stream().noneMatch(step -> "prepare".equals(step.get("stage")))) {
+                List<Map<String, Object>> withPreparation = new ArrayList<>(preparationSteps(directory, runsRoot));
+                withPreparation.addAll(steps);
+                steps = withPreparation;
+            }
         } else {
             boolean running = false;
             boolean controllerStopped = false;
@@ -104,6 +111,12 @@ public final class RunTimeline {
             boolean dead = summary == null && reserved != null
                     && reserved.get("controller_pid") instanceof Number && !alive;
             steps = new ArrayList<>();
+            for (Map<String, Object> row : preparationSteps(directory, runsRoot)) {
+                if (dead && "running".equals(row.get("status"))) row.put("status", "controller_stopped");
+                if ("running".equals(row.get("status"))) running = true;
+                if ("controller_stopped".equals(row.get("status"))) controllerStopped = true;
+                steps.add(row);
+            }
             for (Path step : stepDirectories(runsRoot, runId)) {
                 Map<String, Object> row = liveStep(step, runsRoot, runId);
                 if (row == null) continue;
@@ -113,10 +126,23 @@ public final class RunTimeline {
                 steps.add(row);
             }
             // Alive with steps already on disk is between stages, not back at the start.
-            result.put("state", running ? "running" : controllerStopped ? "controller_stopped"
+            String state = running ? "running" : controllerStopped ? "controller_stopped"
                     : summary != null ? "stopped"
                     : alive && !steps.isEmpty() ? "running"
-                    : alive ? "starting" : "no_summary");
+                    : alive ? "starting" : "no_summary";
+            // A plan-only run (`do --draft-only`) ends after preparation and writes no summary:
+            // its result is the reviewed task contract, which the person reads before building it.
+            if ("no_summary".equals(state) && reserved != null && Boolean.TRUE.equals(reserved.get("prepared"))
+                    && stepDirectories(runsRoot, runId).isEmpty()
+                    && !steps.isEmpty() && steps.stream().allMatch(step -> "passed".equals(step.get("status")))) {
+                Map<String, Object> plan = plan(runsRoot, runId, result.get("task_id"));
+                if (plan != null) {
+                    state = "plan_ready";
+                    result.put("ok", true);
+                    result.put("plan", plan);
+                }
+            }
+            result.put("state", state);
             if (summary != null) {
                 copyScalar(result, summary, "ok");
                 copyScalar(result, summary, "reason");
@@ -130,6 +156,25 @@ public final class RunTimeline {
                     .filter(id -> id instanceof String text && !text.isBlank() && text.length() <= 80 && redact(text).equals(text))
                     .map(String.class::cast).toList();
             if (!ids.isEmpty()) result.put("contract_gap_ids", ids);
+        }
+        // The open findings, newest per stage: what a review run is for, and why a build stopped.
+        if (summary != null) {
+            List<Map<String, Object>> shown = new ArrayList<>();
+            for (Map<String, Object> finding : dev.oseer.ledger.Findings.openByStage(summary)) {
+                if (shown.size() >= 40) break;
+                Map<String, Object> row = new LinkedHashMap<>();
+                for (String key : List.of("severity", "category", "id", "message", "expected", "actual", "suggestion",
+                        "file", "verification_detail")) {
+                    if (finding.get(key) instanceof String text && !text.isBlank()) {
+                        row.put(key, redact(text.length() > 4000 ? text.substring(0, 4000) + "…" : text));
+                    }
+                }
+                if (finding.get("line") instanceof Number line) row.put("line", line);
+                if (finding.get("_stage") instanceof String stage) row.put("stage", stage);
+                if (Boolean.TRUE.equals(finding.get("unverified"))) row.put("unverified", true);
+                shown.add(row);
+            }
+            if (!shown.isEmpty()) result.put("findings", shown);
         }
         if (summary != null && summary.get("unverified_findings") instanceof List<?> rows && !rows.isEmpty()) {
             List<Map<String, Object>> visible = new ArrayList<>();
@@ -160,6 +205,10 @@ public final class RunTimeline {
         agreeWithCards(workflow, steps);
         if (Boolean.FALSE.equals(result.get("ok"))) {
             List<Map<String, Object>> causes = stopCauses(steps);
+            // A stage with no model left stops before any step fails: name the stage and the
+            // profiles it refused, with what each check said (live: agy out of quota read only
+            // as model_selection_unavailable).
+            if (causes.isEmpty()) causes = unavailableRoleCauses(summary.get("unavailable_role"));
             if (!causes.isEmpty()) result.put("stop_causes", causes);
         }
 
@@ -258,6 +307,28 @@ public final class RunTimeline {
      * truncated fallback is two causes, and the run's own reason (for example
      * {@code vendor_protocol_failed}) names neither.
      */
+    static List<Map<String, Object>> unavailableRoleCauses(Object gap) {
+        List<Map<String, Object>> causes = new ArrayList<>();
+        if (!(gap instanceof Map<?, ?> role)) return causes;
+        Map<?, ?> checks = role.get("check_codes") instanceof Map<?, ?> m ? m : Map.of();
+        if (role.get("rejected_profiles") instanceof Map<?, ?> rejected && !rejected.isEmpty()) {
+            for (var entry : rejected.entrySet()) {
+                Map<String, Object> cause = new LinkedHashMap<>();
+                cause.put("stage", role.get("stage"));
+                cause.put("profile", String.valueOf(entry.getKey()));
+                Object said = checks.get(entry.getKey());
+                cause.put("code", said != null ? said : entry.getValue());
+                causes.add(cause);
+            }
+        } else if (role.get("code") != null) {
+            Map<String, Object> cause = new LinkedHashMap<>();
+            if (role.get("stage") != null) cause.put("stage", role.get("stage"));
+            cause.put("code", role.get("code"));
+            causes.add(cause);
+        }
+        return causes;
+    }
+
     public static List<Map<String, Object>> stopCauses(List<Map<String, Object>> steps) {
         Map<String, Object> failed = null;
         for (Map<String, Object> step : steps) if ("failed".equals(step.get("status"))) failed = step;
@@ -465,6 +536,9 @@ public final class RunTimeline {
                 if (command.get("diagnostic_duration_ms") instanceof Number retry) millis += retry.longValue();
             }
             if (known) row.put("duration_ms", millis);
+        } else if (report.get("duration_ms") instanceof Number own) {
+            // The browser harness runs no gate commands; it records its own time.
+            row.put("duration_ms", own.longValue());
         }
         if (report.get("violations") instanceof List<?> violations) row.put("scope_violations", violations.size());
         if (report.get("changed_paths") instanceof List<?> changed) row.put("changed_paths", changed.size());
@@ -627,6 +701,82 @@ public final class RunTimeline {
             }
         }
         if (view != null) {
+            roleRow(row, view);
+        } else {
+            Map<String, Object> report = findGateReport(dir, runsRoot);
+            row.put("kind", "gate");
+            if (report == null) {
+                row.put("status", "running");
+            } else {
+                row.put("status", Boolean.TRUE.equals(report.get("ok")) ? "passed" : report.get("ok") == null ? "unknown" : "failed");
+                copyScalar(row, report, "code");
+                gateDetails(row, report);
+            }
+            if ("baseline".equals(row.get("stage"))) row.put("step", "baseline");
+        }
+        row.put("evidence", evidenceList(dir, runsRoot));
+        return row;
+    }
+
+    /**
+     * Preparation roles (planner, plan reviewer) write their live view into the run directory
+     * itself, not into a {@code <run>--<stage>} folder. Before this, a run whose planner was
+     * working read "starting · 0 ms · No steps yet" for minutes.
+     */
+    /** The drafted contract of a plan-only run: goal, ordered subtasks, non-goals, and where it lives. */
+    private static Map<String, Object> plan(Path runsRoot, String runId, Object taskId) {
+        if (!(taskId instanceof String id) || !id.matches("[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}")) return null;
+        Path checkout = runsRoot.getParent().getParent();
+        Path file = checkout.resolve(".oseer/tasks").resolve(id + ".yaml");
+        // What this run's reviewer passed, not whatever a later replan or edit left on disk.
+        Path reviewed = dev.oseer.run.PlanSnapshot.of(runsRoot.resolve(runId));
+        Path shown = reviewed != null ? reviewed : file;
+        try {
+            if (!Files.isRegularFile(shown, LinkOption.NOFOLLOW_LINKS) || Files.size(shown) > 256 * 1024) return null;
+            dev.oseer.config.TaskSpec spec = dev.oseer.config.TaskSpec.parse(
+                    Files.readString(shown, java.nio.charset.StandardCharsets.UTF_8), file.toString());
+            Map<String, Object> plan = new LinkedHashMap<>();
+            plan.put("task_id", id);
+            plan.put("project", checkout.toString());
+            plan.put("file", file.toString());
+            if (reviewed != null && dev.oseer.run.PlanSnapshot.changed(reviewed, file)) {
+                // Building now would build a different plan from the one shown as reviewed.
+                plan.put("changed_since_review", true);
+            }
+            plan.put("goal", redact(spec.goal()));
+            plan.put("non_goals", spec.nonGoals().stream().map(RunTimeline::redact).toList());
+            List<Map<String, Object>> subtasks = new ArrayList<>();
+            for (dev.oseer.config.TaskSpec.Subtask subtask : spec.subtasks()) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("id", subtask.id());
+                row.put("goal", redact(subtask.goal()));
+                row.put("depends_on", subtask.dependsOn());
+                subtasks.add(row);
+            }
+            plan.put("subtasks", subtasks);
+            plan.put("risk", spec.risk());
+            if (spec.scope() != null) plan.put("scope", String.join(", ", spec.scope().entries()));
+            return plan;
+        } catch (IOException | RuntimeException unreadable) {
+            return null;
+        }
+    }
+
+    private static List<Map<String, Object>> preparationSteps(Path directory, Path runsRoot) throws IOException {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (String[] role : new String[][] {{"planner", "prepare"}, {"plan_reviewer", "plan-review"}}) {
+            Map<String, Object> view = readJson(directory.resolve("view-" + role[0] + ".json"), runsRoot);
+            if (view == null) continue;
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("stage", role[1]);
+            roleRow(row, view);
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    private static void roleRow(Map<String, Object> row, Map<String, Object> view) {
+        {
             Map<String, Object> visible = DashboardState.attemptView(view);
             row.put("kind", "role");
             for (String key : List.of("stage", "role", "profile", "vendor", "model", "runner", "code", "cost_usd")) {
@@ -646,20 +796,7 @@ public final class RunTimeline {
             else if (view.get("http_status") instanceof String status && status.matches("\\d{3}")) row.put("http_status", Long.parseLong(status));
             if ("running".equals(state) && view.get("controller_started_at") instanceof String started) row.put("started_at", started);
             if (!"running".equals(state) && !(view.get("cost_usd") instanceof Number) && view.get("vendor") != null) row.put("unpriced", true);
-        } else {
-            Map<String, Object> report = findGateReport(dir, runsRoot);
-            row.put("kind", "gate");
-            if (report == null) {
-                row.put("status", "running");
-            } else {
-                row.put("status", Boolean.TRUE.equals(report.get("ok")) ? "passed" : report.get("ok") == null ? "unknown" : "failed");
-                copyScalar(row, report, "code");
-                gateDetails(row, report);
-            }
-            if ("baseline".equals(row.get("stage"))) row.put("step", "baseline");
         }
-        row.put("evidence", evidenceList(dir, runsRoot));
-        return row;
     }
 
     private static List<Path> stepDirectories(Path runsRoot, String runId) throws IOException {

@@ -184,7 +184,7 @@ final class LaunchJobStore {
 
     /** Both kinds the dashboard starts cut a worktree unless told --in-place. */
     static boolean isolates(RunLauncher.Job job) {
-        return "do".equals(job.kind) || "run".equals(job.kind);
+        return "do".equals(job.kind) || "run".equals(job.kind) || "review".equals(job.kind);
     }
 
     static void locateWorktree(RunLauncher.Job job) {
@@ -218,6 +218,16 @@ final class LaunchJobStore {
             } catch (IOException failure) {
                 LOG.debug("Failed to clean dry-run directory " + dir, failure);
             }
+        }
+    }
+
+    static Map<String, Object> runSummary(Path where, String runId) {
+        try {
+            Path file = where.resolve(".oseer").resolve("runs").resolve(runId).resolve("task-run.json");
+            return Files.isRegularFile(file) ? Json.parseObject(Files.readString(file, StandardCharsets.UTF_8)) : Map.of();
+        } catch (Exception unreadable) {
+            LOG.debug("Failed to read run summary for " + runId, unreadable);
+            return Map.of();
         }
     }
 
@@ -278,6 +288,7 @@ final class LaunchJobStore {
         row.put("kind", job.kind);
         row.put("label", job.label);
         row.put("project", worktree.toString());
+        row.put("home_project", job.project.toString());
         row.put("state", job.state);
         row.put("run_id", job.runId);
         row.put("exit_code", job.exit);
@@ -304,6 +315,7 @@ final class LaunchJobStore {
         view.put("step", Math.min(job.step + 1, job.chain.size()));
         view.put("steps", job.chain.size());
         view.put("note", job.note);
+        view.put("trust_coordinator", job.trust);
         Map<String, Object> result = job.result;
         if (result != null) {
             Map<String, Object> shown = new LinkedHashMap<>();
@@ -336,6 +348,8 @@ final class LaunchJobStore {
             decision.put("task", pending.taskId());
             decision.put("updated_at", pending.updatedAt().toString());
             if (pending.expiresAt() != null) decision.put("expires_at", pending.expiresAt().toString());
+            DecisionAdvice advice = DecisionAdvice.recommend(pending, runSummary(job.worktree, job.runId));
+            if (advice != null) decision.put("advice", advice.toMap());
             view.put("decision", decision);
         }
         return view;

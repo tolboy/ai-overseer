@@ -45,13 +45,21 @@ final class ProfileCommands {
     private ProfileCommands() {}
 
     /** Create a starter ~/.oseer so the first dry run explains itself. Never overwrites. */
-    static int setup() throws Exception {
+    static int setup(String[] args) throws Exception {
         UserSetup.Result outcome = new UserSetup().run(UserConfig.defaultHome());
+        UserSetup.Refresh refresh = UserSetup.refreshShared(outcome.home(), hasFlag(args, "--refresh-prompts"));
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("ok", true);
         result.put("home", outcome.home().toString());
         result.put("created", outcome.created());
         result.put("skipped_existing", outcome.skipped());
+        result.put("prompts_updated", refresh.updated());
+        if (!refresh.backups().isEmpty()) result.put("prompts_backed_up", refresh.backups());
+        if (!refresh.kept().isEmpty()) {
+            result.put("prompts_kept_edited", refresh.kept());
+            result.put("prompts_hint", "these differ from the shipped text and may carry your edits; "
+                    + "oseer setup --refresh-prompts replaces them and keeps a .bak copy of each");
+        }
         result.put("next", "oseer profiles, then oseer role reviewer <task> --dry-run");
         CliOutput.json(result);
         return 0;

@@ -79,6 +79,13 @@ final class DashboardState {
             row.put("expires_at", decision.get("expires_at"));
             row.put("page_open", run.get("run_id") instanceof String id
                     && DecisionPage.liveLease(locateRunRoot(project, id), id) != null);
+            if (run.get("run_id") instanceof String id) {
+                // The coordinator's recommendation, shown beside the options; the person decides.
+                Path root = locateRunRoot(project, id);
+                DecisionAdvice advice = DecisionAdvice.recommend(LaunchJobStore.pending(root, id),
+                        LaunchJobStore.runSummary(root, id));
+                if (advice != null) row.put("advice", advice.toMap());
+            }
             pendingDecisions.add(row);
         }
         pendingDecisions.sort(Comparator.comparing(row -> String.valueOf(row.get("created_at"))));
@@ -220,6 +227,15 @@ final class DashboardState {
                                 copyScalar(open, reserved, "task_id");
                                 copyScalar(open, reserved, "reserved_at");
                                 if (controllerAlive(reserved)) open.put("controller_alive", true);
+                                // Prepared with no workflow step folder: the run stopped after its plan.
+                                if (Boolean.TRUE.equals(reserved.get("prepared"))) {
+                                    try (var siblings = Files.list(runsRoot)) {
+                                        String prefix = directoryName + "--";
+                                        if (siblings.noneMatch(p -> p.getFileName().toString().startsWith(prefix))) {
+                                            open.put("prepared", true);
+                                        }
+                                    }
+                                }
                                 open.put("updated_at", Files.getLastModifiedTime(directory).toInstant().toString());
                                 openRuns.add(open);
                             }
@@ -567,6 +583,11 @@ final class DashboardState {
             // No vendor yet, and the process that reserved the run is alive: model checks,
             // baseline or reproduction gates. Not "no results" (L7).
             else if (Boolean.TRUE.equals(open.get("controller_alive"))) row.put("state", "starting");
+            // Prepared, ended and never summarised: a plan-only run whose result is its plan.
+            else if (Boolean.TRUE.equals(open.get("prepared"))) {
+                row.put("state", "plan_ready");
+                row.put("ok", true);
+            }
             else row.put("state", "no_summary");
             runs.add(row);
         }

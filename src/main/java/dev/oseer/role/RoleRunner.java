@@ -283,6 +283,11 @@ public final class RoleRunner {
         return assignments.pinFor(stage, role, failover::isUsable) != null;
     }
 
+    /** Whether the operator named this stage's profile for the run, as against the policy's own pick. */
+    public boolean pinnedByOperator(String stage, String role) {
+        return assignments.namedByOperator(stage, role);
+    }
+
     public boolean hasAuthorizedFailover(String stage, String role) {
         return failover.hasAuthorizedFailover(stage, role);
     }

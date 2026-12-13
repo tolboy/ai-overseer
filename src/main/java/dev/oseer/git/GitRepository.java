@@ -53,7 +53,7 @@ public final class GitRepository {
 
     private Changes changes(String mergeBase) throws IOException, InterruptedException {
         Set<String> paths = new LinkedHashSet<>();
-        String[] committedAndWorking = git(List.of("diff", "--name-only", "--no-renames", "-z", mergeBase, "--"))
+        String[] committedAndWorking = inventory(List.of("diff", "--name-only", "--no-renames", "-z", mergeBase, "--"))
                 .stdout().split("\0", -1);
         for (String path : committedAndWorking) if (!path.isBlank()) addChangedPath(paths, path);
         return changes(paths);
@@ -75,7 +75,7 @@ public final class GitRepository {
         // `oseer do` before review — the implementer had only edited an in-scope CSS file.
         // `--no-renames`: a rename git has paired names only its destination, so the path it
         // emptied dropped out of the set the moment both sides were tracked. See fingerprint.
-        for (String path : git(List.of("diff", "--name-only", "--no-renames", "-z", "HEAD", "--"))
+        for (String path : inventory(List.of("diff", "--name-only", "--no-renames", "-z", "HEAD", "--"))
                 .stdout().split("\0", -1)) {
             if (!path.isBlank()) addChangedPath(paths, path);
         }
@@ -84,7 +84,7 @@ public final class GitRepository {
 
     private Set<String> untracked() throws IOException, InterruptedException {
         Set<String> paths = new LinkedHashSet<>();
-        for (String path : git(List.of("ls-files", "-o", "--exclude-standard", "-z")).stdout().split("\0", -1)) {
+        for (String path : inventory(List.of("ls-files", "-o", "--exclude-standard", "-z")).stdout().split("\0", -1)) {
             if (!path.isBlank()) addChangedPath(paths, path);
         }
         return paths;
@@ -133,7 +133,7 @@ public final class GitRepository {
         // `oseer land --commit` has added `new` — the same tree, two shapes, and the second
         // one also dropped `old` from the path list below. Unpaired, a rename is `D old` and
         // `A new` wherever the new side sits, and the deletion is still in the shape.
-        String raw = git(List.of("diff", "--raw", "--no-renames", "-z", mergeBase, "--")).stdout();
+        String raw = inventory(List.of("diff", "--raw", "--no-renames", "-z", mergeBase, "--")).stdout();
         digest.update(shapeOf(raw, sourceOnly).getBytes(StandardCharsets.UTF_8));
         // The raw diff already carries every merge-base-relative name. Asking Git for
         // --name-only again added a process to every fingerprint (many thousands in tests).
@@ -619,6 +619,24 @@ public final class GitRepository {
         ProcessRunner.Result result = gitRaw(args);
         if (!result.ok()) throw new IOException("git " + String.join(" ", args) + " failed: " + result.stderr());
         return result;
+    }
+
+    /**
+     * A list of paths that decides what a gate, a fingerprint or a review covers. The ordinary
+     * call keeps the first 64 KiB of output, and a long untracked list silently lost the files
+     * past it, so a gate could rewrite one and still pass (reproduced on Windows with 900 padding
+     * files). Output that hit the cap is read again in full; a list that still cannot be read
+     * whole is an error, never a shorter list.
+     */
+    ProcessRunner.Result inventory(List<String> args) throws IOException, InterruptedException {
+        ProcessRunner.Result result = git(args);
+        if (!result.stdoutTruncated()) return result;
+        ProcessRunner.Result full = gitStreaming(args);
+        if (!full.ok() || full.timedOut() || full.stdoutTruncated()) {
+            throw new IOException("git " + String.join(" ", args) + " could not be read in full"
+                    + (full.timedOut() ? " (timed out)" : ": " + full.stderr()));
+        }
+        return full;
     }
 
     /**

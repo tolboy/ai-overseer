@@ -64,6 +64,7 @@ public final class DecisionPageTest implements Suite {
         waiveRefusesASharedIdThatStillNamesADefect(check);
         waiveRefusesAGateFailureThatInheritedAContractGap(check);
         theWaiterPrintsTheRunsItFinishedOn(check);
+        failureNoteLabelAndSubtaskProgress(check);
     }
 
     /**
@@ -1297,6 +1298,24 @@ public final class DecisionPageTest implements Suite {
                 result.get("decision") instanceof Map<?, ?> decision
                         && "accept".equals(decision.get("decision"))
                         && "resolved".equals(decision.get("state")));
+    }
+
+    private void failureNoteLabelAndSubtaskProgress(Check check) throws Exception {
+        Path root = project("Add auto mode");
+        Path summaryFile = root.resolve(".oseer/runs/run-1/task-run.json");
+        Map<String, Object> summary = new LinkedHashMap<>(Json.parseObject(Files.readString(summaryFile)));
+        summary.put("steps", List.of(Map.of("step", "implementer", "stage", "implement",
+                "subtask_index", 1L, "subtasks_total", 2L, "ok", true, "code", "ok",
+                "profile", "agy-implement", "vendor", "google")));
+        Files.writeString(summaryFile, Json.write(summary));
+        new ApprovalStore(root).createFailure("run-1", "hello", "budget_exhausted", summaryFile, null);
+        try (DecisionPage page = new DecisionPage(root, "run-1", (choice, note, expected, finding) -> Map.of("ok", false))) {
+            page.start();
+            String body = get(page.url()).body();
+            check.contains("failure decisions without reject use optional note label", body, "Заметка (необязательно");
+            check.that("reject-specific prompt is hidden when reject is not an option", !body.contains("для «Отклонить»"));
+            check.contains("multi-subtask step renders subtask index and total", body, "implement (1/2)");
+        }
     }
 
     private Path project(String goal) throws Exception {

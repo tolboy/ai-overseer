@@ -14,6 +14,7 @@ import dev.oseer.process.ProcessRunner;
 import dev.oseer.role.RoleResolver;
 import dev.oseer.run.DoCommand;
 import dev.oseer.run.PreparationWriterEvidence;
+import dev.oseer.config.ConfigLoader;
 import dev.oseer.run.TaskLoop;
 import dev.oseer.testing.Check;
 import dev.oseer.testing.Suite;
@@ -459,6 +460,18 @@ public final class PreparationHardeningTest implements Suite {
                         UserConfig.load(home));
         check.that("live auto reuse admits bootstrap overrides",
                 !"run_override_invalid".equals(liveReuse.code()));
+
+        // Live 2026-12-12: a retry of a run whose Plan and Plan review were pinned on the board
+        // carried those pins into a continuation that does not plan, and stopped as
+        // run_override_invalid before any role ran.
+        TaskLoop.Outcome retried = new TaskLoop(new ProcessRunner())
+                .run(new ConfigLoader().load(fullProj, "hello"), UserConfig.load(home), "ov-full-retry", false,
+                        Map.of(), new TaskLoop.Continuation("ov-full", null, true));
+        check.that("a continuation of a run with planning pins is not refused for them: " + retried.reason()
+                        + " " + retried.summaryReport().get("message"),
+                !"run_override_invalid".equals(retried.reason()));
+        check.eq("and a refused overlay is no verdict on the work, so earlier verdicts stand", false,
+                TaskLoop.isAboutTheWork("run_override_invalid"));
 
         // 4. Operator pin cannot waive strict independence.
         Path samePinProj = sandbox.resolve("override-same-pin");

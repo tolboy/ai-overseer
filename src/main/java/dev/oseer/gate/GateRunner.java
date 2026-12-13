@@ -18,6 +18,8 @@ import java.nio.file.attribute.DosFileAttributeView;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
@@ -177,7 +179,12 @@ public final class GateRunner {
         List<Map<String, Object>> commands = new ArrayList<>();
         long gateStartedNanos = System.nanoTime();
         Duration timeoutBudget = Duration.ofMinutes(loaded.resolved().timeoutMinutes());
-        ReadOnlyGuard readOnlyGuard = new ReadOnlyGuard();
+        // A gate killed mid-command (the dashboard's Stop, a closed terminal) never reached its
+        // finally block: undo what it left read-only before this gate stamps the tree again.
+        // Only under the execution lease: without it, the marker can belong to a gate that is
+        // running right now, and replaying it would take away that gate's protection.
+        if (dev.oseer.execution.WorktreeLease.ownedHere(loaded.root())) recoverReadOnly(loaded.root());
+        ReadOnlyGuard readOnlyGuard = new ReadOnlyGuard(readOnlyMarker(loaded.root()));
         try {
             StampSnapshot stampsBefore = null;
             if (!commandsToRun.isEmpty()) {
@@ -737,15 +744,100 @@ public final class GateRunner {
      * without unix:ctime (such as Windows NTFS) and restores original write permissions in
      * {@link #restore()} regardless of command outcome.
      */
+    /** Lists the files a gate made read-only, so a gate that was killed can be undone. */
+    static Path readOnlyMarker(Path root) {
+        return root.resolve(".oseer").resolve("runs").resolve(".gate-read-only");
+    }
+
+    /**
+     * Gives back write access a killed gate left behind. A process ended with TerminateProcess
+     * (Windows, and the dashboard's Stop) runs no finally block and no shutdown hook, so the
+     * guard writes each file to {@link #readOnlyMarker} before it locks it. Returns the number
+     * of files restored. Called before a gate, before a run, and after the dashboard stops one.
+     */
+    public static int recoverReadOnly(Path root) {
+        if (root == null) return 0;
+        root = root.toAbsolutePath().normalize();
+        Path marker = readOnlyMarker(root);
+        if (!Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS)) return 0;
+        int restored = 0;
+        List<String> failed = new ArrayList<>();
+        try {
+            for (String line : Files.readAllLines(marker, StandardCharsets.UTF_8)) {
+                String[] parts = line.split("\t", 3);
+                try {
+                    if (parts.length == 2 && "D".equals(parts[0])) {
+                        Path file = root.resolve(parts[1]).normalize();
+                        DosFileAttributeView dos = Files.getFileAttributeView(file, DosFileAttributeView.class,
+                                LinkOption.NOFOLLOW_LINKS);
+                        if (file.startsWith(root) && dos != null && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+                            dos.setReadOnly(false);
+                            restored++;
+                        }
+                    } else if (parts.length == 3 && "P".equals(parts[0])) {
+                        Path file = root.resolve(parts[2]).normalize();
+                        if (file.startsWith(root) && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+                            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString(parts[1]));
+                            restored++;
+                        }
+                    }
+                } catch (IOException retry) {
+                    // One entry that cannot be restored now must not keep the rest read-only,
+                    // and stays on the list so the next attempt tries it again.
+                    failed.add(line);
+                } catch (RuntimeException malformed) {
+                    // A line no attempt could replay is dropped with the list.
+                }
+            }
+            if (failed.isEmpty()) {
+                Files.deleteIfExists(marker);
+            } else {
+                Files.write(marker, failed, StandardCharsets.UTF_8);
+            }
+        } catch (IOException unreadable) {
+            // Left for the next attempt: deleting the list would lose the only record.
+        }
+        return restored;
+    }
+
     private static final class ReadOnlyGuard {
         private final List<Path> dosLocked = new ArrayList<>();
         private final Map<Path, Set<PosixFilePermission>> posixLocked = new LinkedHashMap<>();
+        private final Path marker;
+        private Thread hook;
+
+        ReadOnlyGuard(Path marker) {
+            this.marker = marker;
+        }
+
+        /** Written before the file is locked, so the list never misses a locked file. */
+        private void record(String line) throws IOException {
+            if (hook == null) {
+                Files.createDirectories(marker.getParent());
+                // Ctrl+C and a closed console still run shutdown hooks; TerminateProcess does not,
+                // and the marker covers that case on the next gate or run.
+                hook = new Thread(this::restore, "gate-read-only-restore");
+                try {
+                    Runtime.getRuntime().addShutdownHook(hook);
+                } catch (IllegalStateException shuttingDown) {
+                    // Already exiting: the marker is the record.
+                }
+            }
+            Files.writeString(marker, line + "\n", StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        }
+
+        private String relative(Path file) {
+            return marker.getParent().getParent().getParent().relativize(file.toAbsolutePath().normalize())
+                    .toString().replace('\\', '/');
+        }
 
         void lock(Path file) throws IOException {
             DosFileAttributeView dos = Files.getFileAttributeView(file, DosFileAttributeView.class,
                     LinkOption.NOFOLLOW_LINKS);
             if (dos != null && Platform.isWindows()) {
                 if (!dos.readAttributes().isReadOnly()) {
+                    record("D\t" + relative(file));
                     dos.setReadOnly(true);
                     dosLocked.add(file);
                 }
@@ -760,6 +852,7 @@ public final class GateRunner {
                         | stripped.remove(PosixFilePermission.GROUP_WRITE)
                         | stripped.remove(PosixFilePermission.OTHERS_WRITE);
                 if (changed) {
+                    record("P\t" + PosixFilePermissions.toString(current) + "\t" + relative(file));
                     posix.setPermissions(stripped);
                     posixLocked.put(file, current);
                 }
@@ -767,6 +860,7 @@ public final class GateRunner {
             }
             if (dos != null) {
                 if (!dos.readAttributes().isReadOnly()) {
+                    record("D\t" + relative(file));
                     dos.setReadOnly(true);
                     dosLocked.add(file);
                 }
@@ -775,7 +869,14 @@ public final class GateRunner {
             throw new IOException("filesystem supports neither unix:ctime nor read-only attributes for " + file);
         }
 
-        void restore() {
+        synchronized void restore() {
+            if (hook != null && Thread.currentThread() != hook) {
+                try {
+                    Runtime.getRuntime().removeShutdownHook(hook);
+                } catch (IllegalStateException shuttingDown) {
+                    // The hook is running or about to: restoring twice is harmless.
+                }
+            }
             for (Path file : dosLocked) {
                 try {
                     DosFileAttributeView dos = Files.getFileAttributeView(file, DosFileAttributeView.class,
@@ -790,6 +891,15 @@ public final class GateRunner {
                     Files.setPosixFilePermissions(entry.getKey(), entry.getValue());
                 } catch (IOException ignored) {
                     // Best-effort restore so one missing file never leaves others read-only.
+                }
+            }
+            dosLocked.clear();
+            posixLocked.clear();
+            if (hook != null) {
+                try {
+                    Files.deleteIfExists(marker);
+                } catch (IOException kept) {
+                    // The next gate or run replays the list; every entry is already writable.
                 }
             }
         }

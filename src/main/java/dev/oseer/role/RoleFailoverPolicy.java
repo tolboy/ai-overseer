@@ -17,13 +17,13 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Selects successors after quota, a failed dispatch, or an incomplete artifact. */
-final class RoleFailoverPolicy {
+public final class RoleFailoverPolicy {
     private static final Pattern RETRY_AFTER = Pattern.compile(
             "(?i)retry[- ]after:?\\s*(\\d{1,4})\\s*(s|sec|seconds?)?\\b");
     private static final Duration MAX_RATE_LIMIT_PAUSE = Duration.ofMinutes(15);
     private static final Set<String> TRANSIENT_API_FAILURES = Set.of(
             "role_api_network_error", "role_api_timeout", "role_api_rate_limited",
-            "role_api_provider_error", "role_api_output_truncated");
+            "role_api_provider_error", "role_api_output_truncated", "role_api_context_exceeded");
 
     /**
      * {@code alreadyReviewed} holds the reviewer profiles that already read this candidate. A
@@ -163,6 +163,11 @@ final class RoleFailoverPolicy {
      * A grok/codex/claude/gemini subscription CLI must not be moved onto a paid API serving that
      * same family. Cross-family (grok CLI to a DeepSeek API) is a different rule: the pin.
      */
+    /** Whether the family rule lets a call that {@code from} could not make move to {@code to}. */
+    public static boolean admitsSwitch(Policy policy, Profile from, Profile to) {
+        return admitsFamily(policy, from, to, new ArrayList<>());
+    }
+
     private static boolean admitsFamily(Policy policy, Profile from, Profile to,
                                         List<BlockedSwitch> blocked) {
         if (from == null || to == null || policy == null) return true;
@@ -269,7 +274,7 @@ final class RoleFailoverPolicy {
         return switch (code) {
             case "role_command_failed", "role_local_endpoint_unreachable",
                     "role_local_http_error", "role_api_network_error",
-                    "role_api_provider_error", "role_api_rate_limited" -> "vendor_call_failed";
+                    "role_api_provider_error", "role_api_rate_limited", "role_api_context_exceeded" -> "vendor_call_failed";
             case "role_timeout", "role_api_timeout" -> "role_timeout";
             case "role_stalled" -> "role_stalled";
             case "role_artifact_unparseable", "role_artifact_incomplete",

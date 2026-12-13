@@ -109,8 +109,11 @@ public final class ProjectCommands {
         String runId = option(args, "--run-id", defaultRunId());
         ConfigLoader.Loaded loaded = new ConfigLoader().load(Path.of("."), task);
         UserConfig user = UserConfig.load();
-        GateRunner.Outcome outcome = new GateRunner(new ProcessRunner()).withHome(user.home())
-                .run(loaded, runId);
+        GateRunner.Outcome outcome;
+        // The gate changes file modes while it runs: it owns the checkout like any run does.
+        try (var lease = dev.oseer.execution.WorktreeLease.acquire(loaded.root(), runId)) {
+            outcome = new GateRunner(new ProcessRunner()).withHome(user.home()).run(loaded, runId);
+        }
         return CliOutput.report(gateReport(outcome.ok(), outcome.code(), outcome.report(),
                 new EvidenceLedger(loaded.root(), runId, user.home())));
     }

@@ -3863,7 +3863,7 @@ public final class TaskLoopTest implements Suite {
             }, "api-review-cancellation");
             worker.start();
             boolean waiting = backoff ? awaitApiBackoff(worker)
-                    : requestReceived.await(15, java.util.concurrent.TimeUnit.SECONDS);
+                    : requestReceived.await(60, java.util.concurrent.TimeUnit.SECONDS);
             check.that(label + ": reached the intended wait", waiting);
             if (!waiting) throw new AssertionError(label + ": review never reached wait; failure=" + failure.get());
             worker.interrupt();
@@ -3925,7 +3925,9 @@ public final class TaskLoopTest implements Suite {
     }
 
     private static boolean awaitApiBackoff(Thread worker) throws InterruptedException {
-        long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+        // The loop needs ~8 s to reach the reviewer on an idle Windows machine; the full
+        // suite's load pushed it past a 15 s bound. The bound only limits a failure.
+        long deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
         while (worker.isAlive() && System.nanoTime() < deadline) {
             if (worker.getState() == Thread.State.TIMED_WAITING
                     && java.util.Arrays.stream(worker.getStackTrace()).anyMatch(frame ->
@@ -7403,6 +7405,9 @@ public final class TaskLoopTest implements Suite {
                 "reviewer".equals(row.get("step")) && Boolean.TRUE.equals(row.get("ok"))));
         check.eq("the summary names where the tree came from", "desk-1",
                 after.summaryReport().get("writer_kept_from"));
+        check.that("and the kept-tree run counts what the chain already spent",
+                after.summaryReport().get("chain") instanceof Map<?, ?> chain
+                        && chain.get("runs") instanceof List<?> chainRuns && chainRuns.contains("desk-1"));
 
         Map<String, Object> priorSummary = new java.util.LinkedHashMap<>(
                 Json.parseObject(Files.readString(project.resolve(".oseer/runs/desk-1/task-run.json"))));
@@ -8509,6 +8514,10 @@ public final class TaskLoopTest implements Suite {
                 TaskLoop.roleFailureRequiresOperator("role_orca_lifecycle_unaccounted"));
         check.that("an Orca wall-clock stop is infrastructure, not failed work",
                 TaskLoop.roleFailureRequiresOperator("role_orca_timeout"));
+        check.eq("an Orca worker it could not account for is a worktree stop, not a verdict on the work",
+                "worktree_recovery_required", TaskLoop.infrastructureReason("role_orca_lifecycle_unaccounted"));
+        check.that("so a retry keeps the earlier stages that passed",
+                !TaskLoop.isAboutTheWork(TaskLoop.infrastructureReason("role_orca_lifecycle_unaccounted")));
         check.that("a direct CLI timeout may retry after ProcessRunner killed its process tree",
                 !TaskLoop.roleFailureRequiresOperator("role_timeout"));
         check.that("a schema defect still belongs to the agent repair loop",

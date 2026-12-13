@@ -255,6 +255,7 @@ public final class DoCommand {
         }
 
         try (var execution = WorktreeLease.acquire(root, runId)) {
+            TaskLoop.settleFinishedOrcaWorkers(root, user, processes, orcaGate);
             WorktreeLease.requireLocalDispatch(root);
             return runOwned(options, user, requested, root, placement, backend, taskId, runId,
                     isolateFrom, execution);
@@ -322,6 +323,25 @@ public final class DoCommand {
                 && user.policy().roles().containsKey("planner");
         boolean dispatchPlanner = Preparation.shouldDispatch(options.prepare(), contractExists)
                 && ("always".equals(options.prepare()) || plannerConfigured);
+        // A contract a stopped plan left behind with browser scenarios the harness cannot run is
+        // not a plan to reuse: auto reused it and the preflight refused every new start of the
+        // same goal (live 2026-12-12). Plan it again instead.
+        boolean contractReplaced = false;
+        if (!dispatchPlanner && plannerConfigured && contractExists && "auto".equals(options.prepare())) {
+            String unrunnable = null;
+            try {
+                unrunnable = new dev.oseer.gate.VisualQaRunner(processes).contractProblem(loader.load(root, taskId));
+            } catch (Exception unreadable) {
+                // The preflight reports an unreadable contract under its own name.
+            }
+            // A contract a person wrote or edited is not replaced: the preflight names the step
+            // that cannot run, and the person corrects it.
+            if (unrunnable != null && PlannerDrafts.unedited(root, taskId)) {
+                progress.line("prep  the existing contract's browser scenarios cannot run; planning again");
+                dispatchPlanner = true;
+                contractReplaced = true;
+            }
+        }
 
         if (dispatchPlanner && contractExists) {
             Outcome conflict = validateExistingContractBeforePlan(requested, root, taskFile, taskId, options, scope, risk);
@@ -337,7 +357,7 @@ public final class DoCommand {
 
         if (dispatchPlanner) {
             PreparedPlan result = runPlannerPreparation(options, user, project, loader, requested, root,
-                    placement, backend, taskId, runId, scope, risk, taskFile, contractExists);
+                    placement, backend, taskId, runId, scope, risk, taskFile, contractExists, contractReplaced);
             if (result.earlyExit() != null) return result.earlyExit();
             drafted = result.drafted();
             planReview = result.planReview();
@@ -364,6 +384,10 @@ public final class DoCommand {
             if (modeProblem != null) return fail("task_mode_conflict", requested, root, taskId, modeProblem);
             String budgetProblem = TaskDraft.applyBudgets(drafted, options.maxRoleRuns(), options.maxCostUsd());
             if (budgetProblem != null) return fail("task_budget_conflict", requested, root, taskId, budgetProblem);
+            if (!contractExists && options.maxRoleRuns() == null && !"quick".equals(options.mode())
+                    && user != null && user.policy() != null) {
+                maybeRaiseDefaultCallCap(drafted.file(), loader, root, taskId, user, 0, options.draftOnly());
+            }
         }
 
         ConfigLoader.Loaded loaded = loader.load(root, taskId);
@@ -425,12 +449,15 @@ public final class DoCommand {
             Options options, UserConfig user, ProjectConfig project, ConfigLoader loader,
             Path requested, Path root, Isolation.Placement placement, String backend,
             String taskId, String runId, String scope, String risk, Path taskFile,
-            boolean contractExists) throws Exception {
+            boolean contractExists, boolean contractReplaced) throws Exception {
         TaskSpec.ResolvedTask measured = PreparationStopRecorder.measureForReservation(
                 root, project, taskId, options, scope, risk, contractExists);
         TaskSpec.Budget ceilings = measured.budget();
         boolean explicitBudget = options.maxRoleRuns() != null || options.maxCostUsd() != null
                 || "quick".equals(options.mode());
+        boolean explicitCallCap = options.maxRoleRuns() != null || "quick".equals(options.mode())
+                || (contractExists && Files.isRegularFile(taskFile)
+                && TaskSpec.hasExplicitMaxRoleRuns(Files.readString(taskFile, StandardCharsets.UTF_8)));
         if (explicitBudget && ceilings.maxRoleRuns() < Preparation.payingStages(user).size()) {
             return new PreparedPlan(null, null, null, null, null, 0,
                     fail("budget_insufficient_to_finish", requested, root, taskId,
@@ -471,6 +498,10 @@ public final class DoCommand {
                 preparationPlan = TaskLoop.planFor(user.policy().workflow(), user, measured,
                         Preparation.payingStages(user));
                 preparationCap = measured.budget().maxRoleRuns();
+                if (!explicitCallCap && (!contractExists || contractReplaced)
+                        && preparationPlan.minimumToFinish() > preparationCap) {
+                    preparationCap = Math.min(50L, preparationPlan.minimumToFinish());
+                }
             }
         }
         try {
@@ -496,7 +527,10 @@ public final class DoCommand {
         if (explicitBudget && !options.dryRun()) runner.within(TaskLoop.preparationGate(ceilings));
         Preparation.Outcome prepared = runner.run(root, project, user, taskId, runId,
                 options.goal(), scope, risk, PlannerDraft.Access.DO_DEFAULT, options.dryRun());
-        if (options.dryRun() && contractExists) {
+        // A contract the planner replaces because its scenarios cannot run is previewed as a
+        // new one: the loop's preflight would otherwise judge the file about to be replaced.
+        boolean keptContract = contractExists && !contractReplaced;
+        if (options.dryRun() && keptContract) {
             // The new-contract dry run returns before the loop. An existing contract
             // continues into the loop, which has no prepare stage of its own.
             pendingPreparationCast = preparationCast(prepared);
@@ -511,13 +545,19 @@ public final class DoCommand {
             report.put("preparation_unpriced", (long) prepared.unpriced());
             if (prepared.planReview() != null) report.put("plan_review", prepared.planReview());
             if (prepared.written() != null) report.put("task_file", prepared.written().file().toString());
+            report.put("goal", options.goal());
+            // What a `replan` needs to plan again when the planner stopped before any contract.
+            report.put("scope", scope);
+            report.put("risk", risk);
+            // What a `replan` must keep: plan only, the limits, the reviewers and the models chosen.
+            report.put(PlanIntent.KEY, PlanIntent.of(options, user, override).toMap());
             if (!options.dryRun()) recordPreparationStop(root, user, taskId, runId, prepared, report);
             PreparationStopRecorder.attachCorpusVisibility(report, root, runId, user.home());
             return new PreparedPlan(null, null, null, null, null, 0,
                     new Outcome(false, prepared.code(), requested, root, taskId, report));
         }
 
-        if (options.dryRun() && prepared.written() == null && !contractExists) {
+        if (options.dryRun() && prepared.written() == null && !keptContract) {
             Map<String, Object> report = new LinkedHashMap<>();
             report.put("ok", true);
             report.put("code", "dry_run");
@@ -561,6 +601,10 @@ public final class DoCommand {
                     new Outcome(false, "planner_draft_invalid", requested, root, taskId, report));
         } else {
             drafted = prepared.written();
+        }
+        if (!options.dryRun() && !explicitCallCap && user.policy() != null) {
+            maybeRaiseDefaultCallCap(drafted.file(), loader, root, taskId, user,
+                    prepared.roleRuns(), options.draftOnly());
         }
 
         TaskLoop.Preparation preparation = new TaskLoop.Preparation(
@@ -611,17 +655,8 @@ public final class DoCommand {
                 }
             }
         }
-        for (String role : checkRoles) {
-            var spec = user.policy().roles().get(role);
-            if (spec != null) {
-                for (String name : spec.profiles()) {
-                    Profile profile = user.profiles().get(name);
-                    if (profile != null && profile.verified() && profile.role().equals(role)) {
-                        checksByKey.putIfAbsent(profile.name() + "@" + profile.model() + "@" + profile.effort(), profile);
-                    }
-                }
-            }
-        }
+        // Add per-run overridden choices first so RunReadiness's per-vendor representative check
+        // probes the model/profile actually selected for this run ahead of roster defaults.
         addOverriddenReadinessProfile(checksByKey, user, Preparation.STAGE_PREPARE, "planner");
         if (Preparation.reviewsPlans(user)) {
             addOverriddenReadinessProfile(checksByKey, user, Preparation.STAGE_PLAN_REVIEW, "plan_reviewer");
@@ -631,6 +666,17 @@ public final class DoCommand {
                 if (stage.kind() == Workflow.Kind.ROLE
                         && WorkflowAdmission.skipReason(stage, user, measured, reviewByRisk) == null) {
                     addOverriddenReadinessProfile(checksByKey, user, stage.name(), stage.role());
+                }
+            }
+        }
+        for (String role : checkRoles) {
+            var spec = user.policy().roles().get(role);
+            if (spec != null) {
+                for (String name : spec.profiles()) {
+                    Profile profile = user.profiles().get(name);
+                    if (profile != null && profile.verified() && profile.role().equals(role)) {
+                        checksByKey.putIfAbsent(profile.name() + "@" + profile.model() + "@" + profile.effort(), profile);
+                    }
                 }
             }
         }
@@ -675,6 +721,13 @@ public final class DoCommand {
                                     CallPlan preparationPlan, long preparationCap, Map<String, Object> planReview,
                                     Workspace card) {
         if (card != null) card.state(Workspace.State.WAITING_FOR_HUMAN);
+        if (dispatchPlanner && !options.dryRun()) {
+            try {
+                PlanSnapshot.record(root, runId, drafted.file());
+            } catch (java.io.IOException unwritable) {
+                LOG.debug("Could not keep the reviewed contract of " + runId, unwritable);
+            }
+        }
         Map<String, Object> report = new LinkedHashMap<>();
         report.put("ok", true);
         report.put("code", "drafted");
@@ -771,7 +824,7 @@ public final class DoCommand {
         report.put("summary", String.valueOf(loop.summary()));
         report.put("steps", loop.summaryReport().get("steps"));
         for (String carried : List.of("preexisting_violations", "resolution", "would_stop",
-                "routing_warning", "cast", "skipped_stages")) {
+                "routing_warning", "cast", "skipped_stages", "budget_plan")) {
             Object value = loop.summaryReport().get(carried);
             if (value != null) report.put(carried, value);
         }
@@ -874,6 +927,40 @@ public final class DoCommand {
                 .resolve(ApprovalStore.FILE_NAME).toString());
         report.put("lands", false);
         return new Outcome(accepted, code, requested, root, taskId, report);
+    }
+
+    private void maybeRaiseDefaultCallCap(Path taskFile, ConfigLoader loader, Path root, String taskId,
+                                          UserConfig user, int prepCalls, boolean draftOnly) {
+        try {
+            TaskSpec.ResolvedTask compiled = loader.load(root, taskId).resolved();
+            Workflow wf = compiled.visualQa().agentEvidence()
+                    ? user.policy().workflow().forAgentEvidence()
+                    : user.policy().workflow();
+            boolean reviewByRisk = user.policy().reviewRequired(compiled.risk());
+            int workflowRoleStages = 0;
+            for (Workflow.Stage stage : wf.stages()) {
+                if (stage.kind() == Workflow.Kind.ROLE
+                        && WorkflowAdmission.skipReason(stage, user, compiled, reviewByRisk) == null) {
+                    workflowRoleStages++;
+                }
+            }
+            CallPlan execPlan = TaskLoop.planFor(wf, user, compiled, List.of());
+            int baseNeed = (draftOnly ? 0 : prepCalls) + execPlan.minimumToFinish();
+            int repairHeadroom = (compiled.maxFixAttempts() > 0 && !compiled.reviewOnly())
+                    ? Math.max(2, workflowRoleStages) : 0;
+            long currentCap = compiled.budget().maxRoleRuns();
+            if (baseNeed > currentCap
+                    || ((compiled.subtasks().size() > 1 || compiled.visualQa().required() || workflowRoleStages >= 4)
+                    && (baseNeed + repairHeadroom) > currentCap)) {
+                long raised = Math.min(50L, Math.max(baseNeed, baseNeed + repairHeadroom));
+                if (raised > currentCap && TaskDraft.applyDefaultCallCap(taskFile, raised)) {
+                    progress.line("budget default max_role_runs raised to " + raised
+                            + " for this " + baseNeed + "-call chain");
+                }
+            }
+        } catch (Exception ignored) {
+            LOG.debug("Ignoring unreadable compiled contract when checking default call cap", ignored);
+        }
     }
 
     /** Records a stop when preparation ends before the writer runs, including a replan. */

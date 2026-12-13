@@ -83,6 +83,33 @@ public final class DecisionSupervisor {
         };
     }
 
+    /**
+     * The arguments of the run being supervised, as the continuation receives them. A pin on a
+     * preparation stage was for the planning that already happened: a continuation that does not
+     * plan again has no such stage, and the forwarded pin made it stop as run_override_invalid.
+     * A new pin typed with {@code oseer approve} is not forwarded from here and is still checked.
+     */
+    static String[] forwarded(String[] args, HumanDecision resolved) {
+        if (args == null) return new String[0];
+        boolean replan = resolved.kind() == HumanDecision.Kind.PREPARATION && "replan".equals(resolved.decision());
+        if (replan) return args;
+        java.util.List<String> kept = new java.util.ArrayList<>();
+        for (int index = 0; index < args.length; index++) {
+            String flag = args[index];
+            if (java.util.Set.of("--use", "--model", "--effort", "--host").contains(flag) && index + 1 < args.length) {
+                String pair = args[index + 1];
+                int equals = pair.indexOf('=');
+                String stage = equals < 0 ? pair : pair.substring(0, equals);
+                if (dev.oseer.run.Preparation.BOOTSTRAP_STAGES.contains(stage)) {
+                    index++;
+                    continue;
+                }
+            }
+            kept.add(flag);
+        }
+        return kept.toArray(String[]::new);
+    }
+
     /** Supervises each pending decision outside its run's paid execution budget. */
     public static Map<String, Object> superviseGates(Path root, String runId, Map<String, Object> summary,
                                                      String[] args, ApproveEnv env,
@@ -140,7 +167,7 @@ public final class DecisionSupervisor {
                 // A retry answered on the page is the operator saying "go again": leaving it to a
                 // command typed at the machine made the answer from Orca half an answer.
                 if (!continues(resolved)) break;
-                next = starter.start(root, resolved, args, env);
+                next = starter.start(root, resolved, forwarded(args, resolved), env);
             }
             chain.add(next);
             if (!Boolean.TRUE.equals(next.get("started"))) break;

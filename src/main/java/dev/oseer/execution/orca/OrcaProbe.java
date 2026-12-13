@@ -112,6 +112,7 @@ public final class OrcaProbe {
         try (WorktreeLease.Scope lease = WorktreeLease.acquire(options.worktree(),
                 "probe-orca-" + java.util.UUID.randomUUID())) {
             Objects.requireNonNull(lease, "lease");
+            OrcaRecovery.settleRecorded(options.worktree(), orca);
             WorktreeLease.requireLocalDispatch(options.worktree());
             Outcome outcome = runOwned(options);
             // finally may discover a failed release after an otherwise correct answer.

@@ -10,6 +10,7 @@ import dev.oseer.dashboard.DecisionPage;
 import dev.oseer.ledger.EvidenceLedger;
 import dev.oseer.process.ProcessRunner;
 import dev.oseer.run.DoCommand;
+import dev.oseer.run.PlanIntent;
 import dev.oseer.run.Preparation;
 import dev.oseer.run.Progress;
 import dev.oseer.run.RunReadiness;
@@ -59,6 +60,64 @@ public final class ContinuationCommand {
         return startAdvance(root, resolved, args, env, false);
     }
 
+    /**
+     * A planner that stopped before writing any contract (a vendor at capacity stalled it,
+     * measured 2026-12-12) left `replan` nothing to plan on: `oseer run <task>` refused with
+     * "task not found" after the decision was already used. The stop records the goal, scope and
+     * risk; replan writes the deterministic draft from them, and `--prepare always` plans over it.
+     * Only on an explicit replan, so a later `do` with --prepare auto still plans afresh.
+     */
+    public static void draftForReplan(Path root, HumanDecision resolved) throws Exception {
+        draftForReplan(root, resolved, null);
+    }
+
+    public static void draftForReplan(Path root, HumanDecision resolved, PlanIntent intent) throws Exception {
+        Path task = root.resolve(".oseer/tasks").resolve(resolved.taskId() + ".yaml");
+        if (java.nio.file.Files.exists(task)) return;
+        Path summary = root.resolve(".oseer/runs").resolve(resolved.runId()).resolve("task-run.json");
+        if (!java.nio.file.Files.isRegularFile(summary)) return;
+        Map<String, Object> stop = dev.oseer.json.Json.parseObject(java.nio.file.Files.readString(summary));
+        if (!(stop.get("goal") instanceof String goal) || goal.isBlank()) {
+            throw new IllegalStateException("the plan stopped before any contract and its goal was not recorded; "
+                    + "start the plan again from the board");
+        }
+        Path projectFile = root.resolve(".oseer/project.yaml");
+        dev.oseer.config.ProjectConfig project = dev.oseer.config.ProjectConfig.parse(
+                java.nio.file.Files.readString(projectFile), projectFile.toString());
+        String scope = stop.get("scope") instanceof String s ? s
+                : project.scopes().size() == 1 ? project.scopes().keySet().iterator().next() : null;
+        String risk = stop.get("risk") instanceof String r ? r : project.defaultRisk();
+        if (scope == null) throw new IllegalStateException("the plan stopped before any contract and its scope was not recorded");
+        List<String> checks = project.defaultChecks() == null ? List.of()
+                : project.checks().getOrDefault(project.defaultChecks(), List.of());
+        var drafted = new dev.oseer.config.TaskDraft().write(root, resolved.taskId(), goal, scope, risk, checks.isEmpty());
+        // The limits the person set, not the defaults: the replacement contract is what the
+        // amendment gate and every later call read their ceilings from.
+        if (intent != null) {
+            String problem = dev.oseer.config.TaskDraft.applyMode(drafted, intent.mode());
+            if (problem == null) problem = dev.oseer.config.TaskDraft.applyBudgets(drafted, intent.maxRoleRuns(), intent.maxCostUsd());
+            if (problem != null) {
+                java.nio.file.Files.deleteIfExists(drafted.file());
+                throw new IllegalStateException("cannot keep the run's limits on the new draft: " + problem);
+            }
+        }
+    }
+
+    /** The goal the stopped run recorded as handed to its planner, else {@code fallback}. */
+    static String handedGoal(Path root, String runId, String fallback) {
+        Path summary = root.resolve(".oseer/runs").resolve(runId).resolve("task-run.json");
+        try {
+            if (java.nio.file.Files.isRegularFile(summary)
+                    && dev.oseer.json.Json.parseObject(java.nio.file.Files.readString(summary))
+                            .get("goal") instanceof String goal && !goal.isBlank()) {
+                return goal;
+            }
+        } catch (Exception unreadable) {
+            // The contract's goal is the next best answer.
+        }
+        return fallback;
+    }
+
     static Map<String, Object> startAdvance(Path root, HumanDecision resolved, String[] args,
                                             ApproveEnv env, boolean waiterObserved) {
         String nextId = nextRunId(root, resolved.runId());
@@ -100,10 +159,16 @@ public final class ContinuationCommand {
         ConfigLoader.Loaded loaded;
         UserConfig user;
         Carried carried;
+        PlanIntent intent;
+        RunOverride chosen;
         try {
+            // A preparation stop records what was asked: plan only, limits, reviewers, models.
+            intent = resolved.kind() == HumanDecision.Kind.PREPARATION ? PlanIntent.recorded(root, resolved.runId()) : null;
+            if (replan) draftForReplan(root, resolved, intent);
             loaded = new ConfigLoader().load(root, resolved.taskId());
-            user = env.user();
+            user = RunCommand.reviewers(env.user(), args, root, resolved.runId());
             carried = continuation(root, resolved.runId());
+            chosen = (intent == null ? RunOverride.NONE : intent.override()).merged(RunOverride.fromArgs(args));
         } catch (Exception invalid) {
             report.put("started", false);
             report.put("ok", false);
@@ -120,7 +185,7 @@ public final class ContinuationCommand {
                 Progress progress = narration(args);
                 Map<String, Object> checked = env.readiness.check(
                         user, root, models, loaded.resolved().budget().strictCostCap(), progress::line);
-                if (!RunReadiness.permitsLaunch(checked, user, new ProcessRunner(), RunOverride.fromArgs(args),
+                if (!RunReadiness.permitsLaunch(checked, user, new ProcessRunner(), chosen,
                         Set.copyOf(Preparation.payingRoles(user)), progress::line)) {
                     report.put("started", false); report.put("ok", false);
                     report.put("code", "model_check_failed"); report.put("model_check", checked);
@@ -168,17 +233,27 @@ public final class ContinuationCommand {
                 new EvidenceLedger(root, nextId, user.home())
                         .reserveWorkflowRun(resolved.taskId(), reservation);
                 if (!hasFlag(args, "--no-workspace-status")) card.watch(narration, nextId);
+                // The goal the person typed, not the contract's: a compiled contract appends the
+                // planner's "Deliverable:", so handing that back made the planner's echo of the
+                // goal differ and every replan grew the goal again.
+                String goal = handedGoal(root, resolved.runId(), loaded.task().goal());
                 Preparation.Outcome prepared = new Preparation(new ProcessRunner(),
                         narration(args)).withWorkspace(card)
-                        .withOverride(RunOverride.fromArgs(args))
+                        .withOverride(chosen)
+                        .withDraftOptions(intent == null ? null : intent.mode(),
+                                intent == null ? null : intent.maxRoleRuns(), intent == null ? null : intent.maxCostUsd())
                         .within(chainGate).run(root, loaded.project(), user, resolved.taskId(),
-                        nextId, loaded.task().goal(), scope, loaded.task().risk(),
+                        nextId, goal, scope, loaded.task().risk(),
                         PlannerDraft.Access.DO_DEFAULT, false);
                 if (!prepared.ok()) {
                     Map<String, Object> prepReport = new LinkedHashMap<>();
                     prepReport.put("prepare", "always");
                     prepReport.put("continued_from", resolved.runId());
-                    prepReport.put("goal", loaded.task().goal());
+                    prepReport.put("goal", goal);
+                    if (scope != null) prepReport.put("scope", scope);
+                    prepReport.put("risk", loaded.task().risk());
+                    // Kept across every stop, so the next replan is still on the same terms.
+                    if (intent != null) prepReport.put(PlanIntent.KEY, intent.toMap());
                     prepReport.put("preparation_role_runs", (long) prepared.roleRuns());
                     prepReport.put("preparation_cost_usd", prepared.costUsd());
                     prepReport.put("preparation_unpriced", (long) prepared.unpriced());
@@ -209,6 +284,37 @@ public final class ContinuationCommand {
                         prepared.tokens(), prepared.unmetered());
                 // Reload: the redraft may have rewritten the contract.
                 loaded = new ConfigLoader().load(root, resolved.taskId());
+                if (intent != null && intent.draftOnly()) {
+                    // A plan-only run ends with the reviewed contract; writers wait for the
+                    // person's "Build this plan", whatever answered the replan.
+                    dev.oseer.run.PlanSnapshot.record(root, nextId, loaded.taskFile());
+                    card.state(Workspace.State.WAITING_FOR_HUMAN);
+                    report.put("started", true);
+                    report.put("ok", true);
+                    report.put("reason", "drafted");
+                    report.put("code", "drafted");
+                    report.put("next_action", "review_the_contract");
+                    report.put("draft_only", true);
+                    report.put("task_file", loaded.taskFile().toString());
+                    report.put("preparation_replanned", true);
+                    return report;
+                }
+            }
+            if (!replan && intent != null && intent.draftOnly()
+                    && HumanDecision.Kind.PREPARATION == resolved.kind() && "proceed".equals(resolved.decision())) {
+                // Plan mode's "Continue with this plan" accepts the objected plan as the plan; it
+                // does not start writers. The person still starts the build with "Build this plan".
+                dev.oseer.run.PlanSnapshot.record(root, nextId, loaded.taskFile());
+                card.state(Workspace.State.WAITING_FOR_HUMAN);
+                report.put("started", true);
+                report.put("ok", true);
+                report.put("reason", "drafted");
+                report.put("code", "drafted");
+                report.put("next_action", "review_the_contract");
+                report.put("draft_only", true);
+                report.put("task_file", loaded.taskFile().toString());
+                report.put("accepted_objected_plan", true);
+                return report;
             }
             TaskLoop.Outcome outcome = new TaskLoop(new ProcessRunner())
                     .withTaskRouting(env.taskRouting)

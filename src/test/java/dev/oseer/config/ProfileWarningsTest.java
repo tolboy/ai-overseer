@@ -11,6 +11,15 @@ public final class ProfileWarningsTest implements Suite {
     @Override public String name() { return "profile-warnings"; }
 
     @Override public void run(Check check) {
+        // PR #70 live L3: the newer of an answer and a key refusal decides what Connections shows.
+        Map<String, Object> ok = Map.of("model", "m1", "profile", "p", "checked_at", "2026-12-12T10:00:00Z");
+        Map<String, Object> refused = Map.of("model", "m2", "profile", "p", "code", "role_api_auth_invalid",
+                "checked_at", "2026-12-13T10:00:00Z");
+        check.eq("a later refusal wins over an older answer", "rejected", ConnectionService.authSummary(
+                Map.of("answered", List.of(ok), "failed", List.of(refused))).get("state"));
+        Map<String, Object> later = Map.of("model", "m1", "profile", "p", "checked_at", "2026-12-14T10:00:00Z");
+        check.eq("a later answer clears an older refusal", "confirmed_by_model", ConnectionService.authSummary(
+                Map.of("answered", List.of(ok, later), "failed", List.of(refused))).get("state"));
         Profile pinned = cli("pinned", "model: gemini-4-neon-high\n", "agy");
         Profile unpinned = cli("unpinned", "", "agy");
         Profile absolute = cli("absolute", "model: m\n", "/opt/tools/bin/agy");

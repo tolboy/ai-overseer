@@ -360,7 +360,9 @@ final class DashboardRouter {
             Path runProject = runProject(exchange, runId);
             try {
                 if (runProject == null) throw new RunTimeline.NotFound();
-                return Response.json(200, RunTimeline.read(runProject, runId));
+                Map<String, Object> timeline = RunTimeline.read(runProject, runId);
+                withJobNarration(exchange, runId, timeline);
+                return Response.json(200, timeline);
             } catch (RunTimeline.NotFound missing) {
                 Map<String, Object> fallback = jobTimelineFallback(exchange, runId);
                 if (fallback != null) return Response.json(200, fallback);
@@ -502,6 +504,27 @@ final class DashboardRouter {
     }
 
     /**
+     * A live run whose files do not say what it is doing yet (model checks, the baseline,
+     * worktree setup) borrows the launcher job's last narration lines as its next step, so the
+     * page does not fall silent once run.json exists.
+     */
+    private void withJobNarration(HttpExchange exchange, String runId, Map<String, Object> timeline) {
+        Object state = timeline.get("state");
+        if (timeline.get("next_step") != null || !("starting".equals(state) || "running".equals(state))) return;
+        String jobId = HttpResponses.parseQuery(exchange.getRequestURI().getRawQuery()).get("job");
+        RunLauncher runs = launcherSupplier.get();
+        if (jobId == null || jobId.isBlank() || runs == null) return;
+        try {
+            Map<String, Object> job = runs.job(jobId);
+            if (!runId.equals(job.get("run_id")) || !(job.get("narration") instanceof List<?> lines) || lines.isEmpty()) return;
+            List<String> text = lines.stream().map(String::valueOf).toList();
+            timeline.put("next_step", String.join("\n", text.subList(Math.max(0, text.size() - 4), text.size())));
+        } catch (RunLauncher.Refused | RuntimeException ignored) {
+            // The narration is a courtesy; the timeline stands on its own.
+        }
+    }
+
+    /**
      * Synthesizes a starting or failed-before-reservation timeline from an active/ended launcher
      * job so opening a freshly started run never stalls on HTTP 404 "Run not found." while
      * pre-run checks execute or when pre-run checks refuse launch before run.json exists.
@@ -555,6 +578,7 @@ final class DashboardRouter {
                     cause.put("stage", "pre-run check");
                     if (row.get("profile") != null) cause.put("profile", row.get("profile"));
                     if (row.get("code") != null) cause.put("code", row.get("code"));
+                    if (row.get("detail") != null) cause.put("detail", row.get("detail"));
                     causes.add(cause);
                 }
             }

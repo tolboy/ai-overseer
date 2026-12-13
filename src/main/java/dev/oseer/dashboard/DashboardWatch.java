@@ -27,7 +27,9 @@ import java.util.stream.Stream;
  * event stream tells the page when to fetch details.
  *
  * Watched: the project's runs and tasks directories, two levels deep (a run's own files and
- * its immediate children), and the user home with its profiles and connections. Deeper files
+ * its immediate children), the runs directory of each linked git worktree (where the
+ * dashboard's Build runs live; found again every few seconds, so a new worktree joins), and
+ * the user home with its profiles and connections. Deeper files
  * (attempt logs) are not watched; detail views keep a slow safety refresh for them. When the
  * platform has no watch service, or a root does not exist yet, {@link #live()} is false and
  * callers fall back to a short cache age. Missing roots are retried every few seconds.
@@ -51,8 +53,13 @@ final class DashboardWatch implements AutoCloseable {
     private final Thread thread;
     private volatile boolean closed;
     private volatile boolean complete;
+    /** The project whose linked worktrees are watched too; null when there is none. */
+    private final Path project;
+    private long worktreesCheckedAt;
+    static final long WORKTREE_RESCAN_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
 
     DashboardWatch(Path project, Path home) {
+        this.project = project == null ? null : project.toAbsolutePath().normalize();
         List<Root> wanted = new ArrayList<>();
         if (project != null) {
             Path base = project.toAbsolutePath().normalize().resolve(".oseer");
@@ -79,6 +86,7 @@ final class DashboardWatch implements AutoCloseable {
             return;
         }
         registerRoots();
+        registerWorktrees();
         this.thread = Thread.ofPlatform().daemon().name("oseer-dashboard-watch").unstarted(this::loop);
         this.thread.start();
     }
@@ -112,6 +120,25 @@ final class DashboardWatch implements AutoCloseable {
             }
         }
         complete = all;
+    }
+
+    /**
+     * Watch each linked worktree's runs directory. A worktree, or its runs directory, that does
+     * not exist yet is not a gap in coverage the way a missing project root is: it does not hold
+     * {@link #live()} false, and the next rescan picks it up.
+     */
+    private void registerWorktrees() {
+        worktreesCheckedAt = System.nanoTime();
+        if (project == null) return;
+        for (Path root : DashboardState.worktreeRoots(project)) {
+            if (root.equals(project)) continue;
+            Path runs = root.resolve(".oseer").resolve("runs");
+            if (completeRoots.contains(runs) || !Files.isDirectory(runs, LinkOption.NOFOLLOW_LINKS)) continue;
+            if (registerTree(runs, 2)) {
+                completeRoots.add(runs);
+                version.incrementAndGet();
+            }
+        }
     }
 
     private static boolean optionalRoot(Path path) {
@@ -166,6 +193,7 @@ final class DashboardWatch implements AutoCloseable {
                 return;
             }
             if (!complete) registerRoots();
+            if (System.nanoTime() - worktreesCheckedAt >= WORKTREE_RESCAN_NANOS) registerWorktrees();
             if (key == null) continue;
             Path directory = (Path) key.watchable();
             int depth = depthLeft.getOrDefault(key, 0);

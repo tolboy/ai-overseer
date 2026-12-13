@@ -35,6 +35,31 @@ public record UserConfig(
         this(home, policy, profiles, problems, policyPresent, Map.of());
     }
 
+    /** This configuration with {@code count} reviewer stages for one run (see Workflow#withReviewers). */
+    public UserConfig withReviewers(int count) {
+        if (policy == null || policy.workflow() == null) return this;
+        Workflow next = policy.workflow().withReviewers(count);
+        if (next == policy.workflow()) return this;
+        Policy p = policy;
+        Policy changed = new Policy(p.roles(), p.reviewRequiredForRisk(), next, p.workflowDeclared(),
+                p.failoverMode(), p.repairReserve(), p.escalation(), p.rateLimitRetry(), p.repairSeverities(),
+                p.contractGaps(), p.vendorFailureMode(), p.maxVendorFailovers(),
+                p.subscriptionToSameFamilyApi(), p.onPinned(), p.continuePartial());
+        return new UserConfig(home, changed, profiles, problems, policyPresent, connections);
+    }
+
+    /** Reviewer stages in a run summary's recorded workflow, or 0 when it has none. */
+    public static int reviewersIn(Object recordedWorkflow) {
+        if (!(recordedWorkflow instanceof List<?> rows)) return 0;
+        int count = 0;
+        for (Object row : rows) {
+            if (row instanceof Map<?, ?> stage && "role".equals(stage.get("run")) && "reviewer".equals(stage.get("role"))) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     /**
      * Deliberately NOT `OSEER_HOME`: the launcher scripts already use that name for the
      * installation directory, and the collision silently pointed `oseer setup` at the

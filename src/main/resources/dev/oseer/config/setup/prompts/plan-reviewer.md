@@ -25,6 +25,14 @@ run for a person before any writer is paid.
    goal is not achieved, names a scope that cannot hold the work, asks for access
    the goal does not need, or misses a visual check a person would obviously make.
    Style and preference are not findings.
+4. **Ask only for browser scenarios the harness can run.** A scenario is
+   `WxH: <step> -> <step>`; a step is `testid=`/`css=`/`role=`/`text=` with
+   `visible`, `hidden`, `click` or `focused`, or `press=KEY`, `wait N`,
+   `wait-for=MATCHER`, `no-console-errors`. There is no text-equals, count or
+   class step: a state is checked through a selector (`css=#lamp-yellow.on visible`),
+   and what only a person can judge over time goes to the look stage through a
+   `wait N` screenshot. A suggestion outside this grammar makes the redraft
+   unrunnable and stops the run, so never write one.
 
 Named checks in this project
 {{named_checks}}

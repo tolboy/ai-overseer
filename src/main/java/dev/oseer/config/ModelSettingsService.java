@@ -110,8 +110,27 @@ public final class ModelSettingsService {
         return result;
     }
 
+    /** Sets up profiles for vendor CLIs on PATH that no profile uses (see CliAutoSetup). */
+    public Map<String, Map<String, Object>> setUpClis(String only) throws Exception {
+        return new dev.oseer.execution.CliAutoSetup(home, environment,
+                dev.oseer.execution.CliAutoSetup.realVerifier()).run(only);
+    }
+
+    /** Every vendor's model list, fetched again from the vendor's own CLI or API. */
+    public Map<String, Object> refreshAllCatalogs() throws Exception {
+        return vendors.refreshAll();
+    }
+
     public Outcome apply(String action, Map<String, Object> payload) {
         try {
+            if("setup-cli".equals(action)){
+                requireKeys(payload,Set.of("client"));String client=String.valueOf(payload.get("client"));
+                if(!java.util.List.of("claude","agy","codex","grok","gemini").contains(client))throw new Invalid();
+                if(!checking.compareAndSet(false,true))return refused(409,"check_already_running");
+                try{var rows=setUpClis(client);var row=rows.get(client);
+                    return new Outcome(200,Map.of("ok",row!=null&&"ready".equals(row.get("state")),"code","cli_setup","result",row==null?Map.of():row));}
+                finally{checking.set(false);}
+            }
             if(Set.of("refresh-vendors","check-vendors").contains(action)){
                 requireKeys(payload,Set.of("vendors"));var ids=new LinkedHashSet<>(strings(payload.get("vendors")));
                 if(ids.isEmpty() || ids.size()>64)throw new Invalid();
@@ -195,6 +214,7 @@ public final class ModelSettingsService {
             }
             return new Outcome(200, Map.of("ok", true, "code", "settings_saved","settings_revision",revision(CheckSettings.file(home))));
         } catch (Changed changed) { return refused(409, "settings_changed_reload"); }
+        catch (CoveredByCli covered) { return refused(400, "openrouter_covered_by_cli"); }
         catch (UnboundModel unbound) { return refused(400, "cli_model_binding_required"); }
         catch (dev.oseer.execution.EffortCapabilities.Unsupported unsupported) { return refused(400, "effort_unsupported"); }
         catch (Invalid | ConfigException | IllegalArgumentException | dev.oseer.yaml.Yaml.YamlException invalid) { return refused(400, "settings_invalid"); }
@@ -321,7 +341,16 @@ public final class ModelSettingsService {
             yaml=replaceValue(yaml,List.of("effort"),Json.write(selected));
         Profile next = Profile.parse(yaml, file.toString());
         if (next.connectionRef() != null) {
-            next=next.withConnection(user.connections().get(next.connectionRef()), home);
+            Connection conn = user.connections().get(next.connectionRef());
+            next = next.withConnection(conn, home);
+            if (conn != null && "openrouter".equals(conn.provider())) {
+                String vendor = next.independenceVendor();
+                String role = next.role();
+                boolean hasCli = vendor != null && user.profiles().values().stream().anyMatch(other ->
+                        dev.oseer.execution.CliAutoSetup.usableCli(other, environment) && role.equals(other.role())
+                                && vendor.equals(other.independenceVendor()));
+                if (hasCli) throw new CoveredByCli();
+            }
             new dev.oseer.execution.EffortCapabilities(home,user).require(next,next.model(),next.effort(),true);
         }
         if (next.verified()) throw new Invalid();
@@ -438,6 +467,7 @@ public final class ModelSettingsService {
     private static Outcome refused(int status, String code) { return new Outcome(status, Map.of("ok", false, "code", code)); }
     private static final class Invalid extends RuntimeException {}
     private static final class Changed extends RuntimeException {}
+    private static final class CoveredByCli extends RuntimeException {}
     private static final class UnboundModel extends RuntimeException {}
 
     /**

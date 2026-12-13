@@ -136,7 +136,10 @@ final class HttpResponses {
         }
         exchange.getResponseHeaders().set("Cache-Control", "no-store");
         exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
-        exchange.getResponseHeaders().set("Referrer-Policy", "no-referrer");
+        // same-origin, not no-referrer: under no-referrer a browser sends `Origin: null` on a
+        // form POST, validLocalRequest answers 403, and "Open decision" never opened (found
+        // live on 2026-12-11). No referrer leaves for another origin either way.
+        exchange.getResponseHeaders().set("Referrer-Policy", "same-origin");
         exchange.getResponseHeaders().set("Content-Security-Policy", DASHBOARD_CSP);
         byte[] bytes;
         if (response.binary() != null) {

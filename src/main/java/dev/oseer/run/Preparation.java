@@ -134,7 +134,7 @@ public final class Preparation {
         this.progress = progress == null ? Progress.SILENT : progress;
     }
 
-    Preparation withDraftOptions(String mode, Long maxRoleRuns, Double maxCostUsd) {
+    public Preparation withDraftOptions(String mode, Long maxRoleRuns, Double maxCostUsd) {
         this.draftMode = mode;
         this.draftRoleRuns = maxRoleRuns;
         this.draftCostUsd = maxCostUsd;
@@ -261,7 +261,10 @@ public final class Preparation {
                        PlannerDraft.Access granted, boolean dryRun) throws Exception {
         try (var execution = dryRun ? WorktreeLease.preview() : WorktreeLease.acquire(root, runId)) {
             Objects.requireNonNull(execution);
-            if (!dryRun) WorktreeLease.requireLocalDispatch(root);
+            if (!dryRun) {
+                TaskLoop.settleFinishedOrcaWorkers(root, user, processes, true);
+                WorktreeLease.requireLocalDispatch(root);
+            }
             return runOwned(root, project, user, taskId, runId, goal, scope, risk, granted, dryRun);
         }
     }
@@ -319,6 +322,12 @@ public final class Preparation {
         Spend spent = new Spend(0, 0, 0);
         int protocolAttempts = 0;
         int redrafts = 0;
+        // Its own allowance: a scenario fix must not use up the redraft a plan review is owed
+        // (live 2026-12-12: the review's three objections then stopped the run unanswered).
+        int scenarioRedrafts = 0;
+        // The plan review's last objections: a scenario repair carries them on, or the planner
+        // drops what the review asked for while fixing the grammar.
+        List<Map<String, Object>> reviewAsked = List.of();
         Path plannerContext = context;
         List<Map<String, Object>> reviewRounds = new ArrayList<>();
         Set<String> plannerVendors = new LinkedHashSet<>();
@@ -353,14 +362,25 @@ public final class Preparation {
         String operatorBlocks = null;
         if (amendment == null && Files.isRegularFile(existingTask)) {
             operatorBlocks = Files.readString(existingTask, StandardCharsets.UTF_8);
+            // A browser contract the harness cannot run is no promise to keep: carried as the
+            // person's block it replaced every redraft's scenarios, so a stopped plan's grammar
+            // error survived each replan (live 2026-12-12). The planner writes them again.
+            // Only a planner's own untouched draft: a person's visual_qa (required, preview
+            // settings, scenarios that do run) is theirs, and a redraft could drop all of it.
+            String unrunnable = scenarioProblem(root, taskId);
+            if (unrunnable != null && PlannerDrafts.unedited(root, taskId)) {
+                operatorBlocks = dev.oseer.config.PlannerDraft.withoutBlock(operatorBlocks, "visual_qa");
+                progress.line("      the existing browser scenarios cannot run; the planner writes them again");
+            }
         }
 
         while (true) {
             progress.line("prep  planner  one read-only call, no repair"
-                    + (redrafts > 0 ? " (redraft " + redrafts + " after the plan review objected)" : ""));
+                    + (redrafts > 0 ? " (redraft " + redrafts + " after the plan review objected)"
+                            : scenarioRedrafts > 0 ? " (redraft of the browser scenarios)" : ""));
             RoleRunner.Outcome outcome;
             try {
-                outcome = roles.atStage(STAGE_PREPARE).forDispatch(protocolAttempts + redrafts + 1)
+                outcome = roles.atStage(STAGE_PREPARE).forDispatch(protocolAttempts + redrafts + scenarioRedrafts + 1)
                         .run(loaded, user, "planner", runId, null, plannerContext, dryRun);
             } catch (Exhausted exhausted) {
                 return fail("budget_exhausted", exhausted.getMessage(), null, spent, reviewRounds);
@@ -373,7 +393,7 @@ public final class Preparation {
                         spent.tokens, spent.unmetered);
             }
             spent = spent.plus(account(outcome));
-            noteCall("planner", protocolAttempts + redrafts + 1, outcome);
+            noteCall("planner", protocolAttempts + redrafts + scenarioRedrafts + 1, outcome);
 
             if (dryRun) {
                 return handleDryRun(loaded, user, runId, context, gate, roles, outcome, spent, reviewRounds,
@@ -444,7 +464,48 @@ public final class Preparation {
                     String issue = TaskDraft.applyMode(written, draftMode);
                     if (issue == null) issue = TaskDraft.applyBudgets(written, draftRoleRuns, draftCostUsd);
                     if (issue != null) return fail(DRAFT_INVALID, issue, outcome, spent, reviewRounds);
+                    if (!dryRun) PlannerDrafts.record(root, runId, taskId, written.file());
                     progress.line("      compiled " + written.file());
+                    // Browser scenarios the harness cannot run passed the plan review and made a
+                    // "Plan ready" that the build's preflight refused (2026-12-12): the planner had
+                    // written `aria-pressed=false` as a step. Checked here, sent back once.
+                    String unrunnable = scenarioProblem(root, taskId);
+                    if (unrunnable != null) {
+                        // One scenario repair per draft the plan review asked for: a redraft that
+                        // follows a reviewer's suggestion can break the scenarios again (live
+                        // 2026-12-12, the reviewer proposed steps the harness has no word for).
+                        if (scenarioRedrafts > redrafts) {
+                            return fail(DRAFT_INVALID, "the draft's browser scenarios cannot run: " + unrunnable,
+                                    outcome, spent, reviewRounds);
+                        }
+                        scenarioRedrafts++;
+                        gate.grant(1);
+                        if (!gate.hasRoom()) {
+                            return fail("budget_exhausted", "the budget cannot fund a redraft of the browser scenarios",
+                                    outcome, spent, reviewRounds);
+                        }
+                        Map<String, Object> finding = new LinkedHashMap<>();
+                        finding.put("severity", "P1");
+                        finding.put("category", "contract_gap");
+                        finding.put("message", "A visual_qa scenario cannot run in the browser harness: " + unrunnable);
+                        finding.put("expected", "every scenario is one string 'WxH: <step> -> <step>', e.g. "
+                                + "'800x600: testid=next click -> css=#lamp-yellow.on visible'. A step is testid=, css=, "
+                                + "role= or text= followed by visible, hidden, click, click@FX,FY (fractions of the "
+                                + "element's box) or focused; or press=KEY; wait N; wait-for=MATCHER; no-console-errors. "
+                                + "Every scenario needs a testid=, css= or role= step; text= alone names a control only "
+                                + "by its copy. No text-equals, count or class step exists: check a state through a selector");
+                        finding.put("actual", unrunnable);
+                        finding.put("suggestion", "Rewrite the scenario with supported steps only, and move any check "
+                                + "the grammar cannot express (an attribute value, a timing) to a named check or manual verification.");
+                        boolean keep = written.existed();
+                        if (!keep) Files.deleteIfExists(written.file());
+                        List<Map<String, Object>> asked = new ArrayList<>(reviewAsked);
+                        asked.add(finding);
+                        plannerContext = PreparationContextBuilder.writeRedraftContext(
+                                root, runId, goal, granted, project, asked, keep);
+                        progress.line("      the draft's browser scenarios cannot run; sending them back to the planner once");
+                        continue;
+                    }
                 }
             } catch (TaskDraft.TaskConflict conflict) {
                 return fail("task_conflict", conflict.getMessage(), outcome, spent, reviewRounds);
@@ -571,9 +632,19 @@ public final class Preparation {
             }
             boolean keepOperatorBlocks = written.existed();
             if (!keepOperatorBlocks) Files.deleteIfExists(written.file());
+            reviewAsked = blocking;
             plannerContext = PreparationContextBuilder.writeRedraftContext(
                     root, runId, goal, granted, project, blocking, keepOperatorBlocks);
             progress.line("      sending the objection back to the planner once");
+        }
+    }
+
+    /** What the browser harness says about the draft's scenarios, or null when they run or it cannot be asked. */
+    private String scenarioProblem(Path root, String taskId) {
+        try {
+            return new dev.oseer.gate.VisualQaRunner(processes).contractProblem(new ConfigLoader().load(root, taskId));
+        } catch (Exception unreadable) {
+            return null;
         }
     }
 

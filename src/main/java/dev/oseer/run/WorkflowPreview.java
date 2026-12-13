@@ -370,12 +370,24 @@ final class WorkflowPreview {
                 }
             }
             if (chosen == null && pinned == null && spec != null) {
+                // The same pick the resolver makes: standbys only when nothing else is eligible,
+                // and a rotate role shared by several stages spread over them by position. The
+                // board's preview used to show the first reviewer on both review stages while
+                // the run then dispatched the second one.
+                List<Profile> eligible = new ArrayList<>();
                 for (String name : spec.profiles()) {
                     Profile candidate = user.profiles().get(name);
                     if (candidate != null && RoleResolver.pinRejection(candidate, stage.role()) == null) {
-                        chosen = candidate;
-                        break;
+                        eligible.add(candidate);
                     }
+                }
+                List<Profile> starters = eligible.stream().filter(p -> !spec.standby(p.name())).toList();
+                if (!starters.isEmpty()) eligible = new ArrayList<>(starters);
+                if (!eligible.isEmpty()) {
+                    int position = user.policy().workflow().rotationPositionOf(stage);
+                    chosen = "rotate".equals(spec.strategy()) && position >= 0
+                            ? eligible.get(Math.floorMod(position, eligible.size()))
+                            : eligible.get(0);
                 }
             }
             if (chosen == null) {

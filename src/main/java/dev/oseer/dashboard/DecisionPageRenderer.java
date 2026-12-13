@@ -74,7 +74,8 @@ final class DecisionPageRenderer {
         }
 
         appendModelCheckFailure(html, summary);
-        appendDecisionControls(html, decision, pending);
+        appendDecisionControls(html, decision, pending, gapIds(summary),
+                pending ? DecisionAdvice.recommend(decision, summary) : null);
 
         String goalText = goal(root, summary);
         if (goalText != null) html.append(goalSection(goalText, operatorGoal(root, summary, goalText)));
@@ -127,21 +128,55 @@ final class DecisionPageRenderer {
         }
     }
 
-    private static void appendDecisionControls(StringBuilder html, HumanDecision decision, boolean pending) {
+    /** Ids of the open contract-gap findings: the only ones "Accept gap" can clear. */
+    static List<String> gapIds(Map<String, Object> summary) {
+        List<String> ids = new java.util.ArrayList<>();
+        for (Map<String, Object> finding : Findings.openByStage(summary)) {
+            if ("contract_gap".equals(finding.get("category")) && finding.get("id") instanceof String id
+                    && !id.isBlank() && !ids.contains(id)) ids.add(id);
+        }
+        return ids;
+    }
+
+    private static void appendDecisionControls(StringBuilder html, HumanDecision decision, boolean pending,
+                                               List<String> gaps, DecisionAdvice advice) {
         if (pending) {
-            html.append("<h2>{{t:decision.your_decision}}</h2><form method=post action=decide>")
+            html.append("<h2>{{t:decision.your_decision}}</h2>");
+            if (advice != null && !advice.option().isEmpty()) {
+                html.append("<div class=note><b>{{t:dash.coordinator_recommends}} ").append(escape(label(advice.option())))
+                        .append("</b> — ").append(escape(advice.reason()));
+                if (!advice.sure()) html.append(" {{t:dash.coordinator_unsure}}");
+                html.append("</div>");
+            }
+            html.append("<form method=post action=decide>")
                     .append("<input type=hidden name=expected value='")
                     .append(escape(decision.updatedAt().toString())).append("'>")
-                    .append("<label>{{t:decision.note_for_reject_what_to}}"
-                            + "<textarea name=note rows=3></textarea></label>");
-            if (decision.options().contains("waive")) {
-                html.append("<label>{{t:decision.finding_id_for_accept_gap}}"
-                        + "<input name=finding autocomplete=off></label>");
+                    .append("<label>")
+                    .append(decision.options().contains("reject")
+                            ? "{{t:decision.note_for_reject_what_to}}"
+                            : "{{t:decision.note_optional}}")
+                    .append("<textarea name=note rows=3>")
+                    .append(advice != null && advice.sure() && !advice.note().isEmpty() ? escape(advice.note()) : "")
+                    .append("</textarea></label>");
+            // "Accept gap" clears only a contract_gap finding; with none open it could only fail.
+            boolean waivable = decision.options().contains("waive") && !gaps.isEmpty();
+            if (waivable) {
+                // One open gap is the one to accept: the person should not have to copy its id.
+                html.append("<label>{{t:decision.finding_id_for_accept_gap}}<input name=finding autocomplete=off");
+                if (gaps.size() == 1) html.append(" value='").append(escape(gaps.get(0))).append("'");
+                if (gaps.size() > 1) html.append(" list=gap-ids");
+                html.append("></label>");
+                if (gaps.size() > 1) {
+                    html.append("<datalist id=gap-ids>");
+                    for (String id : gaps) html.append("<option value='").append(escape(id)).append("'>");
+                    html.append("</datalist>");
+                }
             }
             html.append("<div class=buttons>");
             for (String option : decision.options()) {
+                if ("waive".equals(option) && !waivable) continue;
                 html.append("<button name=choice value='").append(escape(option)).append("' class='")
-                        .append("accept".equals(option) ? "primary" : "").append("'>")
+                        .append((advice != null ? option.equals(advice.option()) : "accept".equals(option)) ? "primary" : "").append("'>")
                         .append(escape(label(option))).append("<small>").append(escape(hint(option)))
                         .append("</small></button>");
             }
@@ -200,6 +235,11 @@ final class DecisionPageRenderer {
         for (Object item : steps) {
             if (!(item instanceof Map<?, ?> step)) continue;
             Object stage = step.get("stage") != null ? step.get("stage") : step.get("step");
+            String stageText = String.valueOf(stage);
+            if (step.get("subtask_index") instanceof Number idx && step.get("subtasks_total") instanceof Number total
+                    && total.longValue() > 1) {
+                stageText += " (" + idx.longValue() + "/" + total.longValue() + ")";
+            }
             String who = step.get("profile") == null ? "—"
                     : step.get("profile") + (step.get("vendor") == null ? "" : " · " + step.get("vendor"));
             long blockers = step.get("blocking_findings") instanceof Number count ? count.longValue() : 0;
@@ -212,7 +252,7 @@ final class DecisionPageRenderer {
             }
             if (step.get("reused_from") != null) outcome += " {{t:decision.taken_from}} " + step.get("reused_from");
             if (blockers > 0) outcome += " {{t:decision.blocking_findings}} " + blockers;
-            rows.append("<tr><td>").append(escape(String.valueOf(stage))).append("</td><td>")
+            rows.append("<tr><td>").append(escape(stageText)).append("</td><td>")
                     .append(escape(who)).append("</td><td>").append(escape(outcome)).append("</td></tr>");
         }
         return rows.append("</table>").toString();

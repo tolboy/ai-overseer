@@ -22,6 +22,7 @@ public final class DashboardEventsTest implements Suite {
     public void run(Check check) throws Exception {
         cache(check);
         watcher(check);
+        worktreeWatcher(check);
         stream(check);
         quietRecheck(check);
         elapsedClock(check);
@@ -79,6 +80,33 @@ public final class DashboardEventsTest implements Suite {
             long touched = watch.version();
             watch.touch();
             check.that("touch moves the version at once", watch.version() > touched);
+        }
+    }
+
+    /** Build runs live in linked worktrees; their pages must update as promptly as in-place runs. */
+    private static void worktreeWatcher(Check check) throws Exception {
+        Path project = Files.createTempDirectory("oseer-watch-wt-").toRealPath();
+        Path home = Files.createTempDirectory("oseer-watch-wt-home-");
+        Files.createDirectories(project.resolve(".oseer/runs"));
+        Files.createDirectories(project.resolve(".oseer/tasks"));
+        Files.createDirectories(home.resolve("profiles"));
+        Path worktree = Files.createTempDirectory("oseer-watch-wt-tree-").toRealPath();
+        try (DashboardWatch watch = new DashboardWatch(project, home)) {
+            check.that("the project alone is live", waitFor(watch::live));
+            // A worktree added after the dashboard started, as `oseer do` adds one.
+            Files.writeString(worktree.resolve(".git"), "gitdir: " + project.resolve(".git/worktrees/w1"));
+            Path pointer = project.resolve(".git/worktrees/w1");
+            Files.createDirectories(pointer);
+            Files.writeString(pointer.resolve("gitdir"), worktree.resolve(".git").toString());
+            Path runs = worktree.resolve(".oseer/runs");
+            Files.createDirectories(runs.resolve("run-wt1"));
+            long before = watch.version();
+            check.that("a new worktree's runs are found by the rescan", waitFor(() -> watch.version() != before));
+            check.that("a worktree is no gap in coverage", watch.live());
+            sleep(300);
+            long settled = watch.version();
+            Files.writeString(runs.resolve("run-wt1/task-run.json"), "{}");
+            check.that("a worktree run's summary moves the version", waitFor(() -> watch.version() != settled));
         }
     }
 

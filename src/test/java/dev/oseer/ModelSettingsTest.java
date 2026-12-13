@@ -100,6 +100,27 @@ public final class ModelSettingsTest implements Suite {
         check.eq("worker profile cannot shadow a classifier id",400,service.apply("save-profile",Map.of("name","jev-classifier","revision","absent","model","x","kind","reviewer","connection","stub","vendor","deepseek")).status());
         var routing=service.apply("save-routing",Map.of("revision",ModelSettingsService.revision(CheckSettings.file(home)),"enabled",true,"classifier","jev-classifier","min_confidence",0.7));
         check.eq("Jev routing is configured from shared settings",true,routing.report().get("ok"));
+        // Coverage means a verified subscription CLI that is on this computer's PATH now.
+        Files.writeString(home.resolve("profiles/codex-cover.yaml"), profile("codex-cover").replace("command: echo", "command: codex"));
+        var uncovered=new ModelSettingsService(home, home, name -> null).apply("save-profile",Map.of("name","openrouter-openai","revision","absent","model","openai/gpt-6.2-sol","kind","reviewer","connection","router","vendor","openai"));
+        check.eq("a stamp for a CLI that is not on PATH covers nothing",200,uncovered.status());
+        Files.deleteIfExists(home.resolve("profiles/openrouter-openai.yaml"));
+        Path bin = Files.createTempDirectory("oseer-model-settings-bin-");
+        for (String name : List.of("codex", "codex.cmd")) {
+            Path file = bin.resolve(name);
+            Files.writeString(file, name.endsWith(".cmd") ? "@echo off\n" : "#!/bin/sh\n");
+            file.toFile().setExecutable(true);
+        }
+        java.util.function.Function<String, String> withCodex = name -> switch (name) {
+            case "PATH", "Path" -> bin.toString();
+            case "PATHEXT" -> ".CMD";
+            default -> null;
+        };
+        var covered=new ModelSettingsService(home, home, withCodex).apply("save-profile",Map.of("name","openrouter-openai","revision","absent","model","openai/gpt-6.2-sol","kind","reviewer","connection","router","vendor","openai"));
+        check.eq("OpenRouter worker profile is refused when a verified CLI covers that vendor and role",400,covered.status());
+        check.eq("refusal names openrouter_covered_by_cli","openrouter_covered_by_cli",covered.report().get("code"));
+        var nonCli=service.apply("save-profile",Map.of("name","openrouter-deepseek","revision","absent","model","deepseek/deepseek-v3","kind","reviewer","connection","router","vendor","deepseek"));
+        check.eq("OpenRouter worker profile for a vendor without a CLI stays allowed",200,nonCli.status());
         modelSelectionSettings(check,home,service,pings);
         service.apply("save-check",Map.of("revision",ModelSettingsService.revision(CheckSettings.file(home)),"before_run",true,"timeout_seconds",30L,"max_output_tokens",256L));
         check.eq("editing ping settings preserves Jev settings",true,RoutingSettings.load(home).enabled());

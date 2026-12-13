@@ -242,7 +242,7 @@ public record Policy(Map<String, RoleSpec> roles, Set<String> reviewRequiredForR
                 return "both profiles must pin a model; a peer is a different model, and an "
                         + "unpinned one is whatever the CLI defaults to";
             }
-            if (writer.model().equals(reader.model())) {
+            if (ModelDeveloper.samePeerModel(writer.model(), reader.model())) {
                 return "both profiles pin model '" + writer.model() + "'; a different effort is "
                         + "not a different model";
             }

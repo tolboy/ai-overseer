@@ -252,6 +252,17 @@ public record TaskSpec(
             Set.of("max_role_runs", "max_cost_usd", "max_elapsed_minutes", "gate_ttl_hours", "cost_cap",
                     "max_tokens");
 
+    public static boolean hasExplicitMaxRoleRuns(String yamlText) {
+        if (yamlText == null || yamlText.isBlank()) return false;
+        try {
+            return Yaml.parse(yamlText) instanceof java.util.Map<?, ?> root
+                    && root.get("budgets") instanceof java.util.Map<?, ?> budgets
+                    && budgets.containsKey("max_role_runs");
+        } catch (RuntimeException unreadable) {
+            return false;
+        }
+    }
+
     public static TaskSpec parse(String yamlText, String source) {
         Values root = Values.of(Yaml.parse(yamlText), source);
         root.rejectUnknownKeys(TOP_LEVEL);

@@ -99,9 +99,14 @@ public final class PlannerTest implements Suite {
             preparationHonorsCliCallLimit(check, sandbox, home);
             prewrittenContractStillRedrafts(check, sandbox, home);
             preparationStopReplans(check, sandbox, home);
+            replansStayInsideTheChainCeiling(check, sandbox, home);
             redraftDoesNotFreezeFirstDraftVisualQa(check, sandbox, home);
+            unrunnableScenarioIsRedrafted(check, sandbox, home);
+            scenarioBrokenByReviewRedraftIsRepaired(check, sandbox, home);
+            leftoverUnrunnableContractIsReplanned(check, sandbox, home);
             contractAmendmentChecks(check, sandbox, home);
             reservationMeasuresTheContract(check, sandbox, home);
+            multiSubtaskDefaultBudgetRaised(check, sandbox, home);
         } finally {
             deleteTree(sandbox);
         }
@@ -834,6 +839,22 @@ public final class PlannerTest implements Suite {
                 Files.isRegularFile(run.resolve("raw/planner.stdout.txt")));
         check.that("and the draft is not used",
                 !Files.exists(project.resolve(".oseer/tasks/hello.yaml")));
+        // Replan after a stop that left no contract: it plans again over the deterministic draft.
+        Map<String, Object> stop = Json.parseObject(Files.readString(run.resolve("task-run.json")));
+        check.eq("the stop keeps the goal a replan needs", GOAL, stop.get("goal"));
+        check.eq("and the scope", "app", stop.get("scope"));
+        dev.oseer.approval.HumanDecision pending = new dev.oseer.approval.ApprovalStore(project).read("do-quota");
+        dev.oseer.cli.ContinuationCommand.draftForReplan(project, pending);
+        check.that("replan writes a contract to plan over", Files.isRegularFile(project.resolve(".oseer/tasks/hello.yaml")));
+        check.contains("from the recorded goal", Files.readString(project.resolve(".oseer/tasks/hello.yaml")), "goal:");
+        Files.delete(project.resolve(".oseer/tasks/hello.yaml"));
+        // The redraft keeps the limits the person started with, not the defaults.
+        dev.oseer.cli.ContinuationCommand.draftForReplan(project, pending, new dev.oseer.run.PlanIntent(
+                true, null, 4L, 1.0, 0, dev.oseer.config.RunOverride.NONE));
+        var limited = dev.oseer.config.TaskSpec.parse(Files.readString(project.resolve(".oseer/tasks/hello.yaml")), "hello.yaml");
+        check.eq("a replan's draft keeps the call cap the run was started with", 4L, limited.budget().maxRoleRuns());
+        check.eq("and its spending limit", 1.0, limited.budget().maxCostUsd());
+        Files.delete(project.resolve(".oseer/tasks/hello.yaml"));
         String reservation = Files.readString(run.resolve("run.json"), StandardCharsets.UTF_8);
         check.contains("CallPlan still reserved the planner before that call",
                 reservation, "planner");
@@ -1363,6 +1384,143 @@ public final class PlannerTest implements Suite {
     }
 
     /**
+     * Multi-subtask / visual contracts default to more than 6 calls when the operator left
+     * budgets.max_role_runs unset, while an explicit operator cap stays untouched.
+     */
+    private void multiSubtaskDefaultBudgetRaised(Check check, Path sandbox, Path home) throws Exception {
+        writePlannerProfile(home, "stub-plan-multi", "plan-multi", true);
+        writePlannerProfile(home, "stub-plan-visual", "plan-multi-visual", true);
+        writeReviewerProfile(home, "stub-plan-review", "plan-review-pass",
+                sandbox.resolve("multi-plan-review.count"), 1);
+        writeImplementerProfile(home);
+        Files.writeString(home.resolve("profiles/stub-review.yaml"), """
+                version: 1
+                profile: stub-review
+                role: reviewer
+                vendor: reviewvendor
+                command: %s
+                read_only: true
+                args: ["-cp", %s, "dev.oseer.testing.StubVendor", "review", "--prompt-file", "{{prompt_file}}"]
+                limits: { wall_clock_minutes: 2 }
+                prompt_template: prompts/reviewer.md
+                json_schema: schemas/reviewer.json
+                verification:
+                  verified_on: "2026-09-10"
+                """.formatted(yaml(javaExecutable()), yaml(absoluteClassPath())));
+        Files.writeString(home.resolve("profiles/stub-review-2.yaml"), """
+                version: 1
+                profile: stub-review-2
+                role: reviewer
+                vendor: thirdvendor
+                command: %s
+                read_only: true
+                args: ["-cp", %s, "dev.oseer.testing.StubVendor", "review", "--prompt-file", "{{prompt_file}}"]
+                limits: { wall_clock_minutes: 2 }
+                prompt_template: prompts/reviewer.md
+                json_schema: schemas/reviewer.json
+                verification:
+                  verified_on: "2026-09-10"
+                """.formatted(yaml(javaExecutable()), yaml(absoluteClassPath())));
+        Files.writeString(home.resolve("profiles/stub-eyes.yaml"), """
+                version: 1
+                profile: stub-eyes
+                role: visual_qa
+                vendor: reviewvendor
+                command: %s
+                read_only: true
+                args: ["-cp", %s, "dev.oseer.testing.StubVendor", "eyes", "--prompt-file", "{{prompt_file}}"]
+                limits: { wall_clock_minutes: 2 }
+                prompt_template: prompts/visual-qa.md
+                json_schema: schemas/visual-qa.json
+                verification:
+                  verified_on: "2026-09-10"
+                  capabilities: [vision]
+                """.formatted(yaml(javaExecutable()), yaml(absoluteClassPath())));
+        Files.writeString(home.resolve("policy.yaml"), """
+                version: 1
+                roles:
+                  planner:
+                    profiles: [stub-plan-multi]
+                    strategy: first
+                    require_independent_vendor: false
+                  plan_reviewer:
+                    profiles: [stub-plan-review]
+                    strategy: first
+                    require_independent_vendor: false
+                  implementer:
+                    profiles: [stub-impl]
+                    strategy: first
+                    require_independent_vendor: false
+                  reviewer:
+                    profiles: [stub-review, stub-review-2]
+                    strategy: rotate
+                    require_independent_vendor: true
+                  visual_qa:
+                    profiles: [stub-eyes]
+                    strategy: first
+                    require_independent_vendor: true
+                review:
+                  required_for_risk: [medium, high]
+                workflow:
+                  stages:
+                    - { stage: implement, run: role, role: implementer, on_fail: stop }
+                    - { stage: gates, run: machine_gates, on_fail: fix, recheck_after_fix: true }
+                    - { stage: review, run: role, role: reviewer, when: [review_required], on_fail: stop, on_findings: fix, recheck_after_fix: true }
+                    - { stage: review-second, run: role, role: reviewer, when: [review_required], on_fail: stop, on_findings: fix, recheck_after_fix: true }
+                    - { stage: browser, run: visual_harness, when: [visual_qa_required], on_fail: fix, recheck_after_fix: true }
+                    - { stage: look, run: role, role: visual_qa, when: [visual_qa_required], sees: browser, on_fail: stop, on_findings: fix }
+                """);
+
+        // Full do with 3 subtasks + medium risk + planner + plan-review + review needs 6+ calls + repair headroom.
+        Path project = sandbox.resolve("multi-budget");
+        scaffoldProject(project);
+        DoCommand.Outcome built = new DoCommand(new ProcessRunner()).run(
+                new DoCommand.Options(project, GOAL, "app", "medium", "hello", "do-multi-budget",
+                        "HEAD", true, false, false, false, false, false, null, "always"),
+                UserConfig.load(home));
+        check.that("multi-subtask build does not stop on default 6-call cap: " + built.report(),
+                built.ok() || "ready_for_human".equals(built.code()));
+        long raisedCap = new ConfigLoader().load(project, "hello").resolved().budget().maxRoleRuns();
+        check.that("default max_role_runs was raised above 6, got " + raisedCap, raisedCap > 6L);
+
+        // Plan-only (--draft-only) with visual_qa also raises the drafted contract's cap above 6.
+        Files.writeString(home.resolve("policy.yaml"), Files.readString(home.resolve("policy.yaml"))
+                .replace("stub-plan-multi", "stub-plan-visual"));
+        Path draftProject = sandbox.resolve("multi-budget-draft");
+        scaffoldProject(draftProject);
+        DoCommand.Outcome drafted = new DoCommand(new ProcessRunner()).run(
+                new DoCommand.Options(draftProject, GOAL, "app", "medium", "hello", "do-multi-draft",
+                        "HEAD", true, false, false, false, false, true, null, "always"),
+                UserConfig.load(home));
+        check.that("draft-only multi-subtask visual contract succeeds: " + drafted.report(), drafted.ok());
+        long draftCap = new ConfigLoader().load(draftProject, "hello").resolved().budget().maxRoleRuns();
+        check.that("drafted multi-subtask visual contract raised cap above 6, got " + draftCap, draftCap > 6L);
+
+        // Explicit operator cap in an existing task file is never overwritten.
+        Path cappedProject = sandbox.resolve("multi-budget-explicit");
+        scaffoldProject(cappedProject);
+        Files.writeString(cappedProject.resolve(".oseer/tasks/hello.yaml"), """
+                version: 1
+                id: hello
+                goal: "%s"
+                risk: medium
+                scope: app
+                checks: fast
+                budgets:
+                  max_role_runs: 6
+                """.formatted(GOAL));
+        DoCommand.Outcome capped = new DoCommand(new ProcessRunner()).run(
+                new DoCommand.Options(cappedProject, GOAL, "app", "medium", "hello", "do-multi-capped",
+                        "HEAD", true, false, false, false, false, true, null, "always"),
+                UserConfig.load(home));
+        check.that("explicitly capped draft completes preparation", capped.ok());
+        check.eq("explicit operator max_role_runs=6 is preserved", 6L,
+                new ConfigLoader().load(cappedProject, "hello").resolved().budget().maxRoleRuns());
+
+        writePolicy(home, "stub-plan");
+    }
+
+    /**
      * The supervisor's half of `review.contract_gaps: plan`: a run stopped for the planner is
      * amended by it, read by the plan reviewer, and answered `retry` by Overseer itself, so the
      * chain goes on without a person typing anything.
@@ -1538,6 +1696,10 @@ public final class PlannerTest implements Suite {
         HumanDecision pending = new ApprovalStore(project).read("prep-stop-1");
         check.eq("as a preparation decision, not a plain failure", "preparation",
                 pending.kind().jsonValue());
+        Map<String, Object> stopSummary = Json.parseObject(Files.readString(
+                project.resolve(".oseer/runs/prep-stop-1/task-run.json")));
+        check.that("the stop records that the run was plan-only",
+                stopSummary.get("intent") instanceof Map<?, ?> intent && Boolean.TRUE.equals(intent.get("draft_only")));
         check.eq("with replan|proceed|abort", List.of("replan", "proceed", "abort"),
                 pending.options());
         check.that("so retry is not offered", !pending.options().contains("retry"));
@@ -1559,6 +1721,12 @@ public final class PlannerTest implements Suite {
                 Boolean.TRUE.equals(started.get("preparation_replanned"))
                         || Files.isRegularFile(project.resolve(
                                 ".oseer/runs/" + started.get("run_id") + "/role-planner.json")));
+        check.eq("a plan-only run that replans still ends with the plan, whoever answered", "drafted",
+                started.get("reason"));
+        check.that("and no writer was dispatched", !Files.exists(project.resolve(
+                ".oseer/runs/" + started.get("run_id") + "--implement")));
+        check.that("the replanned plan is kept as it was reviewed", Files.isRegularFile(project.resolve(
+                ".oseer/runs/" + started.get("run_id") + "/" + dev.oseer.run.PlanSnapshot.FILE)));
         // proceed would have used prepare off; wrong continuation (retry) is not an option.
         HumanDecision proceedProbe = new ApprovalStore(project).createPreparationStop(
                 "prep-stop-probe", "hello", "plan_review_findings_remain",
@@ -1576,6 +1744,176 @@ public final class PlannerTest implements Suite {
         check.eq("proceed names prepare off", "off", proceedCmd.get("prepare"));
         check.contains("and the command keeps prepare off",
                 String.valueOf(proceedCmd.get("command")), "--prepare off");
+        // PR #70 review m1: in Plan mode, "Continue with this plan" accepts the plan; it does
+        // not start writers.
+        Path acceptStop = project.resolve(".oseer/runs/prep-stop-accept/task-run.json");
+        Files.createDirectories(acceptStop.getParent());
+        Files.copy(project.resolve(".oseer/runs/prep-stop-1/task-run.json"), acceptStop);
+        HumanDecision planOnlyStop = new ApprovalStore(project).createPreparationStop(
+                "prep-stop-accept", "hello", "plan_review_findings_remain", acceptStop, null);
+        Map<String, Object> accepted = ContinuationCommand.startAdvance(project,
+                new ApprovalStore(project).resolve("prep-stop-accept", planOnlyStop.updatedAt().toString(),
+                        "proceed", "test", "good enough"),
+                new String[] {"--no-orca-gate", "--no-decision-page"}, env);
+        check.eq("a plan-only proceed ends with the plan", "drafted", accepted.get("reason"));
+        check.that("and dispatches no writer", !Files.exists(project.resolve(
+                ".oseer/runs/" + accepted.get("run_id") + "/role-implementer.json")));
+        writePolicy(home, "stub-plan");
+    }
+
+    /**
+     * PR #70 review B1: replan and proceed reuse no verdicts, but they are the same work under
+     * the same ceilings. Each preparation stop records the chain's spend, so a second replan
+     * and a proceed into writers start from what every earlier stop already spent.
+     */
+    @SuppressWarnings("unchecked")
+    private void replansStayInsideTheChainCeiling(Check check, Path sandbox, Path home) throws Exception {
+        writePlannerProfile(home, "stub-plan", "plan", true);
+        writeReviewerProfile(home, "stub-plan-review", "plan-review-fail",
+                sandbox.resolve("chain-ceiling.count"), 1);
+        writeReviewingPolicy(home, "stub-plan", "stub-plan-review");
+        Path project = sandbox.resolve("chain-ceiling");
+        scaffoldProject(project);
+        DoCommand.Outcome first = new DoCommand(new ProcessRunner()).run(
+                new DoCommand.Options(project, GOAL, "app", "low", "hello", "chain-1",
+                        "HEAD", true, false, false, false, false, false, null, "always", null, 6L, null),
+                UserConfig.load(home));
+        check.eq("the first plan stops on the objection", "plan_review_findings_remain", first.code());
+        ApproveEnv env = new ApproveEnv(System::currentTimeMillis, millis -> { },
+                (root, gate) -> null, home);
+        HumanDecision stop1 = new ApprovalStore(project).read("chain-1");
+        Map<String, Object> second = ContinuationCommand.startAdvance(project,
+                new ApprovalStore(project).resolve("chain-1", stop1.updatedAt().toString(), "replan", "test", "again"),
+                new String[] {"--no-orca-gate", "--no-decision-page"}, env);
+        String secondId = String.valueOf(second.get("run_id"));
+        Map<String, Object> secondStop = Json.parseObject(Files.readString(
+                project.resolve(".oseer/runs/" + secondId + "/task-run.json")));
+        long ownCalls = ((Number) secondStop.get("role_runs")).longValue();
+        Map<String, Object> chain = (Map<String, Object>) secondStop.get("chain");
+        check.that("a replan stop records the chain, not only its own calls: " + secondStop.get("chain"),
+                chain != null && ((Number) chain.get("role_runs")).longValue() > ownCalls);
+        check.eq("which reached the ceiling", 6L, ((Number) chain.get("role_runs")).longValue());
+
+        HumanDecision stop2 = new ApprovalStore(project).read(secondId);
+        Map<String, Object> third = ContinuationCommand.startAdvance(project,
+                new ApprovalStore(project).resolve(secondId, stop2.updatedAt().toString(), "replan", "test", "again"),
+                new String[] {"--no-orca-gate", "--no-decision-page"}, env);
+        String thirdId = String.valueOf(third.get("run_id"));
+        Map<String, Object> thirdStop = Json.parseObject(Files.readString(
+                project.resolve(".oseer/runs/" + thirdId + "/task-run.json")));
+        check.eq("a second replan past the ceiling dispatches nothing", 0L,
+                ((Number) thirdStop.get("role_runs")).longValue());
+        check.eq("and stops on the budget", "budget_exhausted", thirdStop.get("reason"));
+
+        HumanDecision stop3 = new ApprovalStore(project).read(thirdId);
+        Map<String, Object> proceeded = ContinuationCommand.startAdvance(project,
+                new ApprovalStore(project).resolve(thirdId, stop3.updatedAt().toString(), "proceed", "test", "go"),
+                new String[] {"--no-orca-gate", "--no-decision-page"}, env);
+        String writerRun = String.valueOf(proceeded.get("run_id"));
+        Map<String, Object> written = Json.parseObject(Files.readString(
+                project.resolve(".oseer/runs/" + writerRun + "/task-run.json")));
+        Map<String, Object> writerChain = (Map<String, Object>) written.get("chain");
+        check.eq("proceed into writers starts from the chain's spend", 6L,
+                ((Number) writerChain.get("role_runs")).longValue());
+        check.eq("so no call is left for a writer", 0L, ((Number) writerChain.get("calls_remaining")).longValue());
+        writePolicy(home, "stub-plan");
+    }
+
+    /**
+     * A draft whose browser scenario the harness cannot run goes back to the planner once,
+     * before a plan reviewer reads it; the plan that comes back is one the build can start.
+     */
+    private void unrunnableScenarioIsRedrafted(Check check, Path sandbox, Path home) throws Exception {
+        Path counter = sandbox.resolve("bad-scenario-planner.count");
+        Files.deleteIfExists(counter);
+        writePlannerProfile(home, "stub-plan", "plan-bad-scenario", true,
+                yaml("--counter") + ", " + yaml(counter.toString()) + ", " + yaml("--threshold") + ", " + yaml("99"));
+        writePolicy(home, "stub-plan");
+        Path project = sandbox.resolve("bad-scenario");
+        scaffoldProject(project);
+        DoCommand.Outcome outcome = new DoCommand(new ProcessRunner()).run(
+                new DoCommand.Options(project, GOAL, "app", "low", "hello", "do-bad-scenario",
+                        "HEAD", true, false, false, false, false, true, null, "always"),
+                UserConfig.load(home));
+        check.that("a draft with an unrunnable scenario is redrafted, not handed on: " + outcome.report(), outcome.ok());
+        String contract = Files.readString(project.resolve(".oseer/tasks/hello.yaml"));
+        check.contains("the plan keeps the scenario the harness can run", contract, "testid=auto visible");
+        check.that("and not the one it cannot", !contract.contains("aria-pressed"));
+        check.contains("the planner was told why", Files.readString(
+                project.resolve(".oseer/runs/do-bad-scenario/context/prepare-redraft.md")), "cannot run in the browser harness");
+        writePlannerProfile(home, "stub-plan", "plan", true);
+    }
+
+    /**
+     * A stopped plan leaves its contract on disk. When its browser scenarios cannot run, auto
+     * must plan again rather than reuse it: live 2026-12-12 every new start of the same goal
+     * was refused by the preflight with the old contract's grammar error.
+     */
+    private void leftoverUnrunnableContractIsReplanned(Check check, Path sandbox, Path home) throws Exception {
+        writePlannerProfile(home, "stub-plan", "plan", true);
+        writePolicy(home, "stub-plan");
+        Path project = sandbox.resolve("leftover-scenario");
+        scaffoldProject(project);
+        Path task = new dev.oseer.config.TaskDraft().write(project, "hello", GOAL, "app", "low").file();
+        String text = Files.readString(task).replaceAll("(?ms)^visual_qa:.*?(?=^\\S|\\z)", "");
+        Files.writeString(task, text + """
+                visual_qa:
+                  required: true
+                  scenarios:
+                    - "1280x720: testid=auto aria-pressed=false"
+                """);
+        // Left by a planner run, untouched since: only such a draft may be planned over.
+        dev.oseer.run.PlannerDrafts.record(project, "do-leftover-earlier", "hello", task);
+        DoCommand.Outcome preview = new DoCommand(new ProcessRunner()).run(
+                new DoCommand.Options(project, GOAL, "app", "low", "hello", "do-leftover-preview",
+                        "HEAD", true, true, false, false, false, false, null, "auto"),
+                UserConfig.load(home));
+        check.that("the preview plans again instead of refusing the leftover: " + preview.report(), preview.ok());
+        check.that("and does not judge the file it is about to replace",
+                !String.valueOf(preview.report()).contains("visual_qa_contract_invalid"));
+        DoCommand.Outcome outcome = new DoCommand(new ProcessRunner()).run(
+                new DoCommand.Options(project, GOAL, "app", "low", "hello", "do-leftover-scenario",
+                        "HEAD", true, false, false, false, false, true, null, "auto"),
+                UserConfig.load(home));
+        check.that("auto plans again over an unrunnable leftover contract: " + outcome.report(), outcome.ok());
+        check.that("the planner ran", Files.isRegularFile(
+                project.resolve(".oseer/runs/do-leftover-scenario/role-planner.json")));
+        check.that("and the unrunnable step is gone",
+                !Files.readString(project.resolve(".oseer/tasks/hello.yaml")).contains("aria-pressed"));
+    }
+
+    /**
+     * Live 2026-12-12: the plan review objected, the planner followed the reviewer's suggestion
+     * and wrote steps the harness has no word for, and the run stopped because the one scenario
+     * repair was already spent. Each review redraft now gets its own repair, and the repair
+     * still carries the review's objection so the planner does not drop it.
+     */
+    @SuppressWarnings("unchecked")
+    private void scenarioBrokenByReviewRedraftIsRepaired(Check check, Path sandbox, Path home) throws Exception {
+        Path counter = sandbox.resolve("late-scenario-planner.count");
+        Files.deleteIfExists(counter);
+        writePlannerProfile(home, "stub-plan", "plan-bad-scenario-late", true,
+                yaml("--counter") + ", " + yaml(counter.toString()) + ", " + yaml("--threshold") + ", " + yaml("99"));
+        writeReviewerProfile(home, "stub-plan-review", "plan-review-once",
+                sandbox.resolve("late-scenario-review.count"), 2);
+        writeReviewingPolicy(home, "stub-plan", "stub-plan-review");
+        Path project = sandbox.resolve("late-scenario");
+        scaffoldProject(project);
+        DoCommand.Outcome outcome = new DoCommand(new ProcessRunner()).run(
+                new DoCommand.Options(project, GOAL, "app", "low", "hello", "do-late-scenario",
+                        "HEAD", true, false, false, false, false, true, null, "always"),
+                UserConfig.load(home));
+        check.that("a review redraft that breaks the scenarios is repaired, not stopped: " + outcome.report(),
+                outcome.ok());
+        String contract = Files.readString(project.resolve(".oseer/tasks/hello.yaml"));
+        check.that("the plan has no unrunnable step", !contract.contains("aria-pressed"));
+        String brief = Files.readString(project.resolve(".oseer/runs/do-late-scenario/context/prepare-redraft.md"));
+        check.contains("the repair names the grammar problem", brief, "cannot run in the browser harness");
+        check.contains("and still carries the review's objection", brief, "the acceptance cannot fail for the goal");
+        check.contains("and shows the scenario shape", brief, "WxH: <step> -> <step>");
+        check.eq("five calls: draft, read, redraft, repair, read", 5L, Json.parseObject(Files.readString(
+                project.resolve(".oseer/runs/do-late-scenario/run.json"))).get("preparation_role_runs"));
+        writePlannerProfile(home, "stub-plan", "plan", true);
         writePolicy(home, "stub-plan");
     }
 

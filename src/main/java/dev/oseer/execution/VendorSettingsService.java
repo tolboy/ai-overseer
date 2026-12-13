@@ -96,11 +96,20 @@ public final class VendorSettingsService {
         Set<String> used = new HashSet<>();
         for (Profile profile : user.profiles().values()) used.add(ServiceBinding.client(profile.command()));
         List<Map<String, Object>> rows = new ArrayList<>();
+        Map<String, Map<String, Object>> setup = CliAutoSetup.status(home);
         for (String client : List.of("claude", "agy", "codex", "grok", "gemini")) {
-            if (used.contains(client)) continue;
+            Map<String, Object> done = setup.get(client);
+            // A CLI Overseer set up stays on the page while something about it needs a person.
+            boolean attention = done != null && !"ready".equals(done.get("state"));
+            if (used.contains(client) && !attention) continue;
             Path executable = onPath(client, environment);
             if (executable == null) continue;
             Map<String, Object> row = new LinkedHashMap<>();
+            if (done != null) {
+                for (String key : List.of("state", "message", "profiles", "verified", "replaced_api_profiles", "checked_at")) {
+                    if (done.get(key) != null) row.put("setup_" + key, done.get(key));
+                }
+            }
             row.put("client", client);
             String service = ServiceBinding.nativeService(client);
             row.put("service", service);
@@ -157,6 +166,19 @@ public final class VendorSettingsService {
             }
         }
         return null;
+    }
+
+    /**
+     * Refreshes every vendor's model list. The dashboard calls this when it starts and every few
+     * hours after, so a model a vendor ships today (gpt-6.3-astra on 2026-12-12) appears in the
+     * board's lists without anyone pressing Refresh. Unmapped vendors are left alone.
+     */
+    public Map<String, Object> refreshAll() throws Exception {
+        UserConfig user = UserConfig.load(home);
+        Set<String> ids = new java.util.LinkedHashSet<>(inventory(user).keySet());
+        ids.remove(UNMAPPED);
+        if (ids.isEmpty()) return Map.of("ok", true, "code", "no_vendors", "results", List.of());
+        return refresh(ids);
     }
 
     public Map<String, Object> refresh(Set<String> ids) throws Exception {

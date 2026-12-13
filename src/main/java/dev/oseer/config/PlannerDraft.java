@@ -315,6 +315,13 @@ public final class PlannerDraft {
         return result;
     }
 
+    /** The contract without one top-level block (and the comment that introduces it). */
+    public static String withoutBlock(String yaml, String key) {
+        String text = yaml.replace("\r\n", "\n");
+        String block = blockOf(text, key);
+        return block == null ? yaml : text.replace(block, "");
+    }
+
     /**
      * One top-level block: the line that starts with {@code key:} in the first column, plus
      * every line under it that is indented, blank or a comment. Null when the key is absent.

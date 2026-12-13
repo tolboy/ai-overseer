@@ -80,11 +80,12 @@ public final class Continuation {
                     TaskLoop.Continuation.keepingWriter(priorRunId, decision.note()));
         }
         // A preparation stop: replan re-runs the planner; proceed accepts the objected
-        // contract and runs writers. Neither reuses verdicts — there were none.
+        // contract and runs writers. Neither reuses verdicts — there were none — but both
+        // stay inside what the chain already spent.
         if (decision.kind() == HumanDecision.Kind.PREPARATION
                 && ("replan".equals(decision.decision()) || "proceed".equals(decision.decision()))) {
             return new Carried(priorSubstitutions,
-                    new TaskLoop.Continuation(priorRunId, decision.note(), false));
+                    TaskLoop.Continuation.afterPreparation(priorRunId, decision.note()));
         }
         if (decision.kind() != HumanDecision.Kind.FAILOVER) {
             throw new IllegalArgumentException("--continue " + priorRunId + " names a "
