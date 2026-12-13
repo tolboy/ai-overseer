@@ -738,6 +738,9 @@ public final class RunTimeline {
      */
     public static String endedReading(Path runsRoot, String runId, Map<String, Object> reserved) {
         try {
+            // Step folders are matched against their real path; a short (8.3) or relative root
+            // would match none of them on Windows.
+            runsRoot = runsRoot.toRealPath();
             boolean workflowSteps = !stepDirectories(runsRoot, runId).isEmpty();
             boolean prepared = reserved != null && Boolean.TRUE.equals(reserved.get("prepared"));
             if (prepared && !workflowSteps
