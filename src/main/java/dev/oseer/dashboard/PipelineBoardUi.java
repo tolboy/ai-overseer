@@ -212,7 +212,7 @@ final class PipelineBoardUi {
             const who=el('div','b-who');const v=el('span','b-vendor',slot.vendor_label||slot.vendor_id||'?');v.style.background='hsl('+hue(slot.vendor_id)+' 55% 45%)';
             who.append(v,el('span',null,slot.profile));box.append(who);
             const badges=el('div','b-badges');if(slot.verified===false)badges.append(el('span','b-badge','unverified'));
-            if(slot.eligible===false&&slot.rejected)badges.append(el('span','b-badge','not eligible: '+slot.rejected));
+            if(slot.eligible===false&&slot.rejected)badges.append(el('span','b-badge','not eligible: '+(window.oseerCodeText||String)(slot.rejected)));
             if(slot.model_stale)badges.append(el('span','b-badge b-warn','saved model not listed'));
             if(slot.model_hint&&isPrimary)badges.append(el('span','b-badge',slot.model_hint));
             if(slot.catalog==='unavailable'&&isPrimary)badges.append(el('span','b-badge','model list unavailable'));

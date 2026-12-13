@@ -144,11 +144,16 @@ public final class RunTimeline {
             }
             // Its process is gone, nothing was summarised and no step started: a Stop (or a crash)
             // before the first stage. Said so, instead of a "no results" that offers Stop forever.
-            if ("no_summary".equals(state) && steps.isEmpty()) {
+            // A prepared reservation is the list's plan_ready, not a stop; it keeps its reading.
+            if ("no_summary".equals(state) && steps.isEmpty()
+                    && !(reserved != null && Boolean.TRUE.equals(reserved.get("prepared")))) {
                 state = "finished";
                 result.put("ok", false);
                 result.put("reason", "stopped_before_first_step");
             }
+            // Ended after its steps began, with no summary: its controller stopped mid-run, which
+            // is what the Runs list calls it too.
+            if ("no_summary".equals(state) && !steps.isEmpty()) state = "controller_stopped";
             result.put("state", state);
             if (summary != null) {
                 copyScalar(result, summary, "ok");

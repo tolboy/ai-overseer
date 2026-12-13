@@ -36,6 +36,9 @@ final class CodeTextUi {
             + "stopped_before_first_step:'{{t:code.stopped_before_first_step}}',"
             + "controller_interrupted:'{{t:code.controller_interrupted}}',"
             + "visual_qa_unavailable:'{{t:code.visual_qa_unavailable}}',"
-            + "ready_for_human:'{{t:code.ready_for_human}}'"
-            + "};return c=>c&&T[c]?T[c]+' ('+c+')':String(c??'')})();\n";
+            + "ready_for_human:'{{t:code.ready_for_human}}',"
+            + "not_reached:'{{t:code.not_reached}}',"
+            + "did_not_pass:'{{t:code.did_not_pass}}',"
+            + "visual_qa_failed:'{{t:code.visual_qa_failed}}'"
+            + "};window.oseerCodeKnown=c=>!!(c&&T[c]);return c=>c&&T[c]?T[c]+' ('+c+')':String(c??'')})();\n";
 }

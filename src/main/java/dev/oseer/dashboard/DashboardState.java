@@ -592,7 +592,9 @@ final class DashboardState {
                 row.put("state", "plan_ready");
                 row.put("ok", true);
             }
-            // Ended before any summary or plan: stopped before its first step, not "— · —".
+            // Ended after it had dispatched: its controller stopped mid-run, as the run panel says.
+            else if (dispatched.contains(id)) row.put("state", "controller_stopped");
+            // Ended before any summary, plan or dispatch: stopped before its first step, not "— · —".
             else {
                 row.put("state", "finished");
                 row.put("ok", false);
