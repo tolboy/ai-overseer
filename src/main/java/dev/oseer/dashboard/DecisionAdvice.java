@@ -80,10 +80,17 @@ public record DecisionAdvice(String option, String reason, String note, boolean 
                 "", false, null);
     }
 
+    /**
+     * Whether a stop code names a temporary condition, matched on whole words of the code
+     * ({@code role_quota_exhausted} has the word {@code quota}). A failed model check is not
+     * one: a broken binary, a wrong model or a signed-out CLI fails the same way every time,
+     * and retrying it under trust only spent the coordinator's answers.
+     */
     static boolean transientStop(String reason) {
-        for (String transient_ : List.of("quota", "rate_limit", "rate limit", "session_limit", "timeout", "timed_out",
-                "stalled", "capacity", "unavailable", "model_check", "network", "overloaded", "infra")) {
-            if (reason.contains(transient_)) return true;
+        String words = "_" + String.valueOf(reason).toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "_") + "_";
+        for (String transient_ : List.of("quota", "rate_limit", "rate_limited", "session_limit", "timeout", "timed_out",
+                "stalled", "capacity", "unavailable", "network", "overloaded", "infra", "infrastructure")) {
+            if (words.contains("_" + transient_ + "_")) return true;
         }
         return false;
     }

@@ -43,9 +43,14 @@ public final class DecisionAdviceTest implements Suite {
                 findings(Map.of("severity", "P1", "category", "product_defect", "message", "x", "status", "closed")));
         check.eq("a closed finding does not count", "accept", closed.option());
 
-        DecisionAdvice quota = DecisionAdvice.recommend(decision(HumanDecision.Kind.FAILURE, "model_check_failed"), Map.of());
+        DecisionAdvice quota = DecisionAdvice.recommend(decision(HumanDecision.Kind.FAILURE, "role_quota_exhausted"), Map.of());
         check.eq("a temporary stop is retried", "retry", quota.option());
         check.that("surely", quota.sure());
+        // PR #70 review m2: a failed model check fails the same way again; it is not retried unattended.
+        DecisionAdvice broken = DecisionAdvice.recommend(decision(HumanDecision.Kind.FAILURE, "model_check_failed"), Map.of());
+        check.that("a failed model check is not a sure retry", !broken.sure());
+        check.that("codes match on whole words", !DecisionAdvice.transientStop("antiquotation_failed")
+                && DecisionAdvice.transientStop("infrastructure_failure") && DecisionAdvice.transientStop("rate_limited"));
 
         DecisionAdvice defects = DecisionAdvice.recommend(decision(HumanDecision.Kind.FAILURE, "blocking_findings_remain"),
                 findings(Map.of("severity", "P1", "category", "contract_gap", "id", "g1", "message", "gap"),

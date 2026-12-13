@@ -45,7 +45,7 @@ final class ReviewAuthors {
         List<String> evidence = new ArrayList<>();
         List<String> unknown = new ArrayList<>();
         fromRuns(project, base, authors, evidence, unknown);
-        fromCommits(project, base, authors, evidence);
+        fromCommits(project, base, authors, evidence, unknown);
         if (authors.isEmpty() && unknown.isEmpty()) {
             authors.add("human");
             evidence.add("no Overseer run or agent commit trailer on this branch");
@@ -139,25 +139,39 @@ final class ReviewAuthors {
         return seen;
     }
 
-    private static void fromCommits(Path project, String base, Set<String> authors, List<String> evidence) {
+    /**
+     * Agent trailers on the commits since {@code base}. The whole log is read: a buffer that
+     * filled used to be parsed as the complete history, and a git error fell through to
+     * "a person wrote it". Either now leaves the author unknown, and the board asks.
+     */
+    private static void fromCommits(Path project, String base, Set<String> authors, List<String> evidence,
+                                    List<String> unknown) {
         if (base == null || base.isBlank() || !dev.oseer.config.RepoPath.isSafeRef(base)) return;
         Process process = null;
         try {
             process = new ProcessBuilder("git", "log", "--format=%B", base + "..HEAD", "--")
                     .directory(project.toFile()).redirectErrorStream(true).start();
             process.getOutputStream().close();
-            byte[] out = process.getInputStream().readNBytes(2_000_000);
-            if (!process.waitFor(15, TimeUnit.SECONDS) || process.exitValue() != 0) return;
-            for (String line : new String(out, StandardCharsets.UTF_8).split("\\R")) {
-                String trimmed = line.strip();
-                if (!trimmed.regionMatches(true, 0, "Co-Authored-By:", 0, "Co-Authored-By:".length())) continue;
-                String name = author(trimmed.substring("Co-Authored-By:".length()));
-                if (name != null && authors.add(name)) {
-                    evidence.add(name + " signed a commit on this branch");
+            Set<String> signed = new LinkedHashSet<>();
+            try (var reader = new java.io.BufferedReader(new java.io.InputStreamReader(
+                    process.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    String trimmed = line.strip();
+                    if (!trimmed.regionMatches(true, 0, "Co-Authored-By:", 0, "Co-Authored-By:".length())) continue;
+                    String name = author(trimmed.substring("Co-Authored-By:".length()));
+                    if (name != null) signed.add(name);
                 }
             }
+            if (!process.waitFor(15, TimeUnit.SECONDS) || process.exitValue() != 0) {
+                unknown.add("git log " + base + "..HEAD failed, so the commits' authors are not known");
+                return;
+            }
+            for (String name : signed) {
+                if (authors.add(name)) evidence.add(name + " signed a commit on this branch");
+            }
         } catch (IOException unavailable) {
-            // No git, or not a repository: the run records above are all there is.
+            unknown.add("git could not be run here, so the commits' authors are not known");
         } catch (InterruptedException stop) {
             Thread.currentThread().interrupt();
         } finally {

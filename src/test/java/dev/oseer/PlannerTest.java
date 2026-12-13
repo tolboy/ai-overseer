@@ -1744,6 +1744,20 @@ public final class PlannerTest implements Suite {
         check.eq("proceed names prepare off", "off", proceedCmd.get("prepare"));
         check.contains("and the command keeps prepare off",
                 String.valueOf(proceedCmd.get("command")), "--prepare off");
+        // PR #70 review m1: in Plan mode, "Continue with this plan" accepts the plan; it does
+        // not start writers.
+        Path acceptStop = project.resolve(".oseer/runs/prep-stop-accept/task-run.json");
+        Files.createDirectories(acceptStop.getParent());
+        Files.copy(project.resolve(".oseer/runs/prep-stop-1/task-run.json"), acceptStop);
+        HumanDecision planOnlyStop = new ApprovalStore(project).createPreparationStop(
+                "prep-stop-accept", "hello", "plan_review_findings_remain", acceptStop, null);
+        Map<String, Object> accepted = ContinuationCommand.startAdvance(project,
+                new ApprovalStore(project).resolve("prep-stop-accept", planOnlyStop.updatedAt().toString(),
+                        "proceed", "test", "good enough"),
+                new String[] {"--no-orca-gate", "--no-decision-page"}, env);
+        check.eq("a plan-only proceed ends with the plan", "drafted", accepted.get("reason"));
+        check.that("and dispatches no writer", !Files.exists(project.resolve(
+                ".oseer/runs/" + accepted.get("run_id") + "/role-implementer.json")));
         writePolicy(home, "stub-plan");
     }
 

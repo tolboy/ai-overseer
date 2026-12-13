@@ -300,6 +300,22 @@ public final class ContinuationCommand {
                     return report;
                 }
             }
+            if (!replan && intent != null && intent.draftOnly()
+                    && HumanDecision.Kind.PREPARATION == resolved.kind() && "proceed".equals(resolved.decision())) {
+                // Plan mode's "Continue with this plan" accepts the objected plan as the plan; it
+                // does not start writers. The person still starts the build with "Build this plan".
+                dev.oseer.run.PlanSnapshot.record(root, nextId, loaded.taskFile());
+                card.state(Workspace.State.WAITING_FOR_HUMAN);
+                report.put("started", true);
+                report.put("ok", true);
+                report.put("reason", "drafted");
+                report.put("code", "drafted");
+                report.put("next_action", "review_the_contract");
+                report.put("draft_only", true);
+                report.put("task_file", loaded.taskFile().toString());
+                report.put("accepted_objected_plan", true);
+                return report;
+            }
             TaskLoop.Outcome outcome = new TaskLoop(new ProcessRunner())
                     .withTaskRouting(env.taskRouting)
                     .withReadiness(env.readiness)

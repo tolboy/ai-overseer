@@ -200,13 +200,18 @@ final class OrcaWorkerMonitor {
         // release is then refused as dispatch_inactive ("only a settled worker can release").
         // Live 2026-12-12 a passing Codex review was thrown away as lifecycle_unaccounted for
         // that lag alone. Give Orca a short while to catch up before calling it unaccounted.
+        // The wait is bounded in wall-clock time, RPCs included, not only in sleeps; a retry
+        // that times out is not dispatch_inactive and ends the loop.
         int waits = 0;
         long maxWaits = RELEASE_SETTLE_WAIT.toMillis() / RELEASE_SETTLE_STEP.toMillis();
+        long deadline = System.nanoTime() + RELEASE_SETTLE_WAIT.toNanos();
         while (!released.ok() && "dispatch_inactive".equals(OrcaSettlement.errorCode(released.envelope()))
-                && waits < maxWaits && !Thread.currentThread().isInterrupted()) {
+                && waits < maxWaits && System.nanoTime() < deadline && !Thread.currentThread().isInterrupted()) {
             sleeper.accept(RELEASE_SETTLE_STEP.toMillis());
             waits++;
-            released = orca.invoke(root, SETTLEMENT_RPC_TIMEOUT,
+            Duration left = Duration.ofNanos(Math.max(0, deadline - System.nanoTime()));
+            released = orca.invoke(root, bounded(left.compareTo(Duration.ofSeconds(1)) < 0 ? Duration.ofSeconds(1) : left,
+                            SETTLEMENT_RPC_TIMEOUT),
                     List.of("orchestration", "worker-release", "--dispatch", dispatchId));
         }
         if (waits > 0) evidence.put("worker_release_waits", waits);

@@ -427,7 +427,8 @@ public final class RunLauncher implements AutoCloseable {
                 payload.put("decision", advice.option());
                 payload.put("note", advice.note().isEmpty() ? "Coordinator (trusted): " + advice.reason() : advice.note());
                 payload.put("confirm", true);
-                payload.put("acknowledge_expired", true);
+                // An expired gate is not confirmed for the person: its evidence may be stale, so an
+                // accept past expiry is refused and the decision waits for them.
                 payload.put("expected_updated_at", pending.updatedAt().toString());
                 if (advice.finding() != null) payload.put("finding", advice.finding());
                 payload.put("params", Map.of());

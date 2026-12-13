@@ -329,6 +329,13 @@ The exclusion list for quota lives in memory for the lifetime of one process, de
 Persisting it would leave a vendor disabled after its quota window rolled over, and that kind
 of stale state is only ever discovered when it is already wrong.
 
+Two refusals happen before any vendor is called and are not vendor failures:
+
+| Code | Where | Meaning |
+|---|---|---|
+| `budget_insufficient` | the workflow preview (`problems`) | The task's `max_role_runs` is below the fewest calls the cast needs to finish, or a strict cost cap is below the declared bounds of the required calls. Raise the limit or shrink the cast; nothing is dispatched |
+| `openrouter_covered_by_cli` | Roles & Vendors, adding an OpenRouter profile | A verified CLI on this computer already covers that model vendor, so the API route is refused: the CLI is the subscription the person already pays for. Dashboard start replaces such routes on the roster and names them on the vendor card (`replaced_api_profiles`) |
+
 ## What a repair is allowed to commit the run to
 
 A repair round is not one vendor call. It is the fix, the judgements the fix invalidates, and

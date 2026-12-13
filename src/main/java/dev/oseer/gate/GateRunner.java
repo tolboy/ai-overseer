@@ -757,9 +757,11 @@ public final class GateRunner {
      */
     public static int recoverReadOnly(Path root) {
         if (root == null) return 0;
+        root = root.toAbsolutePath().normalize();
         Path marker = readOnlyMarker(root);
         if (!Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS)) return 0;
         int restored = 0;
+        List<String> failed = new ArrayList<>();
         try {
             for (String line : Files.readAllLines(marker, StandardCharsets.UTF_8)) {
                 String[] parts = line.split("\t", 3);
@@ -779,11 +781,19 @@ public final class GateRunner {
                             restored++;
                         }
                     }
-                } catch (IOException | RuntimeException skipped) {
-                    // One unreadable entry must not keep the rest read-only.
+                } catch (IOException retry) {
+                    // One entry that cannot be restored now must not keep the rest read-only,
+                    // and stays on the list so the next attempt tries it again.
+                    failed.add(line);
+                } catch (RuntimeException malformed) {
+                    // A line no attempt could replay is dropped with the list.
                 }
             }
-            Files.deleteIfExists(marker);
+            if (failed.isEmpty()) {
+                Files.deleteIfExists(marker);
+            } else {
+                Files.write(marker, failed, StandardCharsets.UTF_8);
+            }
         } catch (IOException unreadable) {
             // Left for the next attempt: deleting the list would lose the only record.
         }

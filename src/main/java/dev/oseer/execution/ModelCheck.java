@@ -412,6 +412,13 @@ public final class ModelCheck {
             String code = pong ? "pong" : response.timedOut() ? "check_timeout" : cliFailure(response);
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("ok", pong); result.put("code", code); result.put("vendor_turn_started", true);
+            // What the CLI said, so "check_command_failed" is something a person can act on
+            // (live: a symlinked GROK_HOME refused by the sandbox said so only on stderr).
+            if (!pong) {
+                String said = lastLine(response.stderr());
+                if (said == null) said = lastLine(response.stdout());
+                if (said != null) result.put("detail", said);
+            }
             result.put("identity", "configured_cli_launch_not_provider_attestation");
             result.put("cost_status", "unknown");
             Map<String, Object> telemetry = new LinkedHashMap<>();
@@ -446,6 +453,20 @@ public final class ModelCheck {
         user.connections().values().stream().map(Connection::apiKeyEnv).filter(java.util.Objects::nonNull).forEach(names::add);
         user.profiles().values().stream().map(Profile::apiKeyEnv).filter(java.util.Objects::nonNull).forEach(names::add);
         return processes.withoutEnvironmentAndOverrides(names);
+    }
+
+    /** The last non-blank line of {@code text}, redacted, without control characters, at most 300 chars. */
+    public static String lastLine(String text) {
+        if (text == null) return null;
+        String[] lines = text.split("\\R");
+        for (int i = lines.length - 1; i >= 0; i--) {
+            String line = lines[i].replaceAll("\\p{Cntrl}", " ").strip();
+            // JVM start-up chatter is not the CLI's answer.
+            if (line.isEmpty() || line.startsWith("Picked up ")) continue;
+            line = dev.oseer.core.OseerLog.redact(line);
+            return line.length() > 300 ? line.substring(0, 300) + "…" : line;
+        }
+        return null;
     }
 
     private static String cliFailure(ProcessRunner.Result result) {

@@ -21,6 +21,11 @@ import java.util.regex.Pattern;
 public final class ModelCheckTest implements Suite {
     @Override public String name() { return "model-check"; }
     @Override public void run(Check check) throws Exception {
+        // PR #70 review L2: a failed CLI check keeps the line the CLI said last.
+        check.eq("the CLI's last line is kept", "error: sandbox profile resolve failed: symlinked GROK_HOME is not allowed",
+                ModelCheck.lastLine("Picked up JAVA_TOOL_OPTIONS: x\nerror: sandbox profile resolve failed: symlinked GROK_HOME is not allowed\n\n"));
+        check.that("JVM chatter alone is no answer", ModelCheck.lastLine("Picked up _JAVA_OPTIONS: y\n") == null);
+        check.that("a long line is cut", ModelCheck.lastLine("x".repeat(500)).length() <= 301);
         Path home = Files.createTempDirectory("oseer-check-test-");
         check.eq("automatic checking defaults on", true, CheckSettings.load(home).beforeRun());
         check.rejects("typo cannot disable automatic checks", "unsupported", () -> CheckSettings.parse(

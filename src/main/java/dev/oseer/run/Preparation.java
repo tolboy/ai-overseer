@@ -490,9 +490,10 @@ public final class Preparation {
                         finding.put("message", "A visual_qa scenario cannot run in the browser harness: " + unrunnable);
                         finding.put("expected", "every scenario is one string 'WxH: <step> -> <step>', e.g. "
                                 + "'800x600: testid=next click -> css=#lamp-yellow.on visible'. A step is testid=, css=, "
-                                + "role= or text= followed by visible, hidden, click or focused; or press=KEY; wait N; "
-                                + "wait-for=MATCHER; no-console-errors. No text-equals, count or class step exists: "
-                                + "check a state through a selector");
+                                + "role= or text= followed by visible, hidden, click, click@FX,FY (fractions of the "
+                                + "element's box) or focused; or press=KEY; wait N; wait-for=MATCHER; no-console-errors. "
+                                + "Every scenario needs a testid=, css= or role= step; text= alone names a control only "
+                                + "by its copy. No text-equals, count or class step exists: check a state through a selector");
                         finding.put("actual", unrunnable);
                         finding.put("suggestion", "Rewrite the scenario with supported steps only, and move any check "
                                 + "the grammar cannot express (an attribute value, a timing) to a named check or manual verification.");

@@ -788,6 +788,7 @@ shell.loading = Загрузка…
 shell.log = лог
 shell.min = мин
 shell.ms = мс
+shell.decimal_separator = ,
 shell.next_in_line = Дальше по очереди:
 shell.next_step = Следующий шаг:
 shell.no_agents_running = Агенты сейчас не запущены

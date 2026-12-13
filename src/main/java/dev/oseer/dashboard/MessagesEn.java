@@ -788,6 +788,7 @@ shell.loading = Loading…
 shell.log = log
 shell.min = min
 shell.ms = ms
+shell.decimal_separator = .
 shell.next_in_line = Next in line:
 shell.next_step = Next step:
 shell.no_agents_running = No agents running

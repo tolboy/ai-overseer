@@ -39,7 +39,9 @@ contract. Overseer compiles that draft; Overseer does not trust it.
    `WxH: <step> -> <step> -> …`, for example
    `800x600: testid=auto click -> wait 3 -> testid=state visible` or
    `800x600: no-console-errors`. A step is a matcher (`testid=ID`, `css=SELECTOR`,
-   `role=ROLE`, `text=Label`) followed by `visible`, `hidden`, `click` or `focused`;
+   `role=ROLE`, `text=Label`) followed by `visible`, `hidden`, `click`,
+   `click@FX,FY` (fractions of the element's box, e.g. `css=canvas click@0.5,0.86`)
+   or `focused`;
    or `press=KEY` (Escape, Enter, Tab, Space, an arrow or one character); or
    `wait N` (seconds; it photographs the page for the look stage and asserts
    nothing); or `wait-for=MATCHER`. A `click` alone asserts the page changed.

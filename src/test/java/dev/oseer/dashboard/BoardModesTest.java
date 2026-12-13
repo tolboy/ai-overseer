@@ -168,17 +168,17 @@ public final class BoardModesTest implements Suite {
         check.eq("the drafted contract parses as a review", "review", spec.mode());
         check.eq("and keeps its authors", List.of("google"), spec.priorWriters());
 
-        var unnamed = LaunchCommandBuilder.buildPreview("review", Map.of("base_ref", "main"),
-                project, "run-anon01", scratch, task -> false, null);
-        check.contains("with no authors named, a branch nobody signed is a person's", unnamed.taskText(),
-                "prior_writers: [human]");
-        check.contains("and the label says the authors were found, not named", unnamed.label(), "detected");
         var processes = new dev.oseer.process.ProcessRunner();
         for (List<String> step : List.of(List.of("git", "init", "-q", "-b", "main"),
                 List.of("git", "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q",
                         "--allow-empty", "-m", "base"))) {
             processes.run(step, project, java.time.Duration.ofSeconds(30));
         }
+        var unnamed = LaunchCommandBuilder.buildPreview("review", Map.of("base_ref", "main"),
+                project, "run-anon01", scratch, task -> false, null);
+        check.contains("with no authors named, a branch nobody signed is a person's", unnamed.taskText(),
+                "prior_writers: [human]");
+        check.contains("and the label says the authors were found, not named", unnamed.label(), "detected");
         Files.writeString(project.resolve("wrote.txt"), "written by a run\n");
         var git = new dev.oseer.git.GitRepository(project, processes);
         String mergeBase = git.mergeBase("main");
@@ -206,6 +206,10 @@ public final class BoardModesTest implements Suite {
         Files.writeString(project.resolve("wrote.txt"), "written by a run\n");
         check.eq("agents' commit trailers map to authors", "claude", ReviewAuthors.author(" Claude Opus 5.5 <noreply@anthropic.com>"));
         check.eq("Codex signs as codex", "codex", ReviewAuthors.author("Codex <codex@openai.com>"));
+        // PR #70 review m4: a git log that fails says nothing about who wrote the branch.
+        ReviewAuthors.Found unreadable = ReviewAuthors.detect(project, "no-such-base-ref");
+        check.that("a failed git log leaves the author unknown, not human: " + unreadable,
+                !unreadable.unknown().isEmpty() && !unreadable.authors().contains("human"));
         refused(check, "an unknown author is refused", "authors_invalid",
                 Map.of("base_ref", "main", "prior_writers", List.of("somebody")), project, scratch);
         refused(check, "an option-shaped base is refused", "base_invalid",
