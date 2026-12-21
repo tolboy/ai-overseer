@@ -99,6 +99,15 @@
                 oseer restore-contract <run-id>
                                              restore pinned contract bytes; added files need a manual decision
                 oseer gates <task>          preflight and machine gates only; spends nothing
+                oseer judge [goal] --writer <vendor>
+                                             judge the current worktree in place: machine gates,
+                                             independent cross-vendor review, citation checks and
+                                             a durable human decision — no implementer, no new
+                                             worktree, no manual task YAML. Designed for code
+                                             written by Orca + GSD / BMAD / Superpowers / CLI
+                                             agents. Supports --gates-only, --from-gsd,
+                                             --goal-from-git, --goal-file, --dry-run, --reviewers,
+                                             --save-task. See `oseer judge --help`
                 oseer visual-qa <task>      launch preview, screenshot, assert control visibility
                 oseer role <role> <task>    run one role; add --dry-run to spend nothing
                                            --use <profile> picks the profile for this one
@@ -288,6 +297,8 @@ oseer approve <run-id> --from-orca
               Overseer is not run *by* the board: closing the window does not touch the loop.
               This explicit legacy view remains open; it has no automatic cleanup guarantee.
 
-              The command to use is `oseer do`. Everything else is a piece of that loop.
+              For work written outside Overseer (Orca + GSD / BMAD / Superpowers / CLI
+              agents), the command to use is `oseer judge`. For the full self-hosted loop
+              (kept for A/B evaluation per docs/adr/0002-judge-core-freeze.md), use `oseer do`.
               Vendor configuration lives in ~/.oseer/, project configuration in .oseer/.
               Overseer never merges. See spec/SPEC.md and docs/ARCHITECTURE.md.

@@ -12,6 +12,7 @@ Cross-project helpers for agent loops on Windows and the cloud box.
 | `prompts/` | Role prompt templates (planner / reviewer / executor / agy). |
 | `docs/headless-cli-flags.md` | Headless flags for codex / grok / claude / agy. |
 | `docs/review-rubric.md` | Visual review rubric (1–5). |
+| `skills/oseer-judge/SKILL.md` | Agent skill instructing Orca / GSD / Superpowers / CLI coding agents to run `oseer judge` after implementation. |
 
 ## Windows
 

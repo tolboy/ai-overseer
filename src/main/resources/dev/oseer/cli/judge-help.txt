@@ -1,0 +1,51 @@
+usage: oseer judge [goal text] [options]
+
+Judge the current checkout or worktree in place: mechanical gates + independent
+cross-vendor review + durable human decision, without writing code or cutting a
+new worktree. Designed for work produced outside Overseer (Orca + GSD / BMAD /
+Superpowers / Claude Code / Codex / Grok).
+
+Required (unless --gates-only):
+  --writer <v1[,v2]>        vendor(s) that wrote the candidate branch (repeatable,
+                            comma-separated). Independent reviewers must differ from
+                            every named writer. Alias: --prior-writer.
+
+Goal (provide one unless --gates-only):
+  "<goal text>"             positional goal text (or --goal "<text>")
+  --goal-file <path>        read UTF-8 goal text from a file (use for Cyrillic on Windows)
+  --from-gsd                read current intent from .planning/STATE.md (GSD)
+  --goal-from-git           derive intent from commit subjects since base_ref
+
+Scope, checks and base:
+  --project <dir>           checkout or worktree to judge (default: .)
+  --scope <name>            named scope from .oseer/project.yaml (required when >1 scope)
+  --checks <name>           named check set from .oseer/project.yaml (default: defaults.checks)
+  --base-ref <ref>          diff base override (default: project.yaml base_ref)
+  --risk low|medium|high    risk level (default: medium)
+  --manual-check <text>     record a check already verified by hand (repeatable)
+
+Reviewers, routing and bounds:
+  --reviewers <1..3>        number of independent reviewer stages for this run
+  --use <stage>=<profile>   pin a profile for a stage (still checked for independence)
+  --model <stage>=<model>   override model for a stage
+  --effort <stage>=<level>  override effort for a stage
+  --host <stage>=orca       run that stage via its declared runner: orca profile
+  --max-role-runs <1..50>   call cap for this review
+  --max-cost-usd <0..10000> reported-spend threshold for this review
+
+Mode and output:
+  --gates-only              run preflight + machine gates only; spends nothing, no --writer
+  --dry-run                 preview cast, checks, scope, base_ref and budget; spends nothing
+  --run-id <id>             explicit run id (default: generated judge-...)
+  --save-task <id>          save compiled review contract to .oseer/tasks/<id>.yaml
+  --wait-for-gate <minutes> wait for the human decision (default: return immediately)
+  --no-orca-gate            do not mirror the pending decision to an Orca gate
+  --no-workspace-status     do not project progress to the Orca worktree card
+  --no-decision-page        with --wait-for-gate, wait on the Orca gate only
+  --quiet                   suppress stderr narration; stdout stays one JSON object
+
+Examples:
+  oseer judge --writer claude "Add dark mode toggle"
+  oseer judge --writer claude --from-gsd --reviewers 2
+  oseer judge --writer codex --goal-from-git --base-ref origin/main --dry-run
+  oseer judge --gates-only --checks e2e

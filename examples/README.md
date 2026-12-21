@@ -8,6 +8,8 @@ before assigning a profile. Copying YAML never grants a role or a capability rec
 | Example | Intended use |
 | --- | --- |
 | [demo](demo/README.md) | Current deterministic machine-boundary demonstration; no model or key required. |
+| [judge/project-playwright.yaml](judge/project-playwright.yaml) | Starter `.oseer/project.yaml` wiring Playwright E2E as a standard `machine_gate` for `oseer judge` (ADR 0002). |
+| [evals/option-a-ab](evals/option-a-ab/README.md) | Paired A/B evaluation kit comparing `Orca + GSD/Superpowers + oseer judge` against `oseer do` (HYPOTHESIS.md & ADR 0002). |
 | [pilot](pilot/README.md) | Opt-in bounded external-pilot template; not a global default or live proof. |
 | [API profiles](api/README.md) | Connection-backed text and verified native OpenCode templates, with the legacy offline file labelled separately. |
 | `orca/` | Explicit Orca-channel contracts; read the profile's limits and verify through that channel. |

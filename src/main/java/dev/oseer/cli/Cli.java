@@ -38,6 +38,7 @@ public final class Cli {
                 entry("settings", args -> DashboardCommand.run(args, observation)),
                 entry("roster", ProfileCommands::roster),
                 entry("role", RoleCommands::role),
+                entry("judge", args -> JudgeCli.judge(args, observation)),
                 entry("run", runs::runLoop),
                 entry("do", runs::doIntent),
                 entry("doctor", InspectionCommands::doctor),

@@ -55,6 +55,28 @@ passes — and prints the evidence both runs left behind. See
 [`examples/demo/`](examples/demo/README.md), including a committed
 [sample evidence ledger](examples/demo/sample-evidence) if you would rather read than run.
 
+## Judge mode (`oseer judge`) — Option A stack (ADR 0002)
+
+If another tool already handles worktrees, planning and coding — **Orca** with **GSD**, **BMAD**,
+**Superpowers**, Claude Code, Codex or Grok — use AI Overseer strictly as the **deterministic
+Judge / Gatekeeper** over the finished worktree:
+
+```bash
+oseer judge --gates-only                              # free: scope, contract, build/Playwright checks
+oseer judge --writer claude --from-gsd --dry-run      # preview independent reviewer cast
+oseer judge --writer claude --from-gsd                # machine gates + independent cross-vendor review
+oseer judge --writer codex --goal-from-git --base-ref origin/main
+```
+
+`oseer judge` judges the checkout in place, dispatches no implementer or planner, keeps its
+ephemeral review contract under `.oseer/runs/` (never dirtying `git status`), enforces
+cross-vendor independence against `--writer`, verifies P1/P2 citations against the tree, and
+returns immediately with a durable fingerprint-bound `decision.json` (pass `--wait-for-gate N`
+to block for an answer). See [`docs/JUDGE-WORKFLOW.md`](docs/JUDGE-WORKFLOW.md),
+[`docs/adr/0002-judge-core-freeze.md`](docs/adr/0002-judge-core-freeze.md) (freezing peripheral
+dashboard/batch/planner/CDP-DSL growth pending paired A/B evidence), and the
+[Option A A/B kit](examples/evals/option-a-ab/README.md).
+
 ## The first real run
 
 See the [first-run guide](docs/FIRST-RUN.md) to inspect a project and approve a
@@ -629,6 +651,7 @@ resolver refuses these rather than pretending.
 | Human gate: durable, cross-process-locked decisions | ✅ | ✅ | `accept` / `reject` / `switch` / `retry` |
 | Carrying a rejection or a verdict into the next run | ✅ | ✅ | `--continue` |
 | `oseer do`: Orca worktree isolation, task draft | ✅ | ✅ | Cut from the branch the operator is actually on |
+| `oseer judge`: in-place Judge / Gatekeeper (`--gates-only`, `--writer`, `--from-gsd`, `--goal-from-git`, `--save-task`) | ✅ | ❌ | Suite-covered offline with `StubVendor` (`judge-command`); live verification pending the [Option A A/B series](examples/evals/option-a-ab/README.md) |
 | Greenfield: `--init-repo`, contract with no invented check | ✅ | ✅ | |
 | `oseer land`: commit, push, open a request | ✅ | — | Merges nothing; the forge is never guessed |
 | Orca adapter as a role runner (`runner: orca`) | ✅ | ✅ | Claude Opus 5 appeared in Agent Dashboard, ran a project gate, returned `worker_done`, and was acknowledged and released; see the 2026-09-04 row in [`docs/SMOKE.md`](docs/SMOKE.md) |
@@ -636,8 +659,8 @@ resolver refuses these rather than pretending.
 | Per-vendor tool allowlists | ❌ | ❌ | A profile's args are whatever you wrote — see [`SECURITY.md`](SECURITY.md) |
 | Visual QA pixel-diff and baselines | ❌ | ❌ | The harness asserts; it does not compare images |
 
-Commands: `do`, `setup`, `dashboard`, `profiles`, `init`, `validate`, `gates`, `visual-qa`, `role`, `run`,
-`doctor`, `ledger`, `report`, `status`, `approve`, `land`.
+Commands: `judge`, `do`, `setup`, `dashboard`, `profiles`, `init`, `validate`, `gates`, `visual-qa`, `role`, `run`,
+`doctor`, `ledger`, `report`, `status`, `approve`, `land`, `classify`, `plan-review`.
 
 The live runs were made on Windows against a SvelteKit project, with Orca 1.4.190 and Codex,
 Grok and Claude on the operator's own subscriptions.
@@ -648,6 +671,8 @@ Grok and Claude on the operator's own subscriptions.
 |---|---|
 | [`spec/SPEC.md`](spec/SPEC.md) | The full specification: every file, every command, every invariant |
 | [`docs/adr/0001-layer-split.md`](docs/adr/0001-layer-split.md) | Why Overseer is a policy/evidence engine, Orca is the cockpit, and Conductor stays optional |
+| [`docs/adr/0002-judge-core-freeze.md`](docs/adr/0002-judge-core-freeze.md) | Why peripheral surfaces (dashboard, batch, planner/subtasks, custom CDP DSL) are frozen in favour of the deterministic Judge core |
+| [`docs/JUDGE-WORKFLOW.md`](docs/JUDGE-WORKFLOW.md) | Day-to-day Option A stack: Orca + GSD / BMAD / Superpowers + Playwright machine gates + `oseer judge` |
 | [`docs/HYPOTHESIS.md`](docs/HYPOTHESIS.md) | The deterministic-workflow hypothesis: what counts as evidence, the A/B protocol, the decision rule, Conductor evaluated, and the plugin exit if it fails |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Per-block status, and what each failure is allowed to do |
 | [`docs/WALKTHROUGH.md`](docs/WALKTHROUGH.md) | A guided tour on stub vendors — nothing spent |

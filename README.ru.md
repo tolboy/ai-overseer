@@ -40,6 +40,28 @@ Read-only текстовые роли и проверенные native OpenCode 
 [маршрутизацию Jev](docs/JEV-ROUTING.md) и
 [назначение примеров](examples/README.md).
 
+## Режим арбитра (`oseer judge`) — Вариант А (ADR 0002)
+
+Если worktree, планирование и написание кода уже закрывают внешние инструменты — **Orca** в
+связке с **GSD**, **BMAD**, **Superpowers**, Claude Code, Codex или Grok — используйте AI Overseer
+как узкий **детерминированный Judge / Gatekeeper** поверх готовой ветки:
+
+```text
+oseer judge --gates-only                              # бесплатно: scope, контракт, тесты/Playwright
+oseer judge --writer claude --from-gsd --dry-run      # превью состава независимых ревьюеров
+oseer judge --writer claude --from-gsd                # машинные гейты + независимое кросс-вендорное ревью
+oseer judge --writer codex --goal-from-git --base-ref origin/main
+```
+
+`oseer judge` проверяет текущий worktree на месте, не запускает implementer/planner, держит
+временный контракт внутри `.oseer/runs/` (не засоряя `git status`), принудительно исключает
+вендоров из `--writer`, проверяет цитаты P1/P2 по дереву и сразу возвращает `decision.json`
+(без часового ожидания, если явно не указан `--wait-for-gate`). Периферийные модули
+(Web Dashboard, `oseer batch`, `planner`/`subtasks`, `scripts/visual-qa.mjs`) заморожены по
+[ADR 0002](docs/adr/0002-judge-core-freeze.md) до замера 3–5 парных задач из
+[Option A A/B-пакета](examples/evals/option-a-ab/README.md). Подробнее:
+[`docs/JUDGE-WORKFLOW.md`](docs/JUDGE-WORKFLOW.md).
+
 ## Первый запуск
 
 [Руководство первого запуска](docs/FIRST-RUN.md) показывает, как проверить проект и
@@ -523,8 +545,8 @@ implement → gates → [fix ≤ N] → review → [fix ≤ N]
           → браузер → [fix ≤ N] → visual_qa → [fix ≤ N] → человек
 ```
 
-Команды: `do`, `setup`, `profiles`, `init`, `validate`, `gates`, `visual-qa`, `role`, `run`,
-`doctor`, `ledger`, `report`, `status`, `approve`, `land`.
+Команды: `judge`, `do`, `setup`, `profiles`, `init`, `validate`, `gates`, `visual-qa`, `role`, `run`,
+`doctor`, `ledger`, `report`, `status`, `approve`, `land`, `classify`, `plan-review`.
 
 Прогнано вживую на настоящем проекте (SvelteKit, Orca 1.4.190, Windows) — стенограмма в
 [`docs/LIVE-CYCLE.md`](docs/LIVE-CYCLE.md):
