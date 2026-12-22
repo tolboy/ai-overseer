@@ -40,6 +40,7 @@ public final class ProcessEnvironmentTest implements Suite {
         fixture.environment().put(ONE, VALUE_ONE);
         fixture.environment().put(TWO, VALUE_TWO);
         fixture.environment().put(KEEP, VALUE_KEEP);
+        fixture.environment().put("PWD", scratch.toString());
         Process child = fixture.start();
         if (!child.waitFor(45, TimeUnit.SECONDS)) {
             child.destroyForcibly();
@@ -54,7 +55,8 @@ public final class ProcessEnvironmentTest implements Suite {
                 "union_removes_both", "unrelated_preserved", "normal_environment_preserved",
                 "parent_unchanged", "base_runner_unchanged", "preview_clean", "raw_clean",
                 "vendor_path_clean", "empty_copy_preserves_default", "restored_one",
-                "restored_keep", "restored_other_absent", "union_unchanged_after_restore")) {
+                "restored_keep", "restored_other_absent", "union_unchanged_after_restore",
+                "pwd_names_the_working_directory", "vendor_pwd_names_the_working_directory")) {
             check.eq(assertion.replace('_', ' '), true, report.get(assertion));
         }
         check.that("creating a fixture environment does not change the test JVM",
@@ -67,6 +69,7 @@ public final class ProcessEnvironmentTest implements Suite {
             System.out.println("TWO=" + value(TWO));
             System.out.println("KEEP=" + value(KEEP));
             System.out.println("PATH_PRESENT=" + pathPresent());
+            System.out.println("PWD=" + value("PWD"));
             System.err.println("ERR_ONE=" + value(ONE));
             System.err.println("ERR_TWO=" + value(TWO));
             return;
@@ -121,6 +124,14 @@ public final class ProcessEnvironmentTest implements Suite {
         report.put("union_unchanged_after_restore", unionAfter.ok()
                 && unionAfter.stdout().contains("ONE=<absent>")
                 && unionAfter.stdout().contains("TWO=<absent>"));
+        // The shell's PWD names where Overseer started, not the worktree the child runs in.
+        Path worktree = Files.createDirectory(directory.resolve("worktree"));
+        String expected = "PWD=" + worktree + System.lineSeparator();
+        report.put("pwd_names_the_working_directory",
+                original.run(probe, worktree, Duration.ofSeconds(15)).stdout().contains(expected));
+        report.put("vendor_pwd_names_the_working_directory", original.runVendor(probe, worktree,
+                Duration.ofSeconds(15), ProcessRunner.DEFAULT_CAPTURE_BYTES, null, vendorOut, vendorErr,
+                ProcessRunner.DEFAULT_RAW_BYTES).stdout().contains(expected));
         // Only booleans cross back to the test runner; fixture credentials never enter an
         // assertion failure detail or the outer test's terminal output.
         System.out.print(Json.write(report));

@@ -56,6 +56,10 @@ that exists in code but has never been run live says so.
   `run_id_exists` and leaves the earlier contract alone; `--goal-from-git` without commits is refused
   rather than borrowing the base's last subject; goal text next to another goal source is refused, not
   dropped; a project default of `risk: high` is kept. Suite `judge-command`.
+- A child process is told its own working directory in `PWD`. On Linux and macOS it kept the shell's
+  value, and OpenCode trusts that before its real directory: in an `oseer do` worktree a live
+  implementer was shown the operator's own checkout instead, was refused its worktree as an external
+  directory, and spent every turn without writing a line. Suite `process-env`.
 - `--goal-file` drops a UTF-8 byte order mark (also for `oseer do`), and `oseer gates` adds the
   `.oseer/runs/` git exclusion that every other command adds.
 - Round-3 review follow-ups to #67: an interrupted `oseer batch` worker gives its run the full stop grace and keeps its interrupt; Ctrl-C leaves entries that never started `queued` (the report says `stopped`) and the batch's shutdown hook is removed when it ends; under `cost_cap: strict` a reused verdict and a second opinion skipped at run time no longer keep their bound reserved, which stopped valid continuations as `budget_exhausted`; the preparation summary no longer says review is not required above a review-fix audit. Tests for the preview minimum of review-fix and subtasks, strict-cap review-fix, subtasks and continuation runs, and the preflight refusal of review-fix without a reviewer stage. Suites `batch-runs`, `batch-launcher`, `task loop`, `audit-brief`.
