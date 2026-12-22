@@ -162,6 +162,16 @@ declares its own `max_output_tokens: N` in its YAML, and a profile above the cei
 connection fingerprint; leaving it out keeps the fingerprint every existing stamp was made
 against. Model fallback is disabled. OpenRouter requires supported parameters and disables provider fallback for this first increment. A response with unknown/substituted model identity, tool calls, truncated output or invalid artifact fails.
 
+A gateway can also stop an answer below the limit it was sent. Measured on 2026-12-22 with 20000
+requested: GonkaRouter ended both `zai-org/GLM-5.3-Flash` and `deepseek-ai/DeepSeek-V4-Flash-0731` at
+4096 tokens, and JoinGonka ended GLM at 8192. Both models reason first and that reasoning counts, at
+roughly 10-40 tokens per second. As `runner: api` reviewers of small Java changes most calls ended in
+`role_api_output_truncated` or at the wall clock, which is not a verdict on the code. One finished:
+DeepSeek over JoinGonka with `max_output_tokens: 16384` and `wall_clock_minutes: 15` read a one-method
+change in 7 minutes and 12122 tokens and reported the seeded defect. GLM finished none. Both models
+completed a small task as OpenCode implementers, where a turn is short; there, raise
+`limits.max_requests` above its default of eight for real tasks.
+
 HTTP response size is bounded to 4 MiB and the deadline includes the response body. Errors distinguish authorization, credits/budgets, rate limits, unsupported requests, network/protocol failures and identity mismatches. They stop for operator action unless the operator explicitly permits the bounded role fallback below; they never trigger a code repair.
 
 ### Failure evidence and retries

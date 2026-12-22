@@ -1,6 +1,7 @@
 package dev.oseer.run;
 
 import dev.oseer.config.ConfigLoader;
+import dev.oseer.config.ContractRef;
 import dev.oseer.ledger.Findings;
 
 import java.nio.file.Path;
@@ -29,11 +30,11 @@ public final class NextStep {
     public static Map<String, Object> of(String reason, Map<String, Object> summary, Path root) {
         if (summary == null) summary = Map.of();
         String runId = text(summary.get("run_id"));
-        String taskId = text(summary.get("task_id"));
+        // What a command accepts: the task id, or the contract path of a judge run.
+        String taskId = ContractRef.selector(summary);
         String kind = kindOf(reason, summary);
         List<String> acceptance = acceptanceCommands(summary, root, taskId);
-        String taskFile = taskId.isBlank() ? ".oseer/tasks/<task>.yaml"
-                : ".oseer/tasks/" + taskId + ".yaml";
+        String taskFile = ContractRef.file(summary);
         List<Map<String, Object>> findings = openBlockingFindings(summary);
 
         Map<String, Object> step = new LinkedHashMap<>();
@@ -367,8 +368,10 @@ public final class NextStep {
                     commands.add("oseer validate " + taskId);
                     // A preview reserves the id it runs under, so it takes a generated one
                     // and leaves the named id to the live run.
-                    commands.add("oseer run " + taskId + " --dry-run");
-                    commands.add("oseer run " + taskId + " --run-id " + newId);
+                    // A judge run reads the candidate where it lies; a fresh worktree has none of it.
+                    String at = ContractRef.isJudge(taskId) ? " --in-place" : "";
+                    commands.add("oseer run " + taskId + at + " --dry-run");
+                    commands.add("oseer run " + taskId + at + " --run-id " + newId);
                 }
                 yield List.copyOf(commands);
             }

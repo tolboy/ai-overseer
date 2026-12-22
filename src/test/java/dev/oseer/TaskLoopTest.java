@@ -8575,6 +8575,24 @@ public final class TaskLoopTest implements Suite {
                 board.anyNote("oseer approve wb1 --decision"));
         check.that("and what it cost, because a phone cannot run oseer report",
                 board.anyNote("call(s)"));
+        for (boolean everyCallSilent : new boolean[]{true, false}) {
+            String name = everyCallSilent ? "unpriced-card" : "part-priced-card";
+            Path silent = newProject(sandbox, name);
+            writeProfiles(home, sandbox, name, 1, 1);
+            Board card = new Board();
+            new TaskLoop(new ProcessRunner()).withWorkspace(card)
+                    .withExecutors((profile, processes, git) -> request -> {
+                        var result = dev.oseer.execution.Executors.forProfile(profile, processes, git).execute(request);
+                        if (!everyCallSilent && !"loop-review".equals(profile.name())) return result;
+                        Map<String, Object> details = new java.util.LinkedHashMap<>(result.evidence());
+                        details.remove("cost_usd");
+                        return new dev.oseer.execution.RoleExecutor.Result(result.ok(), result.code(), result.duration(),
+                                result.rawOutput(), result.artifact(), details);
+                    }).run(new ConfigLoader().load(silent, "hello"), UserConfig.load(home), name, false);
+            check.that("a price nobody reported is not shown as $0.0000 (" + name + ")",
+                    !card.anyNote("$0.0000") && card.anyNote(everyCallSilent
+                            ? "call(s) · cost unknown" : " + 1 unpriced"));
+        }
 
         // The loop wraps every executor to defer an API interruption. RoleRunner dispatches
         // through the two-argument execute, so the wrapper must forward the activity sink;

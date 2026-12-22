@@ -89,7 +89,7 @@ final class SafeNextStep {
     }
 
     private static String tokenCeiling(StopFacts facts) {
-        return "raise budgets.max_tokens in .oseer/tasks/" + facts.taskId + ".yaml — "
+        return "raise budgets.max_tokens in " + facts.contractFile + " — "
                 + facts.budgetStop() + " — then: " + facts.carryOn
                 + ". Raising max_role_runs or max_cost_usd would not change where this run stopped"
                 + VERDICTS_KEPT;
@@ -97,8 +97,8 @@ final class SafeNextStep {
 
     private static String elapsedCeiling(StopFacts facts) {
         long used = facts.elapsedSeconds();
-        return "raise budgets.max_elapsed_minutes in .oseer/tasks/" + facts.taskId
-                + ".yaml — " + facts.budgetStop() + " — to more than "
+        return "raise budgets.max_elapsed_minutes in " + facts.contractFile
+                + " — " + facts.budgetStop() + " — to more than "
                 + ((used + 59) / 60 + 1) + " (the chain has used " + used + " s; a "
                 + "call needs at least one whole minute), then: " + facts.carryOn
                 + ". Time a stopped run spends waiting for you is not counted" + VERDICTS_KEPT;
@@ -110,7 +110,7 @@ final class SafeNextStep {
                 : "Note that the ceiling only measures calls whose vendor reported "
                 + "a price: " + facts.unpricedCalls() + " of this run's "
                 + "calls reported none and were not counted against it";
-        return "raise budgets.max_cost_usd in .oseer/tasks/" + facts.taskId + ".yaml — "
+        return "raise budgets.max_cost_usd in " + facts.contractFile + " — "
                 + facts.budgetStop() + " — then: " + facts.carryOn
                 + ". Raising max_role_runs would not change where this run stopped. "
                 + costTreatment + VERDICTS_KEPT;
@@ -125,7 +125,7 @@ final class SafeNextStep {
 
     private static String callCeiling(StopFacts facts) {
         long floor = facts.callFloor();
-        return "raise budgets.max_role_runs in .oseer/tasks/" + facts.taskId + ".yaml"
+        return "raise budgets.max_role_runs in " + facts.contractFile
                 + (floor > 0 ? " to at least " + floor : "") + ", then: " + facts.carryOn
                 + VERDICTS_KEPT;
     }
@@ -323,12 +323,14 @@ final class SafeNextStep {
         private final Map<String, Object> summary;
         private final String runId;
         private final String taskId;
+        private final String contractFile;
         private final String carryOn;
 
         StopFacts(Map<String, Object> summary) {
             this.summary = summary;
             this.runId = String.valueOf(summary.get("run_id"));
-            this.taskId = String.valueOf(summary.get("task_id"));
+            this.taskId = dev.oseer.config.ContractRef.selector(summary);
+            this.contractFile = dev.oseer.config.ContractRef.file(summary);
             this.carryOn = "oseer approve " + runId + " --decision retry --note \"<why>\""
                     + "  then  oseer run " + taskId + " --continue " + runId;
         }

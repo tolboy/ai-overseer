@@ -162,6 +162,23 @@ public final class ProfileVerifierTest implements Suite {
             check.contains("while text outside the block is untouched", labelledText, "status: unverified stays here");
             check.that("and it reads as verified", load(labelled).verified());
 
+            // --- PowerShell's Set-Content writes an LF text and ends it with CRLF -------
+            for (String ending : List.of("last line", "verification line")) {
+                String original = Files.readString(good).replace("\r\n", "\n")
+                        .replaceAll("(?m)^ *verified_on:.*\n", "").stripTrailing();
+                String mixedText = ending.equals("last line") ? original + "\r\n"
+                        : original.replace("\nverification:\n", "\nverification:\r\n") + "\n";
+                Path mixed = good.resolveSibling("mixed-" + ending.charAt(0) + ".yaml");
+                Files.writeString(mixed, mixedText.replaceAll("(?m)^profile:.*$",
+                        "profile: mixed-" + ending.charAt(0)));
+                String before = Files.readString(mixed);
+                check.that("a CRLF on the " + ending + " does not hide the block",
+                        verifier.stamp(mixed, load(mixed), LocalDate.of(2026, 12, 22)).written());
+                check.that("and the profile loads as verified", load(mixed).verified());
+                check.eq("and every other byte stays (" + ending + ")", before,
+                        Files.readString(mixed).replaceAll("(?m)^ *verified_on:.*\n", ""));
+            }
+
             // --- a failing probe is reported, and the caller must not stamp it --------
             Path bad = write(home, "bad", fails(), null);
             ProfileVerifier.Probe failed = verifier.run(load(bad), home, Duration.ofSeconds(60));

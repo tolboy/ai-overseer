@@ -1,5 +1,6 @@
 package dev.oseer.ledger;
 
+import dev.oseer.config.ContractRef;
 import dev.oseer.config.OverseerTree;
 import dev.oseer.config.Profile;
 import dev.oseer.config.Workflow;
@@ -62,7 +63,7 @@ public final class RunReport {
         report.put("dry_run", summary.get("dry_run"));
         report.put("diff_base_commit", summary.get("diff_base_commit"));
         report.put("contract_sha256", summary.get("contract_sha256"));
-        report.put("goal", goalOf(projectRoot, summary.get("task_id")));
+        report.put("goal", goalOf(projectRoot, summary));
         report.put("workflow", summary.get("workflow"));
         report.put("skipped_stages", summary.get("skipped_stages"));
         report.put("candidate_review_passed", summary.get("candidate_review_passed"));
@@ -554,9 +555,9 @@ public final class RunReport {
 
     // --------------------------------------------------------------------------- utility
 
-    private String goalOf(Path projectRoot, Object taskId) {
-        if (!(taskId instanceof String id)) return null;
-        Path file = projectRoot.resolve(".oseer/tasks").resolve(id + ".yaml");
+    private String goalOf(Path projectRoot, Map<String, Object> summary) {
+        if (!(summary.get("task_id") instanceof String)) return null;
+        Path file = projectRoot.resolve(ContractRef.file(summary));
         if (!Files.isRegularFile(file)) return null;
         try {
             Object parsed = Yaml.parse(Files.readString(file, StandardCharsets.UTF_8));

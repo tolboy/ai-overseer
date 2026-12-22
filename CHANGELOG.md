@@ -11,6 +11,24 @@ that exists in code but has never been run live says so.
 
 ### Added
 
+- `oseer judge`: first-class in-place Judge / Gatekeeper entry point for work written outside
+  Overseer (Orca + GSD / BMAD / Superpowers / CLI coding agents). Compiles a validated
+  `mode: review` contract on the fly without requiring a hand-written `.oseer/tasks/*.yaml`,
+  supports `--writer <v1[,v2]>`, `--gates-only`, `--from-gsd` (`.planning/STATE.md`),
+  `--goal-from-git`, `--goal-file`, `--base-ref`, `--scope`, `--checks`, `--reviewers`,
+  `--save-task`, `--dry-run` and `--manual-check`, keeps ephemeral contracts under
+  `.oseer/runs/<run-id>.judge.yaml` (git-excluded), and returns immediately at the human gate
+  unless `--wait-for-gate` is passed. Run live on Linux with a Claude reviewer: a branch with five
+  seeded defects stopped with all five named, its corrected twin reached `ready_for_human` and went
+  through `approve` and `land`. Not run live on Windows. Suite `judge-command`.
+- [ADR 0002](docs/adr/0002-judge-core-freeze.md) and [`AGENTS.md`](AGENTS.md) scope freeze:
+  freezes new features in peripheral surfaces (`dev.oseer.dashboard`, `oseer batch`,
+  `planner`/`subtasks`, `scripts/visual-qa.mjs`) without deleting them, adds the
+  [Judge workflow guide](docs/JUDGE-WORKFLOW.md), the
+  [`oseer-judge` agent skill](tools/agent/skills/oseer-judge/SKILL.md), the
+  [Playwright machine-gate starter](examples/judge/project-playwright.yaml), and the
+  [Option A paired A/B kit](examples/evals/option-a-ab/README.md) to measure `option-a-judge`
+  against `oseer do` per [HYPOTHESIS.md](docs/HYPOTHESIS.md).
 - Planner subtasks are executed: a task's `subtasks:` (from the planner or written by hand, 2-8, `depends_on` a DAG; the budget plan counts each dispatch) run as one implementer dispatch per subtask in dependency order over the same worktree, each briefed with its step, what is done and what is left; gates and reviewers then judge once. The dashboard stage card shows `subtask n/N · id`. Not yet run live. Suites `task loop`, `task-modes`, `planner`. Fixes #27.
 - `mode: review-fix`: review an existing branch, then fix it. The first reviewer stage audits the branch before anybody writes (`<run>--audit-0`, readers avoid `prior_writers`); its findings become the implementer's first brief (`context/fix-0-audit.md`) and the normal chain judges the fix. A clean audit stops as `audit_found_nothing` without dispatching a writer. Requires `prior_writers` and risk of at least medium (a low default is raised); no `subtasks`. The `review_required` stage condition holds for it whatever `review.required_for_risk` says, and preflight refuses it when no reviewer stage would run (a visual_qa stage does not audit). The audit is budgeted as its own call; a continuation does not audit again and does not reserve it. Offered in the dashboard's next-run mode select (with `review`), and the stage card marks the audit. Not yet run live. Suites `task loop`, `task-modes`. Fixes #31.
 - `oseer batch <file.yaml>`: several task runs across projects or worktrees (`runs:` of `task`, `project`, `base_ref`, `in_place`), `parallel: 1..4`, under one shared `max_role_runs` ceiling, with one joined JSON report (also `.oseer/batches/<id>/batch.json`, rewritten as runs start and end; like `.oseer/runs/` it is runtime output, outside the contract snapshot and the read-only fingerprint, and excluded from Git). Each entry is an ordinary `oseer run` subprocess that never waits on the human gate. The ceiling is enforced by admission: a run reserves its task's own `max_role_runs` and returns what it did not spend; a run that does not fit waits, or is skipped as `batch_budget_exhausted`. First slice; the dashboard does not launch batches yet (their runs appear as usual). Suite `batch-runs`. Refs #32.
@@ -29,6 +47,32 @@ that exists in code but has never been run live says so.
   identities and imported Windows vault references remain supported.
 
 ### Fixed
+- The Orca card at the human gate says `cost unknown`, or adds `+ N unpriced`, when a vendor
+  reported no price. It showed `$0.0000`. Suite `task loop`.
+- `oseer profiles --verify` and `oseer roster` edits read a file with mixed line endings, which
+  PowerShell's `Set-Content` produces. One CRLF made the whole file a single line, so a probe that
+  passed was refused with `no_verification_block`. Suite `profile verifier`.
+- Interactive runs on Windows reach the Orca card again. The Orca 1.4.319 CLI needs 1.7-2.3 s per
+  call there, over the one-second detection budget, so a ready desktop was recorded as
+  `runtime_unavailable`. Detection now has 5 s and a card update 6 s. Suite `orca-desktop`.
+- `oseer judge` accepts `--watch`, as `do` and `run` do. The parser refused it, so from a script or an
+  agent shell, where the Orca card projection is skipped, a judge run showed nothing in Orca.
+  Suite `judge-command`.
+- `oseer judge` follow-ups found by an audit before its first release: the commands it prints
+  (`run --continue`, `approve --decision advance`, `land`) resolve the ephemeral
+  `.oseer/runs/<run-id>.judge.yaml` instead of answering "task not found"; that contract is pinned like
+  a task file, so editing its goal or `prior_writers` mid-run is `contract_mutated`; a `--writer` that
+  names nobody is refused as `writer_unknown` instead of excluding nobody; an option is no longer taken
+  as another option's value (`--writer --dry-run "Goal"` started a paid run); a reused `--run-id` is
+  `run_id_exists` and leaves the earlier contract alone; `--goal-from-git` without commits is refused
+  rather than borrowing the base's last subject; goal text next to another goal source is refused, not
+  dropped; a project default of `risk: high` is kept. Suite `judge-command`.
+- A child process is told its own working directory in `PWD`. On Linux and macOS it kept the shell's
+  value, and OpenCode trusts that before its real directory: in an `oseer do` worktree a live
+  implementer was shown the operator's own checkout instead, was refused its worktree as an external
+  directory, and spent every turn without writing a line. Suite `process-env`.
+- `--goal-file` drops a UTF-8 byte order mark (also for `oseer do`), and `oseer gates` adds the
+  `.oseer/runs/` git exclusion that every other command adds.
 - Round-3 review follow-ups to #67: an interrupted `oseer batch` worker gives its run the full stop grace and keeps its interrupt; Ctrl-C leaves entries that never started `queued` (the report says `stopped`) and the batch's shutdown hook is removed when it ends; under `cost_cap: strict` a reused verdict and a second opinion skipped at run time no longer keep their bound reserved, which stopped valid continuations as `budget_exhausted`; the preparation summary no longer says review is not required above a review-fix audit. Tests for the preview minimum of review-fix and subtasks, strict-cap review-fix, subtasks and continuation runs, and the preflight refusal of review-fix without a reviewer stage. Suites `batch-runs`, `batch-launcher`, `task loop`, `audit-brief`.
 - Screenshot counts agree between the run narration and `oseer report` (#39): both count distinct files (`VisualQaRunner.screenshotCount`), the report's `browser passed N screenshot(s)` counts the attempt `passed` describes (`visual.screenshot_count`, `visual.attempts`; with several attempts it adds `last of N attempts; T in all`), and the harness row in the stage table is named `browser` instead of a second `visual_qa`. The root cause is fixed too: two scenarios at the same viewport wrote the same file names, so the later silently replaced the earlier evidence; a second scenario at a viewport now writes `1280x720-2.png` and so on (the first keeps its old name). Suites `screenshot-count`, `visual qa`. Fixes #39.
 - The browser stage no longer races a cold dev server. A started server must answer twice in a row (status below 500) within 45 s, polled every 300 ms; a timeout stops the stage as `visual_qa_unavailable` with `reason: server_not_ready`, a `readiness` row (waited, probes, last answer such as `connection refused` or `HTTP 503`, bound) and a message saying the server never became ready, with the tail of its log. The adapter then lets each freshly navigated page settle before its first screenshot and step 1: document complete, no request in flight for 0.5 s (event streams and WebSockets not counted), and step 1's element visible, all under one `--ready-seconds` bound (15 s, budgeted per scenario). A page that never settles still runs step 1, which fails as before and says how long the page was given; each scenario records `settle`. Suites `server-readiness`, `visual qa` (a fake server that binds late and renders its control late; the browser half runs where Chrome or Edge is installed). Fixes #38.

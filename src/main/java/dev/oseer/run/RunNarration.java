@@ -233,8 +233,7 @@ final class RunNarration {
         workspace.state(Workspace.State.WAITING_FOR_HUMAN);
         StringBuilder note = new StringBuilder(
                 "human_gate".equals(nextAction) ? "ready for you" : "stopped: " + reason);
-        note.append(" · ").append(budget.runs()).append(" call(s) · ")
-                .append(Progress.money(budget.spent()));
+        note.append(" · ").append(budget.runs()).append(" call(s) · ").append(cardCost(budget));
         if (options instanceof List<?> list && !list.isEmpty()) {
             note.append(" · oseer approve ").append(runId).append(" --decision ")
                     .append(list.stream().map(String::valueOf)
@@ -243,6 +242,14 @@ final class RunNarration {
         if (gate != null) note.append(" · or orca gate ").append(gate);
         workspace.note(note.toString());
         revealVisualEvidence(workspace, root, runId, summary);
+    }
+
+    /** The card has no room for a second line, so an unreported price is named in the figure. */
+    private static String cardCost(RunBudget budget) {
+        if (budget.unpriced() == 0) return Progress.money(budget.spent());
+        return budget.spent() > 0
+                ? Progress.money(budget.spent()) + " + " + budget.unpriced() + " unpriced"
+                : "cost unknown";
     }
 
     /**

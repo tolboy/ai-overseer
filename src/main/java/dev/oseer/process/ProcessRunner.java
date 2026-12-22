@@ -304,6 +304,12 @@ public final class ProcessRunner {
         long started = System.nanoTime();
         ProcessBuilder builder = new ProcessBuilder(command).directory(workingDirectory.toFile());
         removeEnvironment(builder.environment());
+        // A shell exports PWD and Java hands it on unchanged, naming the directory Overseer was
+        // started in. OpenCode believes it before its real working directory, so an implementer
+        // in an isolated worktree was shown the operator's own checkout and refused its own files.
+        if (builder.environment().containsKey("PWD")) {
+            builder.environment().put("PWD", workingDirectory.toAbsolutePath().normalize().toString());
+        }
         applyEnvironment(builder.environment());
         if (vendor) WorktreeLease.startingVendor();
         Process process;

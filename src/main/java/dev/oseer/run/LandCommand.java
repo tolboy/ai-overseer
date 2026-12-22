@@ -177,7 +177,8 @@ public final class LandCommand {
         if (branch == null) {
             return refuse("detached_head", root, "HEAD is detached, so there is no branch to push");
         }
-        ProjectConfig.Land land = new ConfigLoader().load(root, String.valueOf(report.get("task_id")))
+        ProjectConfig.Land land = new ConfigLoader().load(root,
+                        dev.oseer.config.ContractRef.selector(root, options.runId(), String.valueOf(report.get("task_id"))))
                 .project().land();
 
         String remote = options.remote() != null ? options.remote() : land.remote();

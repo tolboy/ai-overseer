@@ -25,7 +25,8 @@ import java.util.TreeMap;
  * flight** — a run cannot rewrite the terms it is judged by.
  *
  * `.oseer/runs` is excluded, and only that: it is the evidence Overseer itself is writing
- * while the run proceeds, so including it would make every check fail against itself.
+ * while the run proceeds, so including it would make every check fail against itself. The one
+ * file kept from it is the contract `oseer judge` compiled there for the run being pinned.
  *
  * Because that invariant is enforced first, everything else in `.oseer` is provably
  * unchanged by the time blast radius is measured. That is what lets those paths sit outside
@@ -53,6 +54,19 @@ public final class OverseerTree {
 
     /** Pin both hashes and byte-exact recovery copies before a writer can change the tree. */
     public static Map<String, String> snapshot(Path projectRoot, String runId) throws IOException {
+        return snapshot(projectRoot, runId, null);
+    }
+
+    /**
+     * As above, with the selected contract pinned even when it lives beside the evidence.
+     *
+     * `oseer judge` compiles its contract to `.oseer/runs/<run-id>.judge.yaml`. Left out with
+     * the rest of the evidence, its goal and `prior_writers` were in no hash at all: a role
+     * could rewrite them mid-run unnoticed, and a retry on an edited contract kept verdicts
+     * reached under the old one.
+     */
+    public static Map<String, String> snapshot(Path projectRoot, String runId, Path selected)
+            throws IOException {
         Path root = projectRoot.toAbsolutePath().normalize();
         Path oseer = root.resolve(DIRECTORY);
         Map<String, String> files = new TreeMap<>();
@@ -60,7 +74,8 @@ public final class OverseerTree {
         try (var paths = Files.walk(oseer)) {
             for (Path file : paths.filter(Files::isRegularFile).toList()) {
                 String relative = relative(root, file);
-                if (isEvidence(relative)) continue;
+                if (isEvidence(relative) && !(ContractRef.isJudge(relative)
+                        && relative.equals(ContractRef.relative(root, selected)))) continue;
                 byte[] bytes = Files.readAllBytes(file);
                 if (runId != null) {
                     Path copy = root.resolve(EVIDENCE).resolve(runId).resolve("contract").resolve(relative);
@@ -90,7 +105,9 @@ public final class OverseerTree {
      */
     public static List<String> changedSince(Path projectRoot, Map<String, String> pinned)
             throws IOException {
-        Map<String, String> now = snapshot(projectRoot);
+        Path judged = pinned.keySet().stream().filter(ContractRef::isJudge).findFirst()
+                .map(projectRoot::resolve).orElse(null);
+        Map<String, String> now = snapshot(projectRoot, null, judged);
         Set<String> everything = new LinkedHashSet<>(pinned.keySet());
         everything.addAll(now.keySet());
         List<String> changed = new ArrayList<>();

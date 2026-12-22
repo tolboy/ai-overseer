@@ -1,0 +1,36 @@
+{
+  "experiments": [
+    {
+      "id": "option-a-vs-do",
+      "variants": ["option-a-judge", "oseer-do"]
+    }
+  ],
+  "rows": [
+    {
+      "label": "option-a-judge-v1",
+      "experiment_id": "option-a-vs-do",
+      "task_pair_id": "pair-01",
+      "variant": "option-a-judge",
+      "repeat": 1,
+      "base_commit": "replace-with-base-commit-sha",
+      "task_kind": "feature",
+      "risk": "medium",
+      "completed": false,
+      "operator_minutes": null,
+      "elapsed_minutes": null,
+      "cost_usd": null,
+      "calls": null,
+      "note": "Arm A: Orca + GSD/Superpowers implementation + oseer judge --writer <vendor>. Include coding agent + judge calls/cost; leave unknown as null."
+    }
+  ],
+  "runs": [
+    {
+      "run_id": "replace-with-oseer-do-run-id",
+      "experiment_id": "option-a-vs-do",
+      "task_pair_id": "pair-01",
+      "variant": "oseer-do",
+      "repeat": 1,
+      "operator_minutes": null
+    }
+  ]
+}

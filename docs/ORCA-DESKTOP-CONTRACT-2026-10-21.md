@@ -16,11 +16,12 @@ The follow-up [direct activity projection](ORCA-LIVE-ACTIVITY-2026-10-21.md) add
 bounded live metadata from the existing CLI spool. Native card comments still
 render as Workspace notes, so this does not satisfy the requested live overview.
 
-Detection has one-second RPC budgets, including Windows executable discovery.
+Detection has five-second RPC budgets, including Windows executable discovery (one
+second until 2026-12-22, when the 1.4.319 CLI was measured at 1.7-2.3 s per call).
 Only an interactive local invocation may attempt `orca open`, once, with a
 three-second command budget. There is no startup retry loop. The first failed
 card update disables further projection calls for that observer instance; card
-mutations now have a two-second budget. The failure is reported on stderr and saved
+mutations now have a six-second budget. The failure is reported on stderr and saved
 locally. These are child-command budgets,
 not a real-time guarantee for OS process creation or filesystem calls.
 

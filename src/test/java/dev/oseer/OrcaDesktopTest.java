@@ -45,7 +45,19 @@ public final class OrcaDesktopTest implements Suite {
         check.eq("the receipt is scoped to its run", "oseer:first", receipt.get("owner"));
         check.eq("requested state does not claim confirmed delivery", "waiting_for_human", receipt.get("last_requested_state"));
         check.eq("one operator explanation for the limitation", 1, warnings.size());
-        check.that("all RPC budgets are bounded", ready.timeouts.stream().allMatch(t -> t.compareTo(Duration.ofSeconds(3)) <= 0));
+        check.that("all RPC budgets are bounded", ready.timeouts.stream().allMatch(t -> t.compareTo(Duration.ofSeconds(6)) <= 0));
+
+        // Measured on Windows 11 with Orca 1.4.319: `status`, `worktree current` and
+        // `worktree set` each took 1.7-2.3 s against a ready runtime.
+        Fake slow = new Fake(root);
+        slow.latency = Duration.ofMillis(2300);
+        var slowBoard = OrcaDesktop.attach(slow.client(), root, interactive, text -> {});
+        slowBoard.watch(root, "slow-cli");
+        slowBoard.note("a slow CLI still reaches the card");
+        check.eq("a CLI that needs seconds to answer is not an unavailable desktop",
+                "workspace_card", receipt(root, "slow-cli").get("projection"));
+        check.that("its card is written", slow.calls.stream().anyMatch(a -> a.contains("--comment")));
+
         board.watch(root.resolve("ignored"), "second");
         check.that("a heartbeat/watch repeat cannot create another resource", !Files.exists(root.resolve(".oseer/runs/second")));
         check.that("direct activity is never turned into a worker or fake settlement", ready.calls.stream().noneMatch(
@@ -259,10 +271,14 @@ public final class OrcaDesktopTest implements Suite {
         boolean running = true;
         boolean failOpen;
         boolean failProjection;
+        Duration latency = Duration.ZERO;
         Fake(Path root) { this.root = root; }
         OrcaClient client() { return new OrcaClient((cwd, timeout, args) -> {
             calls.add(args);
             timeouts.add(timeout);
+            if (timeout.compareTo(latency) < 0) {
+                return new OrcaClient.Rpc(false, -1, true, timeout.toMillis(), Map.of(), Map.of(), "", "");
+            }
             Map<String, Object> result;
             if (args.equals(List.of("status"))) {
                 result = Map.of("app", Map.of("running", running), "runtime", Map.of(

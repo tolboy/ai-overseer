@@ -1,0 +1,45 @@
+# Example `.oseer/project.yaml` using Playwright as a standard machine gate (ADR 0002).
+#
+# Copy into `<project>/.oseer/project.yaml`, replace the project name, scopes and commands
+# with your repository's real commands, and verify with:
+#   oseer judge --gates-only --dry-run
+#   oseer judge --gates-only --checks e2e
+#
+# No custom `scripts/visual-qa.mjs` scenarios are required: Playwright runs as a regular
+# deterministic check command, and Overseer enforces exit code, timeout, blast radius and
+# `.oseer/` contract integrity around it.
+
+version: 1
+project: "example-web-app"
+base_ref: "origin/main"
+
+checks:
+  # Fast unit/type/build checks used as the baseline floor and default gate.
+  fast:
+    - "npm run check"
+    - "npm run test:unit"
+  # Playwright end-to-end assertions run headlessly in CI-friendly line mode.
+  e2e:
+    - "npm run check"
+    - "npx playwright test --reporter=line"
+  # Full release gate before human sign-off on high-risk UI or checkout changes.
+  full:
+    - "npm run check"
+    - "npm run test:unit"
+    - "npm run build"
+    - "npx playwright test --reporter=line"
+
+scopes:
+  code: ["src", "tests", "e2e"]
+  docs: ["docs", "README.md"]
+  all: ["<repository>"]
+
+setup:
+  - "npm ci"
+
+defaults:
+  checks: fast
+  baseline_checks: fast
+  risk: medium
+  max_fix_attempts: 1
+  timeout_minutes: 20

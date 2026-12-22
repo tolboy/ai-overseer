@@ -109,6 +109,7 @@ public final class ProjectCommands {
         String runId = option(args, "--run-id", defaultRunId());
         ConfigLoader.Loaded loaded = new ConfigLoader().load(Path.of("."), task);
         UserConfig user = UserConfig.load();
+        dev.oseer.git.RunsExclusion.ensure(loaded.root());
         GateRunner.Outcome outcome;
         // The gate changes file modes while it runs: it owns the checkout like any run does.
         try (var lease = dev.oseer.execution.WorktreeLease.acquire(loaded.root(), runId)) {
