@@ -126,7 +126,9 @@ public final class ContinuationCommand {
         // A preparation stop's `proceed` is the explicit "run writers on this contract".
         // `replan` re-runs preparation; plain failure continuation must not be used for it.
         String prepareMode = replan ? "always" : "off";
-        String command = "oseer run " + resolved.taskId() + " --run-id " + nextId
+        // A judge run's contract sits beside its evidence, where its task id does not find it.
+        String contract = dev.oseer.config.ContractRef.selector(root, resolved.runId(), resolved.taskId());
+        String command = "oseer run " + contract + " --run-id " + nextId
                 + " --continue " + resolved.runId() + " --prepare " + prepareMode;
         Map<String, Object> report = new LinkedHashMap<>();
         report.put("run_id", nextId);
@@ -165,7 +167,7 @@ public final class ContinuationCommand {
             // A preparation stop records what was asked: plan only, limits, reviewers, models.
             intent = resolved.kind() == HumanDecision.Kind.PREPARATION ? PlanIntent.recorded(root, resolved.runId()) : null;
             if (replan) draftForReplan(root, resolved, intent);
-            loaded = new ConfigLoader().load(root, resolved.taskId());
+            loaded = new ConfigLoader().load(root, contract);
             user = RunCommand.reviewers(env.user(), args, root, resolved.runId());
             carried = continuation(root, resolved.runId());
             chosen = (intent == null ? RunOverride.NONE : intent.override()).merged(RunOverride.fromArgs(args));

@@ -651,7 +651,7 @@ resolver refuses these rather than pretending.
 | Human gate: durable, cross-process-locked decisions | ✅ | ✅ | `accept` / `reject` / `switch` / `retry` |
 | Carrying a rejection or a verdict into the next run | ✅ | ✅ | `--continue` |
 | `oseer do`: Orca worktree isolation, task draft | ✅ | ✅ | Cut from the branch the operator is actually on |
-| `oseer judge`: in-place Judge / Gatekeeper (`--gates-only`, `--writer`, `--from-gsd`, `--goal-from-git`, `--save-task`) | ✅ | ❌ | Suite-covered offline with `StubVendor` (`judge-command`); live verification pending the [Option A A/B series](examples/evals/option-a-ab/README.md) |
+| `oseer judge`: in-place Judge / Gatekeeper (`--gates-only`, `--writer`, `--from-gsd`, `--goal-from-git`, `--save-task`) | ✅ | ✅ | Linux, Claude as reviewer: five seeded defects of five reported, the corrected twin accepted and landed. Not run live on Windows; whether it pays is what the [Option A A/B series](examples/evals/option-a-ab/README.md) measures |
 | Greenfield: `--init-repo`, contract with no invented check | ✅ | ✅ | |
 | `oseer land`: commit, push, open a request | ✅ | — | Merges nothing; the forge is never guessed |
 | Orca adapter as a role runner (`runner: orca`) | ✅ | ✅ | Claude Opus 5 appeared in Agent Dashboard, ran a project gate, returned `worker_done`, and was acknowledged and released; see the 2026-09-04 row in [`docs/SMOKE.md`](docs/SMOKE.md) |

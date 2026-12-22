@@ -142,7 +142,7 @@ public final class GateRunner {
         GitRepository git = new GitRepository(loaded.root(), processes);
         // A standalone gate also pins recovery copies when no run snapshot was supplied.
         Map<String, String> config = pinnedConfig != null ? pinnedConfig
-                : OverseerTree.snapshot(loaded.root(), runId);
+                : OverseerTree.snapshot(loaded.root(), runId, loaded.taskFile());
         String contractHash = OverseerTree.digest(config);
         String mergeBase;
         try {

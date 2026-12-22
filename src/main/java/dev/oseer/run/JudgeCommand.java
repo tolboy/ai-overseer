@@ -1,6 +1,9 @@
 package dev.oseer.run;
 
 import dev.oseer.config.ConfigLoader;
+import dev.oseer.config.ContractRef;
+import dev.oseer.config.ModelDeveloper;
+import dev.oseer.config.Profile;
 import dev.oseer.config.ProjectConfig;
 import dev.oseer.config.RepoPath;
 import dev.oseer.config.RunOverride;
@@ -55,6 +58,9 @@ public final class JudgeCommand {
             "--gates-only", "--from-gsd", "--goal-from-git", "--dry-run",
             "--quiet", "--no-orca-gate", "--no-workspace-status", "--no-decision-page");
 
+    private static final List<String> KNOWN_WRITERS = List.of("human", "claude", "codex", "google", "grok",
+            "deepseek", "glm", "minimax", "qwen", "llama", "mistral");
+
     @FunctionalInterface
     public interface LoopFactory {
         TaskLoop create(ProcessRunner processes, Progress progress, Workspace workspace,
@@ -105,9 +111,10 @@ public final class JudgeCommand {
             if (maxCostUsd != null && (!Double.isFinite(maxCostUsd) || maxCostUsd < 0 || maxCostUsd > 10000)) {
                 throw new IllegalArgumentException("--max-cost-usd must be 0..10000");
             }
-            int explicitSources = (goalFile != null ? 1 : 0) + (fromGsd ? 1 : 0) + (goalFromGit ? 1 : 0);
+            int explicitSources = (goal != null ? 1 : 0) + (goalFile != null ? 1 : 0) + (fromGsd ? 1 : 0) + (goalFromGit ? 1 : 0);
             if (explicitSources > 1) {
-                throw new IllegalArgumentException("choose at most one of --goal-file, --from-gsd and --goal-from-git");
+                throw new IllegalArgumentException("choose at most one of goal text, --goal-file, "
+                        + "--from-gsd and --goal-from-git");
             }
             if (gatesOnly && saveTaskId != null) {
                 throw new IllegalArgumentException("--save-task cannot be combined with --gates-only");
@@ -244,6 +251,11 @@ public final class JudgeCommand {
                     throw new IllegalArgumentException(arg + " requires a value");
                 }
                 String value = args[++index];
+                // `--writer --dry-run` used to name a vendor "--dry-run" and start a paid run.
+                if (VALUE_FLAGS.contains(value) || SWITCH_FLAGS.contains(value)) {
+                    throw new IllegalArgumentException(arg + " requires a value, but the next argument is the option "
+                            + value);
+                }
                 switch (arg) {
                     case "--project" -> project = value;
                     case "--writer", "--prior-writer" -> addWriters(writers, value);
@@ -267,6 +279,10 @@ public final class JudgeCommand {
             positional.add(arg);
         }
 
+        if (goalFlag != null && !positional.isEmpty()) {
+            throw new IllegalArgumentException("the goal was given twice: --goal \"" + goalFlag
+                    + "\" and the text \"" + String.join(" ", positional) + "\"; quote the whole goal once");
+        }
         String goal = goalFlag != null ? goalFlag.strip()
                 : positional.isEmpty() ? null : String.join(" ", positional).strip();
         if (goal != null && goal.isBlank()) goal = null;
@@ -371,6 +387,19 @@ public final class JudgeCommand {
                             + "pass --gates-only to run mechanical gates without an AI reviewer");
         }
 
+        List<String> writers = new ArrayList<>();
+        for (String named : options.gatesOnly() ? List.<String>of() : options.writers()) {
+            String developer = writerDeveloper(named, user);
+            if (developer == null) {
+                return fail("writer_unknown", root, runId,
+                        "--writer " + named + " names no model developer Overseer can compare a reviewer with, "
+                                + "so a reviewer from that same vendor would be called independent. Use one of "
+                                + new TreeSet<>(KNOWN_WRITERS) + ", a model id such as glm-5 or claude-opus-5, "
+                                + "or the vendor of a configured profile");
+            }
+            if (!writers.contains(developer)) writers.add(developer);
+        }
+
         String effectiveBaseRef = options.baseRef() != null ? options.baseRef() : project.baseRef();
         ResolvedGoal goal;
         try {
@@ -380,15 +409,22 @@ public final class JudgeCommand {
         }
 
         String risk = options.risk() != null ? options.risk()
-                : options.gatesOnly() ? project.defaultRisk() : "medium";
+                : options.gatesOnly() || "high".equals(project.defaultRisk()) ? project.defaultRisk() : "medium";
         String taskId = options.saveTaskId() != null ? options.saveTaskId() : judgeTaskId(goal.text(), options.gatesOnly());
         String yaml = buildContractYaml(taskId, goal.text(), risk, scope, checks,
-                options.baseRef(), options.writers(), options.gatesOnly(),
+                options.baseRef(), writers, options.gatesOnly(),
                 options.maxRoleRuns(), options.maxCostUsd(), options.manualVerification());
 
         Path contractFile = options.saveTaskId() != null
                 ? root.resolve(".oseer/tasks").resolve(taskId + ".yaml")
-                : root.resolve(".oseer/runs").resolve(runId + ".judge.yaml");
+                : ContractRef.judgeFile(root, runId);
+        // Before the contract is written: a reused id would replace the terms an earlier run's
+        // verdicts were reached under. The ledger's own reservation still decides a race.
+        if (!options.gatesOnly() && (Files.exists(ContractRef.judgeFile(root, runId))
+                || Files.exists(root.resolve(".oseer/runs").resolve(runId)))) {
+            return fail("run_id_exists", root, runId,
+                    "run " + runId + " already has evidence here; choose another --run-id");
+        }
 
         TaskSpec spec = TaskSpec.parse(yaml, contractFile.toString());
         TaskSpec.ResolvedTask resolved = spec.resolve(project, contractFile.toString());
@@ -436,7 +472,18 @@ public final class JudgeCommand {
                 readiness,
                 watch && !options.dryRun() ? narrationPath : null);
 
-        TaskLoop.Outcome outcome = loop.run(loaded, user, runId, options.dryRun());
+        TaskLoop.Outcome outcome;
+        try {
+            outcome = loop.run(loaded, user, runId, options.dryRun());
+        } catch (Exception refused) {
+            // Refused before the run existed (another run holds this worktree): no record to
+            // explain the contract, and the id stays free for the retry.
+            if (writtenContract != null && options.saveTaskId() == null
+                    && !Files.exists(root.resolve(".oseer/runs").resolve(runId).resolve("task-run.json"))) {
+                Files.deleteIfExists(writtenContract);
+            }
+            throw refused;
+        }
         Map<String, Object> summary = outcome.summaryReport();
         Map<String, Object> report = new LinkedHashMap<>();
         report.put("ok", outcome.ok());
@@ -450,7 +497,7 @@ public final class JudgeCommand {
         report.put("isolated", false);
         report.put("scope", scope);
         report.put("base_ref", effectiveBaseRef);
-        report.put("prior_writers", options.writers());
+        report.put("prior_writers", writers);
         report.put("goal_source", goal.source());
         if (goal.reference() != null) report.put("goal_ref", goal.reference());
         if (writtenContract != null) {
@@ -497,6 +544,8 @@ public final class JudgeCommand {
             return new Outcome(true, "dry_run", root, runId, null, report, report);
         }
 
+        // Only a reserved run did this, so gates alone left `?? .oseer/runs/` in git status.
+        RunsExclusion.ensure(root);
         GateRunner.Outcome gate;
         try (var lease = WorktreeLease.acquire(root, runId)) {
             gate = new GateRunner(processes).withHome(user.home()).run(loaded, runId);
@@ -527,7 +576,7 @@ public final class JudgeCommand {
             if (!path.isAbsolute()) path = options.project().resolve(path).normalize();
             String text;
             try {
-                text = Files.readString(path, StandardCharsets.UTF_8).strip();
+                text = DoArguments.withoutBom(Files.readString(path, StandardCharsets.UTF_8)).strip();
             } catch (IOException unreadable) {
                 throw new GoalResolutionException("goal_file_unreadable",
                         "--goal-file " + options.goalFile() + " could not be read: " + unreadable.getMessage());
@@ -568,10 +617,11 @@ public final class JudgeCommand {
                     "--from-gsd expected .planning/STATE.md under " + root
                             + ", but it does not exist; pass an explicit goal or --goal-from-git");
         }
-        String stateText = Files.readString(state, StandardCharsets.UTF_8).strip();
+        String stateText = withoutFrontMatter(
+                DoArguments.withoutBom(Files.readString(state, StandardCharsets.UTF_8)).strip());
         if (stateText.isEmpty()) {
             throw new GoalResolutionException("gsd_state_missing",
-                    ".planning/STATE.md is empty; write current phase state or pass an explicit goal");
+                    ".planning/STATE.md says nothing outside its metadata; write current phase state or pass an explicit goal");
         }
         String summary = compactMarkdown(stateText, MAX_DERIVED_GOAL_CHARS);
         if (summary.isEmpty()) {
@@ -593,23 +643,50 @@ public final class JudgeCommand {
                             + unresolvable.getMessage());
         }
         ProcessRunner.Result range = processes.run(
-                List.of("git", "log", "--format=%s", "-n", "10", mergeBase + "..HEAD"),
+                List.of("git", "log", "--reverse", "--no-merges", "--format=%s", mergeBase + "..HEAD"),
                 root, Duration.ofSeconds(15), ProcessRunner.DEFAULT_CAPTURE_BYTES, null);
         String subjects = range.ok() ? cleanLines(range.stdout()) : "";
         String reference = mergeBase + "..HEAD";
         if (subjects.isEmpty()) {
-            ProcessRunner.Result head = processes.run(
-                    List.of("git", "log", "-1", "--format=%s"),
-                    root, Duration.ofSeconds(15), ProcessRunner.DEFAULT_CAPTURE_BYTES, null);
-            subjects = head.ok() ? cleanLines(head.stdout()) : "";
-            reference = "HEAD";
-        }
-        if (subjects.isEmpty()) {
+            // HEAD here is the base's own last commit. Handing its subject over told the
+            // reviewer that uncommitted work was meant to do something unrelated.
             throw new GoalResolutionException("git_goal_unavailable",
-                    "--goal-from-git found no commit subjects against " + baseRef + "; pass an explicit goal");
+                    "--goal-from-git found no commits since " + baseRef + " to describe this change"
+                            + (range.ok() ? "" : " (git log failed)")
+                            + "; commit the work first or pass an explicit goal");
         }
         return new ResolvedGoal("Branch commits (" + reference + "): " + clip(subjects, MAX_DERIVED_GOAL_CHARS),
                 "git", reference);
+    }
+
+    /** GSD opens STATE.md with a YAML metadata block; counters are not intent. */
+    static String withoutFrontMatter(String text) {
+        List<String> lines = text.lines().toList();
+        if (lines.isEmpty() || !lines.get(0).strip().equals("---")) return text;
+        for (int index = 1; index < lines.size(); index++) {
+            if (lines.get(index).strip().equals("---")) {
+                return String.join("\n", lines.subList(index + 1, lines.size())).strip();
+            }
+        }
+        return text;
+    }
+
+    /**
+     * The developer {@code named} stands for, or null when it stands for none. Independence is a
+     * comparison of vendor names, so a typo or an unlisted alias ({@code glm}, {@code gpt})
+     * matched no reviewer and excluded nobody.
+     */
+    static String writerDeveloper(String named, UserConfig user) {
+        if (ModelDeveloper.known(named) != null) return named;
+        if (named.equals("human")) return named;
+        if (named.equals("gpt")) return "openai";
+        String developer = ModelDeveloper.of(named);
+        if (developer != null) return developer;
+        if (ModelDeveloper.isUnprovenDeveloper(named)) return null;
+        for (Profile profile : user.profiles().values()) {
+            if (named.equalsIgnoreCase(profile.independenceVendor())) return named;
+        }
+        return null;
     }
 
     static String compactMarkdown(String text, int maxChars) {

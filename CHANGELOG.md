@@ -18,7 +18,9 @@ that exists in code but has never been run live says so.
   `--goal-from-git`, `--goal-file`, `--base-ref`, `--scope`, `--checks`, `--reviewers`,
   `--save-task`, `--dry-run` and `--manual-check`, keeps ephemeral contracts under
   `.oseer/runs/<run-id>.judge.yaml` (git-excluded), and returns immediately at the human gate
-  unless `--wait-for-gate` is passed. Not yet run live. Suite `judge-command`.
+  unless `--wait-for-gate` is passed. Run live on Linux with a Claude reviewer: a branch with five
+  seeded defects stopped with all five named, its corrected twin reached `ready_for_human` and went
+  through `approve` and `land`. Not run live on Windows. Suite `judge-command`.
 - [ADR 0002](docs/adr/0002-judge-core-freeze.md) and [`AGENTS.md`](AGENTS.md) scope freeze:
   freezes new features in peripheral surfaces (`dev.oseer.dashboard`, `oseer batch`,
   `planner`/`subtasks`, `scripts/visual-qa.mjs`) without deleting them, adds the
@@ -45,6 +47,17 @@ that exists in code but has never been run live says so.
   identities and imported Windows vault references remain supported.
 
 ### Fixed
+- `oseer judge` follow-ups found by an audit before its first release: the commands it prints
+  (`run --continue`, `approve --decision advance`, `land`) resolve the ephemeral
+  `.oseer/runs/<run-id>.judge.yaml` instead of answering "task not found"; that contract is pinned like
+  a task file, so editing its goal or `prior_writers` mid-run is `contract_mutated`; a `--writer` that
+  names nobody is refused as `writer_unknown` instead of excluding nobody; an option is no longer taken
+  as another option's value (`--writer --dry-run "Goal"` started a paid run); a reused `--run-id` is
+  `run_id_exists` and leaves the earlier contract alone; `--goal-from-git` without commits is refused
+  rather than borrowing the base's last subject; goal text next to another goal source is refused, not
+  dropped; a project default of `risk: high` is kept. Suite `judge-command`.
+- `--goal-file` drops a UTF-8 byte order mark (also for `oseer do`), and `oseer gates` adds the
+  `.oseer/runs/` git exclusion that every other command adds.
 - Round-3 review follow-ups to #67: an interrupted `oseer batch` worker gives its run the full stop grace and keeps its interrupt; Ctrl-C leaves entries that never started `queued` (the report says `stopped`) and the batch's shutdown hook is removed when it ends; under `cost_cap: strict` a reused verdict and a second opinion skipped at run time no longer keep their bound reserved, which stopped valid continuations as `budget_exhausted`; the preparation summary no longer says review is not required above a review-fix audit. Tests for the preview minimum of review-fix and subtasks, strict-cap review-fix, subtasks and continuation runs, and the preflight refusal of review-fix without a reviewer stage. Suites `batch-runs`, `batch-launcher`, `task loop`, `audit-brief`.
 - Screenshot counts agree between the run narration and `oseer report` (#39): both count distinct files (`VisualQaRunner.screenshotCount`), the report's `browser passed N screenshot(s)` counts the attempt `passed` describes (`visual.screenshot_count`, `visual.attempts`; with several attempts it adds `last of N attempts; T in all`), and the harness row in the stage table is named `browser` instead of a second `visual_qa`. The root cause is fixed too: two scenarios at the same viewport wrote the same file names, so the later silently replaced the earlier evidence; a second scenario at a viewport now writes `1280x720-2.png` and so on (the first keeps its old name). Suites `screenshot-count`, `visual qa`. Fixes #39.
 - The browser stage no longer races a cold dev server. A started server must answer twice in a row (status below 500) within 45 s, polled every 300 ms; a timeout stops the stage as `visual_qa_unavailable` with `reason: server_not_ready`, a `readiness` row (waited, probes, last answer such as `connection refused` or `HTTP 503`, bound) and a message saying the server never became ready, with the tail of its log. The adapter then lets each freshly navigated page settle before its first screenshot and step 1: document complete, no request in flight for 0.5 s (event streams and WebSockets not counted), and step 1's element visible, all under one `--ready-seconds` bound (15 s, budgeted per scenario). A page that never settles still runs step 1, which fails as before and says how long the page was given; each scenario records `settle`. Suites `server-readiness`, `visual qa` (a fake server that binds late and renders its control late; the browser half runs where Chrome or Edge is installed). Fixes #38.

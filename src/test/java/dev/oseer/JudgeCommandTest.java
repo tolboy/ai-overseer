@@ -41,6 +41,8 @@ public final class JudgeCommandTest implements Suite {
             gatesOnlyChecks(check, sandbox, home);
             fullReviewWithStubVendorChecks(check, sandbox, home);
             saveTaskAndGitGoalChecks(check, sandbox, home);
+            continuationChecks(check, sandbox, home);
+            goalAndWriterGuardChecks(check, sandbox, home);
         } finally {
             deleteTree(sandbox);
         }
@@ -96,6 +98,16 @@ public final class JudgeCommandTest implements Suite {
         check.rejects("conflicting goal sources are refused",
                 "choose at most one of",
                 () -> JudgeCommand.parse(new String[] {"judge", "--writer", "claude", "--from-gsd", "--goal-from-git"}));
+        // `--writer --dry-run` once named a vendor "--dry-run" and started a paid run.
+        check.rejects("an option is never taken as another option's value",
+                "--writer requires a value, but the next argument is the option --dry-run",
+                () -> JudgeCommand.parse(new String[] {"judge", "--writer", "--dry-run", "Goal"}));
+        check.rejects("goal text beside a derived goal is refused, not dropped",
+                "choose at most one of",
+                () -> JudgeCommand.parse(new String[] {"judge", "--writer", "claude", "--from-gsd", "Goal"}));
+        check.rejects("an unquoted --goal is refused, not cut to its first word",
+                "the goal was given twice",
+                () -> JudgeCommand.parse(new String[] {"judge", "--writer", "claude", "--goal", "Add", "dark mode"}));
         check.rejects("unsafe base_ref is refused",
                 "not a safe git revision name",
                 () -> JudgeCommand.parse(new String[] {"judge", "--writer", "claude", "--base-ref", "--upload-pack=x", "Goal"}));
@@ -218,6 +230,9 @@ public final class JudgeCommandTest implements Suite {
         check.eq("--gates-only code is passed", "passed", pass.code());
         check.that("--gates-only writes machine-gate evidence",
                 Files.isRegularFile(project.resolve(".oseer/runs/jg-pass/evidence.jsonl")));
+
+        check.that("--gates-only does not dirty git status",
+                !git(project, "status", "--porcelain", "--untracked-files=all").contains(".oseer/runs"));
 
         // Out-of-scope modification must still be caught by --gates-only.
         Files.writeString(project.resolve("outside.txt"), "rogue edit\n", StandardCharsets.UTF_8);
@@ -370,6 +385,142 @@ public final class JudgeCommandTest implements Suite {
         check.that("conflicting --save-task is refused", !conflict.ok());
         check.eq("conflicting --save-task reports task_conflict", "task_conflict", conflict.code());
         check.eq("existing saved task bytes remain intact", savedYaml, Files.readString(savedFile, StandardCharsets.UTF_8));
+    }
+
+    /** Every follow-up command must find the contract judge keeps beside its evidence. */
+    private void continuationChecks(Check check, Path sandbox, Path home) throws Exception {
+        Path project = newProject(sandbox, "judge-continue", singleScopeProject("judge-continue", passingCheckCommand()));
+        git(project, "checkout", "-qb", "feat/continue");
+        Files.writeString(project.resolve("src/result.txt"), "candidate\n", StandardCharsets.UTF_8);
+        git(project, "commit", "-qam", "Candidate");
+        writeStubProfile(home, "judge-cont-objecting", "reviewer", "reviewvendor", true,
+                "reviewer", "role, task_id, status, verdict, summary, findings", "review",
+                sandbox.resolve("judge-cont-obj.count"), 99);
+        writeStubProfile(home, "judge-cont-passing", "reviewer", "reviewvendor", true,
+                "reviewer", "role, task_id, status, verdict, summary, findings", "review",
+                sandbox.resolve("judge-cont-pass.count"), 1);
+        writePolicy(home, "[judge-cont-objecting]");
+        JudgeCommand.Outcome blocked = new JudgeCommand(new ProcessRunner()).run(JudgeCommand.parse(new String[] {
+                "judge", "--project", project.toString(), "--writer", "claude", "--run-id", "j-c1", "Judge it"}),
+                UserConfig.load(home));
+        check.eq("the run to continue is blocked", "blocking_findings_remain", blocked.code());
+        String contract = ".oseer/runs/j-c1.judge.yaml";
+        check.eq("the summary names the ephemeral contract", contract, blocked.summaryReport().get("contract_path"));
+        check.contains("printed next steps name a contract that exists",
+                String.valueOf(blocked.summaryReport().get("next_step")), "oseer run " + contract + " --continue j-c1");
+        Map<String, Object> gap = new java.util.LinkedHashMap<>(blocked.summaryReport());
+        gap.put("reason", "contract_mutated");
+        check.contains("a fresh judge run stays on the candidate's own tree",
+                String.valueOf(dev.oseer.run.NextStep.of("contract_mutated", gap, project)),
+                "oseer run " + contract + " --in-place --run-id");
+        check.that("no printed next step uses the task id, which finds nothing",
+                !String.valueOf(blocked.summaryReport().get("next_step")).contains("oseer run judge-"));
+        check.eq("the report still knows the goal", "Judge it",
+                new dev.oseer.ledger.RunReport().of(project, "j-c1").get("goal"));
+
+        // The contract is pinned like any other: an edit is a contract change, not evidence.
+        Path file = project.resolve(contract);
+        Map<String, String> pinned = dev.oseer.config.OverseerTree.snapshot(project, null, file);
+        check.that("the judge contract is in the snapshot", pinned.containsKey(contract));
+        String original = Files.readString(file, StandardCharsets.UTF_8);
+        Files.writeString(file, original.replace("claude", "codex"), StandardCharsets.UTF_8);
+        check.eq("rewriting prior_writers counts as a mutated contract", List.of(contract + " (modified)"),
+                dev.oseer.config.OverseerTree.changedSince(project, pinned));
+        Map<String, Object> restored = new dev.oseer.config.RestoreContractCommand().run(project, "j-c1");
+        check.eq("restore-contract puts the judge contract back", Boolean.TRUE, restored.get("ok"));
+        check.eq("restored bytes match", original, Files.readString(file, StandardCharsets.UTF_8));
+
+        // The same id again must not replace the terms the first run was judged under.
+        JudgeCommand.Outcome reused = new JudgeCommand(new ProcessRunner()).run(JudgeCommand.parse(new String[] {
+                "judge", "--project", project.toString(), "--writer", "codex", "--run-id", "j-c1", "Other goal"}),
+                UserConfig.load(home));
+        check.eq("a used run id is refused", "run_id_exists", reused.code());
+        check.eq("the first run's contract is untouched", original, Files.readString(file, StandardCharsets.UTF_8));
+
+        // approve --decision advance, then land: the loop a person follows after a fix.
+        writePolicy(home, "[judge-cont-passing]");
+        // The stub answers no availability ping, and this path uses the live readiness check.
+        Files.writeString(home.resolve("settings.yaml"), "version: 1\ncheck:\n  before_run: false\n",
+                StandardCharsets.UTF_8);
+        Files.writeString(project.resolve("src/result.txt"), "candidate fixed\n", StandardCharsets.UTF_8);
+        git(project, "commit", "-qam", "Fix");
+        var advanced = cli(project, home, "approve", "j-c1", "--decision", "advance", "--note", "fixed",
+                "--no-orca-gate", "--no-workspace-status", "--quiet");
+        check.contains("advance runs the judge contract again", advanced, "ready_for_human");
+        String next = "";
+        try (var runs = Files.list(project.resolve(".oseer/runs"))) {
+            for (Path run : runs.toList()) {
+                String name = run.getFileName().toString();
+                if (!name.equals("j-c1") && !name.contains("--") && Files.isRegularFile(run.resolve("task-run.json"))) next = name;
+            }
+        }
+        check.contains("the continued run keeps naming the contract",
+                Files.readString(project.resolve(".oseer/runs").resolve(next).resolve("task-run.json")), contract);
+        cli(project, home, "approve", next, "--decision", "accept");
+        String landed = cli(project, home, "land", next);
+        check.that("land finds the contract of an accepted judge run", !landed.contains("task not found"));
+        check.contains("land previews the branch", landed, "feat/continue");
+    }
+
+    private void goalAndWriterGuardChecks(Check check, Path sandbox, Path home) throws Exception {
+        UserConfig user = UserConfig.load(home);
+        Path project = newProject(sandbox, "judge-guards",
+                singleScopeProject("judge-guards", passingCheckCommand()).replace("risk: medium", "risk: high"));
+        Files.writeString(project.resolve("src/result.txt"), "uncommitted\n", StandardCharsets.UTF_8);
+
+        JudgeCommand.Outcome noCommits = judge(project, user, "--writer", "claude", "--goal-from-git", "--dry-run");
+        check.eq("uncommitted work does not borrow the base's last commit subject",
+                "git_goal_unavailable", noCommits.code());
+
+        JudgeCommand.Outcome typo = judge(project, user, "--writer", "cladue", "--dry-run", "Goal");
+        check.eq("a writer nobody can be compared with is refused", "writer_unknown", typo.code());
+        check.eq("a router is not a writer", "writer_unknown",
+                judge(project, user, "--writer", "openrouter", "--dry-run", "Goal").code());
+        for (var alias : Map.of("glm", "z-ai", "gpt", "openai", "deepseek-v4-flash", "deepseek",
+                "claude", "claude", "reviewvendor", "reviewvendor").entrySet()) {
+            JudgeCommand.Outcome named = judge(project, user, "--writer", alias.getKey(), "--dry-run", "Goal");
+            check.eq("--writer " + alias.getKey() + " excludes its developer",
+                    List.of(alias.getValue()), named.report().get("prior_writers"));
+            check.eq("a high project default is not lowered to medium",
+                    "high", named.summaryReport().get("risk"));
+        }
+
+        Path bom = sandbox.resolve("bom-goal.txt");
+        Files.writeString(bom, "\uFEFFПроверить", StandardCharsets.UTF_8);
+        judge(project, user, "--writer", "claude", "--goal-file", bom.toString(), "--run-id", "j-bom");
+        check.contains("a Windows BOM does not reach the goal",
+                Files.readString(project.resolve(".oseer/runs/j-bom.judge.yaml"), StandardCharsets.UTF_8),
+                "goal: \"Проверить\"");
+
+        Files.createDirectories(project.resolve(".planning"));
+        Files.writeString(project.resolve(".planning/STATE.md"),
+                "---\ngsd_state_version: 1.0\nprogress:\n  percent: 40\n---\n# State\nPhase 2: Checkout\n",
+                StandardCharsets.UTF_8);
+        git(project, "add", "-A");
+        judge(project, user, "--writer", "claude", "--from-gsd", "--run-id", "j-gsd");
+        String gsd = Files.readString(project.resolve(".oseer/runs/j-gsd.judge.yaml"), StandardCharsets.UTF_8);
+        check.contains("the GSD goal carries the phase", gsd, "Phase 2: Checkout");
+        check.that("the GSD goal drops STATE.md metadata", !gsd.contains("gsd_state_version"));
+    }
+
+    private static JudgeCommand.Outcome judge(Path project, UserConfig user, String... rest) throws Exception {
+        List<String> args = new ArrayList<>(List.of("judge", "--project", project.toString()));
+        args.addAll(List.of(rest));
+        return new JudgeCommand(new ProcessRunner()).run(JudgeCommand.parse(args.toArray(String[]::new)), user);
+    }
+
+    /** The real CLI in {@code project}; stdout is one JSON object. */
+    private static String cli(Path project, Path home, String... args) throws Exception {
+        List<String> command = new ArrayList<>(List.of(javaBin(), "-cp", classPath(), "dev.oseer.Main"));
+        command.addAll(List.of(args));
+        ProcessBuilder builder = new ProcessBuilder(command).directory(project.toFile())
+                .redirectError(ProcessBuilder.Redirect.DISCARD);
+        builder.environment().put("OSEER_CONFIG_HOME", home.toString());
+        Process process = builder.start();
+        process.getOutputStream().close();
+        String stdout = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        if (!process.waitFor(60, TimeUnit.SECONDS)) process.destroyForcibly();
+        return stdout;
     }
 
     private Path newProject(Path sandbox, String name, String projectYaml) throws Exception {

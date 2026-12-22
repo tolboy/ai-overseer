@@ -1,6 +1,7 @@
 package dev.oseer.cli;
 
 import dev.oseer.approval.HumanDecision;
+import dev.oseer.config.ContractRef;
 import dev.oseer.config.OverseerTree;
 import dev.oseer.git.GitRepository;
 import dev.oseer.json.Json;
@@ -51,7 +52,7 @@ public final class ContinuationPolicy {
         String treeNow;
         try {
             contractNow = OverseerTree.digest(
-                    OverseerTree.snapshot(root));
+                    OverseerTree.snapshot(root, null, root.resolve(ContractRef.file(prior))));
             Object base = prior.get("diff_base_commit");
             if (!(base instanceof String commit)) return null;
             treeNow = new GitRepository(root, new ProcessRunner())
@@ -101,7 +102,7 @@ public final class ContinuationPolicy {
         String contractNow;
         try {
             contractNow = OverseerTree.digest(
-                    OverseerTree.snapshot(root));
+                    OverseerTree.snapshot(root, null, root.resolve(ContractRef.file(prior))));
         } catch (Exception cannotTell) {
             return null;
         }
@@ -119,8 +120,7 @@ public final class ContinuationPolicy {
         } catch (Exception cannotTell) {
             return null;
         }
-        String taskFile = resolved.taskId() == null || resolved.taskId().isBlank()
-                ? ".oseer/tasks/<task>.yaml" : ".oseer/tasks/" + resolved.taskId() + ".yaml";
+        String taskFile = ContractRef.file(prior);
         return "advance would re-run the writers and stop on the same contract gap: " + stopped
                 + " left only findings that say the acceptance does not prove the goal, and "
                 + "the contract under .oseer has not changed since " + resolved.runId()

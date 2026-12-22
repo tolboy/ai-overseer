@@ -36,12 +36,17 @@ final class DoArguments {
         return !argumentsCanCarryNonAscii() && goal.contains("??");
     }
 
+    /** Windows editors and PowerShell 5 start a UTF-8 file with a BOM, which {@code strip()} keeps. */
+    static String withoutBom(String text) {
+        return text.startsWith("\uFEFF") ? text.substring(1) : text;
+    }
+
     static DoCommand.Options parse(String[] args) {
         List<String> positional = positionalWords(args);
         String goalFile = option(args, "--goal-file", null);
         if (goalFile != null) {
             try {
-                String fromFile = Files.readString(Path.of(goalFile), StandardCharsets.UTF_8).strip();
+                String fromFile = withoutBom(Files.readString(Path.of(goalFile), StandardCharsets.UTF_8)).strip();
                 if (fromFile.isEmpty()) {
                     throw new IllegalArgumentException("--goal-file " + goalFile + " is empty");
                 }

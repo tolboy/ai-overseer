@@ -36,7 +36,7 @@ public final class RestoreContractCommand {
                 Path destination = root.resolve(file).normalize();
                 if (!file.startsWith(".oseer/") || file.contains("\\")
                         || !destination.startsWith(root.resolve(".oseer"))
-                        || destination.startsWith(root.resolve(OverseerTree.EVIDENCE))
+                        || destination.startsWith(root.resolve(OverseerTree.EVIDENCE)) && !ContractRef.isJudge(file)
                         || !root.relativize(destination).toString().replace('\\', '/').equals(file)) {
                     throw new IOException("Unsafe pinned contract path: " + file);
                 }

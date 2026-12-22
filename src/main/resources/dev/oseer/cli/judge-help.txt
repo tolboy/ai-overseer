@@ -8,20 +8,25 @@ Superpowers / Claude Code / Codex / Grok).
 Required (unless --gates-only):
   --writer <v1[,v2]>        vendor(s) that wrote the candidate branch (repeatable,
                             comma-separated). Independent reviewers must differ from
-                            every named writer. Alias: --prior-writer.
+                            every named writer. Alias: --prior-writer. Names: claude,
+                            codex, grok, google, deepseek, glm, qwen, minimax, llama,
+                            mistral, or a model id; `human` for hand-written work. A name
+                            Overseer cannot place is refused (writer_unknown): it would
+                            exclude nobody.
 
 Goal (provide one unless --gates-only):
   "<goal text>"             positional goal text (or --goal "<text>")
   --goal-file <path>        read UTF-8 goal text from a file (use for Cyrillic on Windows)
   --from-gsd                read current intent from .planning/STATE.md (GSD)
-  --goal-from-git           derive intent from commit subjects since base_ref
+  --goal-from-git           derive intent from commit subjects since base_ref; refused
+                            when there are none (uncommitted work names no intent)
 
 Scope, checks and base:
   --project <dir>           checkout or worktree to judge (default: .)
   --scope <name>            named scope from .oseer/project.yaml (required when >1 scope)
   --checks <name>           named check set from .oseer/project.yaml (default: defaults.checks)
   --base-ref <ref>          diff base override (default: project.yaml base_ref)
-  --risk low|medium|high    risk level (default: medium)
+  --risk low|medium|high    risk level (default: defaults.risk, never below medium)
   --manual-check <text>     record a check already verified by hand (repeatable)
 
 Reviewers, routing and bounds:
@@ -36,7 +41,8 @@ Reviewers, routing and bounds:
 Mode and output:
   --gates-only              run preflight + machine gates only; spends nothing, no --writer
   --dry-run                 preview cast, checks, scope, base_ref and budget; spends nothing
-  --run-id <id>             explicit run id (default: generated judge-...)
+  --run-id <id>             explicit run id (default: generated judge-...); an id that
+                            already has a run is refused (run_id_exists)
   --save-task <id>          save compiled review contract to .oseer/tasks/<id>.yaml
   --wait-for-gate <minutes> wait for the human decision (default: return immediately)
   --no-orca-gate            do not mirror the pending decision to an Orca gate

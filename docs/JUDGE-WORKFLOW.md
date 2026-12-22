@@ -6,10 +6,12 @@ and worktree UI, and keep AI Overseer focused on what those tools do not enforce
 **deterministic machine gates, independent cross-vendor review, citation checks, Jev routing and
 a durable human decision bound to the exact tree fingerprint**.
 
-> **Verification status:** `oseer judge` is implemented and covered by offline end-to-end tests
-> (`judge-command` suite using `StubVendor`). It has **not yet been verified live** against paid
-> vendor subscriptions on a real target repository; collecting that live evidence is the purpose
-> of the [Option A paired A/B evaluation](../examples/evals/option-a-ab/README.md).
+> **Verification status:** covered by the offline `judge-command` suite and run live on Linux on
+> 2026-12-22 with Claude as the reviewer: a Java branch with five seeded defects stopped on all
+> five, its corrected twin reached `ready_for_human` and went through `approve` and `land`, and a
+> real npm patch release drew two regressions that were then reproduced by executing it. It has
+> **not been run live on Windows**. Whether it pays for itself on real work is a separate question,
+> answered by the [Option A paired A/B evaluation](../examples/evals/option-a-ab/README.md).
 
 ## 1. Division of responsibilities
 
@@ -95,7 +97,9 @@ oseer judge --writer claude --goal-file goal.txt
 Useful options:
 
 - `--writer claude,codex` (or repeatable `--writer`): name **every** vendor that edited the
-  branch so Overseer excludes all of them from review.
+  branch so Overseer excludes all of them from review. Common names and model ids are read as their
+  developer (`gpt` → OpenAI, `glm` → Z.ai); a name that matches nobody, such as a typo or a gateway,
+  is refused as `writer_unknown`, because it would exclude nobody. Use `human` for hand-written work.
 - `--reviewers 2`: run two independent reviewers blind to each other.
 - `--checks e2e`: run Playwright E2E + build checks during the same judge run.
 - `--use review=grok-review --effort review=high`: per-run overlay without editing `~/.oseer`.
@@ -125,8 +129,13 @@ If Jev routing is enabled in `~/.oseer/settings.yaml` (see [JEV-ROUTING.md](JEV-
 `oseer judge` automatically passes the compiled review task through the same bounded Jev
 effort/model selector before dispatching reviewers, while keeping mandatory review and
 cross-vendor independence non-negotiable. You can also inspect Jev's recommendation without
-running reviewers by saving a task (`--save-task <id> --dry-run`) and running
-`oseer classify <id>`.
+running reviewers: `oseer classify .oseer/runs/<run-id>.judge.yaml` reads the contract a judge run
+left behind, and `oseer classify <id>` one kept with `--save-task <id>`. A `--dry-run` writes no
+contract, so there is nothing to classify after it.
+
+Effort is applied only where the reviewer's profile can carry it (see
+[JEV-ROUTING.md](JEV-ROUTING.md)). A reviewer without effort control keeps its configuration, and
+the routing receipt says `routing_kept_configured`.
 
 ## 5. Agent skill for Orca / Claude Code / Codex / GSD
 

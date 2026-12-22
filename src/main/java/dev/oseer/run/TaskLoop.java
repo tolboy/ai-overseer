@@ -489,7 +489,7 @@ public final class TaskLoop {
 
         GitRepository git = new GitRepository(root, config.processes());
         String diffBaseCommit = git.mergeBase(task.baseRef());
-        Map<String, String> configSnapshot = OverseerTree.snapshot(root, runId);
+        Map<String, String> configSnapshot = OverseerTree.snapshot(root, runId, loaded.taskFile());
         String contractHash = OverseerTree.digest(configSnapshot);
 
         RunBudget budget = new RunBudget(task.budget().maxRoleRuns(), task.budget().enforcedMaxCostUsd(),
@@ -736,6 +736,7 @@ public final class TaskLoop {
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("run_id", runId);
         summary.put("task_id", task.id());
+        dev.oseer.config.ContractRef.record(summary, root, loaded.taskFile());
         if (!overlay.isEmpty()) summary.put("run_override", overlay.toMap());
         summary.put("diff_base_commit", diffBaseCommit);
         summary.put("contract_sha256", contractHash);
