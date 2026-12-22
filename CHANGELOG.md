@@ -47,6 +47,9 @@ that exists in code but has never been run live says so.
   identities and imported Windows vault references remain supported.
 
 ### Fixed
+- `oseer profiles --verify` and `oseer roster` edits read a file with mixed line endings, which
+  PowerShell's `Set-Content` produces. One CRLF made the whole file a single line, so a probe that
+  passed was refused with `no_verification_block`. Suite `profile verifier`.
 - Interactive runs on Windows reach the Orca card again. The Orca 1.4.319 CLI needs 1.7-2.3 s per
   call there, over the one-second detection budget, so a ready desktop was recorded as
   `runtime_unavailable`. Detection now has 5 s and a card update 6 s. Suite `orca-desktop`.

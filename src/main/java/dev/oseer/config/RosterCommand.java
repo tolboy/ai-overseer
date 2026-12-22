@@ -46,7 +46,11 @@ public final class RosterCommand {
 
         static Document from(ConfigFileStore.Snapshot source) {
             String text = source.text();
-            String newline = text.contains("\r\n") ? "\r\n" : "\n";
+            // PowerShell's Set-Content ends an LF text with one CRLF. Splitting such a file on CRLF
+            // made it a single line, so no key was found. When endings are mixed, split on LF: a
+            // stray CR stays on its own line and every untouched byte is written back.
+            boolean everyLineCrlf = text.contains("\r\n") && !text.replace("\r\n", "").contains("\n");
+            String newline = everyLineCrlf ? "\r\n" : "\n";
             String[] parts = text.split(Pattern.quote(newline), -1);
             List<String> lines = new ArrayList<>(parts.length);
             for (String part : parts) lines.add(part);
