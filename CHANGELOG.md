@@ -47,6 +47,8 @@ that exists in code but has never been run live says so.
   identities and imported Windows vault references remain supported.
 
 ### Fixed
+- The Orca card at the human gate says `cost unknown`, or adds `+ N unpriced`, when a vendor
+  reported no price. It showed `$0.0000`. Suite `task loop`.
 - `oseer profiles --verify` and `oseer roster` edits read a file with mixed line endings, which
   PowerShell's `Set-Content` produces. One CRLF made the whole file a single line, so a probe that
   passed was refused with `no_verification_block`. Suite `profile verifier`.
