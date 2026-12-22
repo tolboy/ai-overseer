@@ -47,6 +47,8 @@ Mode and output:
   --wait-for-gate <minutes> wait for the human decision (default: return immediately)
   --no-orca-gate            do not mirror the pending decision to an Orca gate
   --no-workspace-status     do not project progress to the Orca worktree card
+  --watch                   open an Orca tab that follows the run (also from a script
+                            or an agent shell, where the card projection is skipped)
   --no-decision-page        with --wait-for-gate, wait on the Orca gate only
   --quiet                   suppress stderr narration; stdout stays one JSON object
 

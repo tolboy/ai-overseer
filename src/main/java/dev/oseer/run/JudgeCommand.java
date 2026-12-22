@@ -56,7 +56,7 @@ public final class JudgeCommand {
 
     static final Set<String> SWITCH_FLAGS = Set.of(
             "--gates-only", "--from-gsd", "--goal-from-git", "--dry-run",
-            "--quiet", "--no-orca-gate", "--no-workspace-status", "--no-decision-page");
+            "--quiet", "--watch", "--no-orca-gate", "--no-workspace-status", "--no-decision-page");
 
     private static final List<String> KNOWN_WRITERS = List.of("human", "claude", "codex", "google", "grok",
             "deepseek", "glm", "minimax", "qwen", "llama", "mistral");

@@ -47,6 +47,9 @@ that exists in code but has never been run live says so.
   identities and imported Windows vault references remain supported.
 
 ### Fixed
+- `oseer judge` accepts `--watch`, as `do` and `run` do. The parser refused it, so from a script or an
+  agent shell, where the Orca card projection is skipped, a judge run showed nothing in Orca.
+  Suite `judge-command`.
 - `oseer judge` follow-ups found by an audit before its first release: the commands it prints
   (`run --continue`, `approve --decision advance`, `land`) resolve the ephemeral
   `.oseer/runs/<run-id>.judge.yaml` instead of answering "task not found"; that contract is pinned like

@@ -92,6 +92,9 @@ public final class JudgeCommandTest implements Suite {
         check.eq("manual-check parsed", List.of("Verified keyboard nav by hand"), parsed.manualVerification());
         check.that("dry-run switch parsed", parsed.dryRun());
 
+        check.eq("--watch is accepted and stays out of the goal", "Goal",
+                JudgeCommand.parse(new String[] {"judge", "--writer", "claude", "--watch", "Goal"}).goal());
+
         check.rejects("unknown flag is refused rather than swallowed into goal",
                 "judge does not know --dry-rnu",
                 () -> JudgeCommand.parse(new String[] {"judge", "--writer", "claude", "--dry-rnu", "Goal"}));
