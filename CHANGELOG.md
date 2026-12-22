@@ -47,6 +47,9 @@ that exists in code but has never been run live says so.
   identities and imported Windows vault references remain supported.
 
 ### Fixed
+- Interactive runs on Windows reach the Orca card again. The Orca 1.4.319 CLI needs 1.7-2.3 s per
+  call there, over the one-second detection budget, so a ready desktop was recorded as
+  `runtime_unavailable`. Detection now has 5 s and a card update 6 s. Suite `orca-desktop`.
 - `oseer judge` accepts `--watch`, as `do` and `run` do. The parser refused it, so from a script or an
   agent shell, where the Orca card projection is skipped, a judge run showed nothing in Orca.
   Suite `judge-command`.

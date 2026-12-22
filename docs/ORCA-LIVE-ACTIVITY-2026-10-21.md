@@ -41,9 +41,9 @@ are lossy projections, not delivery receipts or a replay log. Late events from a
 finished/earlier attempt and events after human wait are discarded. A new stage's
 heartbeat cannot inherit the preceding vendor's label.
 
-Discovery RPCs retain one-second budgets. Card mutations have a two-second budget:
-a real probe under local load exposed a refusal with the previous one-second
-limit. A failed mutation still opens the circuit; its receipt saves only numeric
+Discovery RPCs have five-second budgets and card mutations six (one and two seconds
+until 2026-12-22): on Windows the Orca 1.4.319 CLI needs 1.7-2.3 s per call, so every
+interactive run was recorded as `runtime_unavailable`. A failed mutation still opens the circuit; its receipt saves only numeric
 exit/duration/timeout metadata or a fixed transport-exception code. No raw error or
 environment output is published.
 

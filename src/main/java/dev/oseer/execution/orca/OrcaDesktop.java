@@ -24,8 +24,10 @@ import java.util.Map;
  * environment contents, commands, prompts or provider credentials.
  */
 public final class OrcaDesktop implements Workspace {
-    private static final Duration PROBE = Duration.ofSeconds(1);
-    private static final Duration PROJECT = Duration.ofSeconds(2);
+    // On Windows the Orca 1.4.319 CLI takes about a second to start and 1.7-2.3 s to answer, so
+    // a one-second probe reported a running desktop as runtime_unavailable on every run.
+    private static final Duration PROBE = Duration.ofSeconds(5);
+    private static final Duration PROJECT = Duration.ofSeconds(6);
     private static final Duration OPEN = Duration.ofSeconds(3);
     private static final String OVERVIEW_LIMIT = "observer_ownership_unsupported";
 
